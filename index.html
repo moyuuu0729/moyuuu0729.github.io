@@ -704,11 +704,9 @@
 
     <script>
         // ==================== 1. 即時在線＋最高在線人數設定（選填） ====================
-        // 填入免費 Firebase Realtime Database 網址（例：'https://xxx-default-rtdb.asia-southeast1.firebasedatabase.app'）
         const FIREBASE_DB_URL = 'https://mingtw0729-default-rtdb.asia-southeast1.firebasedatabase.app/';
 
         // ==================== 2. 卡片輪播預設主題色盤 ====================
-        // 滑動切換腳本時會依序套用對應外框與強調色
         const DEFAULT_THEMES = [
             { accent: '#eb6395', accent2: '#ff4d79', rgb: '235, 99, 149' }, // 霓虹桃紅
             { accent: '#38bdf8', accent2: '#6366f1', rgb: '56, 189, 248' }, // 電光青藍
@@ -727,7 +725,7 @@
                 shortTitle: 'Erome 全能增強',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '4.2.1',
-                theme: DEFAULT_THEMES[0], // 桃紅外框
+                theme: DEFAULT_THEMES[0],
                 sites: [
                     { name: 'erome.com', url: 'https://www.erome.com/' },
                 ],
@@ -749,7 +747,7 @@
                 shortTitle: 'ASMRgay 播放器',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '2.1.0',
-                theme: DEFAULT_THEMES[1], // 電光青藍外框
+                theme: DEFAULT_THEMES[1],
                 sites: [
                     { name: 'asmrgay.com', url: 'https://www.asmrgay.com/' },
                 ],
@@ -771,7 +769,7 @@
                 shortTitle: 'MissAV 片單比對',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '8.6',
-                theme: DEFAULT_THEMES[2], // 翡翠翠綠外框
+                theme: DEFAULT_THEMES[2],
                 sites: [
                     { name: 'missav.ws', url: 'https://missav.ws/' },
                 ],
@@ -793,7 +791,7 @@
                 shortTitle: '91Porn 全能增強',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '1.6.5',
-                theme: DEFAULT_THEMES[3], // 紫羅蘭外框
+                theme: DEFAULT_THEMES[3],
                 sites: [
                     { name: '91porn.com', url: 'https://91porn.com/' },
                 ],
@@ -815,7 +813,7 @@
                 shortTitle: 'SpankBang 增強',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '1.1.1',
-                theme: DEFAULT_THEMES[4], // 琥珀橘金外框
+                theme: DEFAULT_THEMES[4],
                 sites: [
                     { name: 'spankbang.com', url: 'https://spankbang.com/' },
                 ],
@@ -837,7 +835,7 @@
                 shortTitle: 'X 抖音模式',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '1.3.0',
-                theme: DEFAULT_THEMES[5], // X 亮藍外框
+                theme: DEFAULT_THEMES[5],
                 sites: [
                     { name: 'x.com', url: 'https://x.com/' },
                 ],
@@ -854,25 +852,25 @@
                 ],
             },
             {
-                file: '100adults-remote.user.js',
-                title: '100Adults 遠端寸止女性搶房腳本',
-                shortTitle: '100Adults 搶房',
+                file: 'umingle.user.js',
+                title: 'Umingle 人臉過檢與防封助手',
+                shortTitle: 'Umingle 過檢',
                 tag: '手機 / 電腦通用',
                 fallbackVersion: '1.0.0',
-                theme: DEFAULT_THEMES[6], // 玫瑰紅紫外框
+                theme: DEFAULT_THEMES[6],
                 sites: [
-                    { name: '100adults.com', url: 'https://100adults.com/zh-hant/sundome/remote/list' },
+                    { name: 'umingle.com', url: 'https://umingle.com/video/' },
                 ],
-                summary: '自動監控 100adults.com 遠端寸止房間列表，偵測到女性招募且可進入的新房間時，立刻自動點擊「下指令」搶進並發出提示音。',
+                summary: '針對 umingle.com/video/ 打造：保留使用自己的真實鏡頭，並在背景全通道攔截人臉偵測（含 Canvas / WebGL / VideoFrame / FaceDetector），支援通話中熱切換、緊急遮臉護盾與防追蹤指紋洗白。',
                 features: [
-                    '⚡ 即時 DOM 監聽＋自訂 2～10 秒自動刷新，有女房毫秒級秒搶',
-                    '♀️ 智慧辨識女性招募房，自動排除「男性招募女性」等誤判文字',
-                    '🎯 內建「學習女性標記」工具，一鍵點擊性別圖示永久精準綁定',
-                    '🆕 支援「只搶新出現房」模式，避開剛退出的既有房間',
-                    '🔓 自動過濾滿員／進行中／停用按鈕，並可切換是否跳過密碼房',
-                    '🔔 搶進房間瞬間播放音效提醒，進房後自動暫停監控防重複跳轉',
-                    '🧪 內建「測試掃描」診斷列表，先預覽判定結果不誤觸按鈕',
-                    '⚙️ 支援自訂「下指令」按鈕關鍵字＋可拖曳收合懸浮面板',
+                    '📷 預設保留你的真實鏡頭（支援前後鏡頭切換），原生畫質不失真',
+                    '🕵️ 全通道背景過檢攔截（Canvas / WebGL / VideoFrame / FaceDetector）',
+                    '✨ 過檢人像圖自動加入防靜止呼吸微動＋感測雜訊並永久記憶',
+                    '🚨 一鍵緊急遮臉護盾（支援快捷鍵 Shift+X）與遮臉並跳下一位',
+                    '🔄 通話中不斷線秒切換（真實鏡頭／霧化鏡頭／暫切人像／循環短片）',
+                    '🎭 裝置指紋偽裝＋虛擬鏡頭名稱偽裝，降低被關聯封禁風險',
+                    '🙈 自動隱藏人臉警告覆蓋框，且鎖定單一控制面板絕不重複出現',
+                    '🧹 一鍵深度洗白 Cookies／LocalStorage／IndexedDB 並換發新指紋',
                 ],
             },
         ];
@@ -1066,7 +1064,6 @@
                 currentIndex = Math.max(0, Math.min(total - 1, idx));
             }
 
-            // 切換腳本時同步切換全站強調色與外框配色
             applyGlobalTheme(currentIndex);
 
             const track = document.getElementById('carousel-track');
@@ -1171,7 +1168,6 @@
                 const hasManualSites = Array.isArray(script.sites) && script.sites.length > 0;
                 const fallbackName = script.shortTitle || script.title || script.file.split('/').pop();
 
-                // 頂部快速切換標籤
                 const pill = document.createElement('button');
                 pill.type = 'button';
                 pill.id = `pill-${idx}`;
@@ -1182,7 +1178,6 @@
                 pill.addEventListener('click', () => goToScript(idx, false));
                 pillsEl.appendChild(pill);
 
-                // 底部指示圓點
                 const dot = document.createElement('button');
                 dot.type = 'button';
                 dot.className = 'dot-btn';
@@ -1190,7 +1185,6 @@
                 dot.addEventListener('click', () => goToScript(idx, false));
                 dotsEl.appendChild(dot);
 
-                // 卡片本體（獨立外框顏色變數）
                 const slide = document.createElement('div');
                 slide.className = 'card-slide';
                 slide.dataset.idx = String(idx);
@@ -1235,7 +1229,6 @@
                     openCodeModal(script);
                 });
 
-                // 背景自動讀取 .user.js 以同步最新版本號與適用網站
                 fetch(`${script.file}?t=${Date.now()}`, { cache: 'no-store' })
                     .then((res) => (res.ok ? res.text() : Promise.reject(res.status)))
                     .then((code) => {
@@ -1356,7 +1349,6 @@
             peakPill?.addEventListener('click', showSetupTip);
         }
 
-        // 左右箭頭與鍵盤快捷鍵
         document.getElementById('btn-prev').addEventListener('click', () => goToScript(currentIndex - 1, true));
         document.getElementById('btn-next').addEventListener('click', () => goToScript(currentIndex + 1, true));
 
@@ -1373,7 +1365,6 @@
 
         window.addEventListener('resize', updateViewportHeight);
 
-        // 切換手機／電腦教學分頁
         document.querySelectorAll('.tab-btn').forEach((btn) => {
             btn.addEventListener('click', () => {
                 document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
@@ -1383,7 +1374,6 @@
             });
         });
 
-        // 彈窗與分享按鈕事件
         document.getElementById('modal-close').addEventListener('click', closeCodeModal);
         document.getElementById('code-modal').addEventListener('click', (e) => {
             if (e.target.id === 'code-modal') closeCodeModal();
