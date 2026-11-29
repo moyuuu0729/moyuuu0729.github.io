@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Umingle 鏡頭助手：保留真實鏡頭 / 跳過人臉偵測 / 防封鎖保護
 // @namespace    https://umingle.com/
-// @version      1.0.0
-// @description  針對 umingle.com/video/ 打造：保留使用自己的真實鏡頭，並在背景全通道攔截人臉偵測（含 Canvas / WebGL / VideoFrame / FaceDetector），支援通話中熱切換、緊急遮臉護盾與防追蹤指紋洗白。
+// @version      1.1.0
+// @description  針對 umingle.com/video/ 打造：保留真實鏡頭並強化手機前後鏡頭切換、新增對方性別偵測顯示與自動跳過篩選、背景全通道攔截人臉偵測、緊急遮臉護盾與防追蹤指紋洗白。
 // @match        *://umingle.com/*
 // @match        *://*.umingle.com/*
 // @grant        none
@@ -23,6 +23,10 @@
         enabled: true,
         mode: 'real', // 預設保留你自己的真實鏡頭：'real' | 'blur' | 'image' | 'video'
         facingMode: 'user', // 'user' (前鏡) | 'environment' (後鏡)
+        preferredDeviceId: '', // 記錄上次成功切換的實體鏡頭 ID
+        targetGender: 'all', // 對方性別篩選：'all' | 'female' | 'male'
+        autoSkipGender: false, // 偵測到不符性別時自動跳下一個
+        showPartnerBadge: true, // 畫面左上角顯示對方性別浮標
         spoofFaceCheck: true, // 背景攔截人臉偵測抽檢
         antiFingerprint: true, // 裝置指紋微幅擾動（防關聯封鎖）
         fpSeed: 0,
@@ -53,14 +57,27 @@
     let savedImageDataUrl = loadSavedImage();
 
     let origGetUserMedia = null;
+    let origEnumerateDevices = null;
     let origDrawImage = null;
     let origCreateImageBitmap = null;
 
-    // 追蹤本機鏡頭軌道與 WebRTC 連線，絕不誤動對方的視訊畫面
+    // 追蹤本機鏡頭軌道實體與 ID，確保切換前後鏡時能徹底釋放手機相機硬體鎖
     const localVideoTrackIds = new Set();
+    const localRealTracks = new Set();
     const activePeers = new Set();
     let currentRealStream = null;
-    let currentVideoConstraints = null;
+    let activeCameraLabel = '';
+    let isSwitchingCamera = false;
+
+    // 對方性別與連線狀態
+    let partnerState = {
+        connected: false,
+        gender: 'unknown', // 'female' | 'male' | 'unknown'
+        country: '',
+        source: '',
+        updatedAt: 0
+    };
+    let lastAutoSkipTs = 0;
 
     // 過檢人像圖與循環短片素材
     let faceImgEl = null;
@@ -146,6 +163,10 @@
         loadFaceImageFromDataUrl(savedImageDataUrl);
     }
 
+    function sleep(ms) {
+        return new Promise((r) => setTimeout(r, ms));
+    }
+
     // ==================== 1. 主視窗 <-> iframe 單一面板同步橋接 ====================
     function broadcastToIframes(payload) {
         if (!IS_TOP) return;
@@ -183,6 +204,15 @@
                     incrementHitCounterUI();
                 } else if (data.type === 'BAN_DETECTED') {
                     handleBanNoticeFromAnyFrame();
+                } else if (data.type === 'PARTNER_UPDATE' && data.partner) {
+                    applyPartnerState(data.partner, false);
+                } else if (data.type === 'CAMERA_SWITCHED') {
+                    if (typeof data.facingMode === 'string') cfg.facingMode = data.facingMode;
+                    if (typeof data.deviceId === 'string') cfg.preferredDeviceId = data.deviceId;
+                    if (typeof data.label === 'string') activeCameraLabel = data.label;
+                    saveCfg();
+                    syncPanelUI();
+                    if (data.toastMsg) showToast(data.toastMsg);
                 }
                 return;
             }
@@ -190,6 +220,7 @@
             if (data.type === 'SYNC_ALL' || data.type === 'SYNC_CFG') {
                 const prevMode = cfg.mode;
                 const prevFacing = cfg.facingMode;
+                const prevDev = cfg.preferredDeviceId;
                 if (data.cfg && typeof data.cfg === 'object') {
                     cfg = Object.assign({}, cfg, data.cfg);
                     saveCfg();
@@ -198,8 +229,8 @@
                     savedImageDataUrl = data.imageDataUrl;
                     loadFaceImageFromDataUrl(savedImageDataUrl);
                 }
-                if (data.forceSwitch || prevMode !== cfg.mode || prevFacing !== cfg.facingMode) {
-                    applyLiveTrackSwitch(Boolean(data.reopenCam));
+                if (data.forceSwitch || prevMode !== cfg.mode || prevFacing !== cfg.facingMode || prevDev !== cfg.preferredDeviceId) {
+                    applyLiveTrackSwitch(Boolean(data.reopenCam), Boolean(data.cycleNextCam));
                 }
                 if (!cfg.hideWarningModal) restoreHiddenWarnings();
             } else if (data.type === 'SYNC_VIDEO_BLOB' && data.blob) {
@@ -217,7 +248,194 @@
         }
     }
 
-    // ==================== 2. 畫布繪製與過檢動態畫面產生器 ====================
+    // ==================== 2. 對方性別偵測（WebSocket + DOM）與自動跳過 ====================
+    function normalizeGenderValue(val) {
+        if (val === null || val === undefined) return '';
+        if (typeof val === 'string') {
+            const s = val.trim().toLowerCase();
+            if (/^(?:f|female|woman|girl|lady|she|her|♀|女|女性|女生|女子)$/.test(s)) return 'female';
+            if (/^(?:m|male|man|boy|guy|he|him|♂|男|男性|男生|男子)$/.test(s)) return 'male';
+        }
+        return '';
+    }
+
+    function extractPartnerFromPayload(root) {
+        if (!root || typeof root !== 'object') return null;
+
+        let gender = '';
+        let country = '';
+        let isDisconnect = false;
+        let isMatched = false;
+
+        const visited = new Set();
+        const ignoreKeys = new Set(['self', 'me', 'myProfile', 'my_profile', 'localUser', 'filters', 'filter', 'preferences', 'options', 'settings', 'config', 'genders']);
+
+        const walk = (node, depth, keyHint) => {
+            if (!node || depth > 8 || visited.has(node)) return;
+            if (typeof node === 'string') {
+                const lower = node.toLowerCase();
+                if (/^(?:strangerdisconnected|peer_disconnected|disconnected|call_ended|ended|searching|waiting)$/.test(lower)) {
+                    isDisconnect = true;
+                } else if (/^(?:connected|matched|match_found|peer_connected|stranger_connected|gotpartner)$/.test(lower)) {
+                    isMatched = true;
+                }
+                return;
+            }
+            if (typeof node !== 'object') return;
+            visited.add(node);
+
+            if (Array.isArray(node)) {
+                for (let i = 0; i < Math.min(node.length, 10); i++) {
+                    walk(node[i], depth + 1, keyHint);
+                }
+                return;
+            }
+
+            // 優先遞迴進明顯代表對方的物件節點
+            const keys = Object.keys(node);
+            for (const k of keys) {
+                const kl = k.toLowerCase();
+                if (ignoreKeys.has(kl)) continue;
+                const v = node[k];
+
+                if (typeof v === 'string' || typeof v === 'boolean') {
+                    if (!gender && /(?:partner|stranger|peer|remote|other)?[_-]?(?:gender|sex)$/i.test(k)) {
+                        const g = normalizeGenderValue(v);
+                        if (g) gender = g;
+                    } else if (!gender && kl === 'isfemale' && v === true) {
+                        gender = 'female';
+                    } else if (!gender && kl === 'ismale' && v === true) {
+                        gender = 'male';
+                    } else if (!country && /(?:partner|stranger|peer|remote)?[_-]?(?:country|countrycode|country_code|countryname|region)$/i.test(k) && typeof v === 'string' && v.trim().length >= 2 && v.trim().length <= 32) {
+                        country = v.trim();
+                    }
+                } else if (v && typeof v === 'object') {
+                    walk(v, depth + 1, kl);
+                }
+            }
+        };
+
+        walk(root, 0, '');
+        if (isDisconnect && !gender && !country) {
+            return { event: 'disconnect' };
+        }
+        if (gender || country || isMatched) {
+            return { event: 'match', gender: gender || 'unknown', country };
+        }
+        return null;
+    }
+
+    function inspectSocketMessage(rawData) {
+        if (typeof rawData !== 'string' || rawData.length < 2 || rawData.length > 40000) return;
+
+        // 支援純 JSON 與 Socket.IO 格式（如 42["matched", {...}]）
+        let jsonStr = rawData.trim();
+        if (/^\d+[\[{]/.test(jsonStr)) {
+            jsonStr = jsonStr.replace(/^\d+/, '');
+        }
+        if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return;
+
+        let parsed = null;
+        try {
+            parsed = JSON.parse(jsonStr);
+        } catch {
+            return;
+        }
+
+        const info = extractPartnerFromPayload(parsed);
+        if (!info) return;
+
+        if (info.event === 'disconnect') {
+            applyPartnerState({ connected: false, gender: 'unknown', country: '', source: 'ws', updatedAt: Date.now() }, true);
+        } else if (info.event === 'match') {
+            applyPartnerState({
+                connected: true,
+                gender: info.gender !== 'unknown' ? info.gender : partnerState.gender,
+                country: info.country || partnerState.country,
+                source: 'ws',
+                updatedAt: Date.now()
+            }, true);
+        }
+    }
+
+    function scanPartnerGenderFromDom() {
+        // 尋找遠端（非自己）視訊是否正在播放，以及頁面文字是否標示了對方性別
+        const videos = Array.from(document.querySelectorAll('video')).filter((v) => v.dataset?.umgInternal !== '1');
+        const hasRemoteVideo = videos.some((v) => v.srcObject && !isLocalMediaStream(v.srcObject) && v.readyState >= 2);
+
+        if (!hasRemoteVideo) {
+            if (partnerState.connected && partnerState.source === 'dom') {
+                applyPartnerState({ connected: false, gender: 'unknown', country: '', source: 'dom', updatedAt: Date.now() }, true);
+            }
+            return;
+        }
+
+        // 若 WebSocket 已經抓到明確性別就不再被 DOM 覆蓋
+        if (partnerState.connected && partnerState.source === 'ws' && partnerState.gender !== 'unknown') {
+            return;
+        }
+
+        let detectedGender = '';
+        const candidates = document.querySelectorAll('[class*="stranger" i], [class*="partner" i], [class*="remote" i], [class*="peer" i], [class*="gender" i], [data-testid*="gender" i], [data-testid*="partner" i]');
+        for (const el of candidates) {
+            if (el.closest('#umg-panel, #umg-partner-badge, #umg-toast')) continue;
+            const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt && txt.length <= 40) {
+                if (/(?:♀|\bfemale\b|女性|女生)/i.test(txt) && !/(?:♂|\bmale\b|男性|男生)/i.test(txt)) {
+                    detectedGender = 'female';
+                    break;
+                }
+                if (/(?:♂|\bmale\b|男性|男生)/i.test(txt) && !/(?:♀|\bfemale\b|女性|女生)/i.test(txt)) {
+                    detectedGender = 'male';
+                    break;
+                }
+            }
+        }
+
+        applyPartnerState({
+            connected: true,
+            gender: detectedGender || (partnerState.gender !== 'unknown' ? partnerState.gender : 'unknown'),
+            country: partnerState.country || '',
+            source: detectedGender ? 'dom' : (partnerState.source || 'dom'),
+            updatedAt: Date.now()
+        }, true);
+    }
+
+    function applyPartnerState(next, shouldForwardToTop) {
+        const prevGender = partnerState.gender;
+        const prevConn = partnerState.connected;
+        partnerState = Object.assign({}, partnerState, next);
+
+        if (!IS_TOP && shouldForwardToTop) {
+            notifyTop({ type: 'PARTNER_UPDATE', partner: partnerState });
+        }
+
+        if (IS_TOP) {
+            updatePartnerBadgeUI();
+        }
+
+        // 自動性別篩選跳過判斷
+        if (
+            cfg.targetGender !== 'all' &&
+            cfg.autoSkipGender &&
+            partnerState.connected &&
+            partnerState.gender !== 'unknown' &&
+            partnerState.gender !== cfg.targetGender
+        ) {
+            const now = Date.now();
+            if (now - lastAutoSkipTs > 1800 && (prevGender !== partnerState.gender || !prevConn)) {
+                lastAutoSkipTs = now;
+                const gLabel = partnerState.gender === 'female' ? '女性' : '男性';
+                if (IS_TOP) showToast(`⏭ 對方為${gLabel}（不符篩選），自動跳下一位...`, 1800);
+                setTimeout(() => {
+                    const clicked = tryClickNextMatchButton();
+                    if (!clicked && IS_TOP) broadcastToIframes({ type: 'PANIC_NEXT' });
+                }, 420);
+            }
+        }
+    }
+
+    // ==================== 3. 畫布繪製與過檢動態畫面產生器 ====================
     function drawCover(ctx, src, srcW, srcH, dstW, dstH, opts = {}) {
         if (!src || !srcW || !srcH) return;
         const { scaleBoost = 1, offsetX = 0, offsetY = 0, mirror = false, filterStr = 'none' } = opts;
@@ -327,14 +545,27 @@
         return Boolean(cfg.enabled && cfg.spoofFaceCheck && faceImgReady && faceImgEl);
     }
 
+    function trackLocalRealTrack(t) {
+        if (!t) return;
+        localVideoTrackIds.add(t.id);
+        localRealTracks.add(t);
+    }
+
+    function findLocalPreviewVideos() {
+        const all = Array.from(document.querySelectorAll('video')).filter((v) => v.dataset?.umgInternal !== '1');
+        const byId = all.filter((v) => isLocalMediaStream(v.srcObject));
+        if (byId.length > 0) return byId;
+        // 備援：本機鏡頭預覽 <video> 必定為 muted 且帶有 MediaStream
+        return all.filter((v) => v.muted && v.srcObject && typeof v.srcObject.getVideoTracks === 'function' && v.srcObject.getVideoTracks().length > 0);
+    }
+
     function hasActiveCameraInThisFrame() {
         if (activePeers.size > 0) return true;
         if (currentRealStream && currentRealStream.getVideoTracks().some((t) => t.readyState === 'live')) return true;
         if (vcamStream && vcamStream.getVideoTracks().some((t) => t.readyState === 'live')) return true;
-        return Array.from(document.querySelectorAll('video')).some((v) => isLocalVideoElement(v));
+        return findLocalPreviewVideos().length > 0;
     }
 
-    // 偽裝虛擬畫布軌道的標籤與設定，避免被網站標記為虛擬攝影機
     function maskVirtualTrackIdentity(track) {
         if (!track || track.__umgMasked) return track;
         try {
@@ -359,7 +590,166 @@
         return track;
     }
 
-    // ==================== 3. 虛擬濾鏡畫布與通話中熱切換 ====================
+    // ==================== 4. 強效前後鏡頭切換與硬體釋放引擎 ====================
+    async function releaseAllLocalRealVideoTracks() {
+        // 1. 先讓所有 WebRTC Video Sender 暫時解除綁定（保留通話不斷線，同時鬆開硬體鎖）
+        const replaceJobs = [];
+        activePeers.forEach((pc) => {
+            if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
+                activePeers.delete(pc);
+                return;
+            }
+            try {
+                pc.getSenders().forEach((sender) => {
+                    if (sender.track && sender.track.kind === 'video') {
+                        replaceJobs.push(sender.replaceTrack(null).catch(() => {}));
+                    }
+                });
+            } catch {}
+        });
+        if (replaceJobs.length > 0) {
+            await Promise.all(replaceJobs);
+        }
+
+        // 2. 停止所有已知的實體鏡頭視訊軌道（不動音訊軌道）
+        const stopTrack = (tr) => {
+            if (!tr || tr.kind !== 'video') return;
+            try { tr.stop(); } catch {}
+        };
+
+        localRealTracks.forEach(stopTrack);
+        localRealTracks.clear();
+
+        if (currentRealStream) {
+            currentRealStream.getVideoTracks().forEach(stopTrack);
+            currentRealStream = null;
+        }
+
+        findLocalPreviewVideos().forEach((v) => {
+            const st = v.srcObject;
+            if (st && typeof st.getVideoTracks === 'function') {
+                st.getVideoTracks().forEach((tr) => {
+                    if (!vcamStream || !vcamStream.getVideoTracks().some((vt) => vt.id === tr.id)) {
+                        stopTrack(tr);
+                    }
+                });
+            }
+        });
+
+        // 給行動裝置相機驅動程式時間釋放前鏡頭硬體
+        await sleep(160);
+    }
+
+    async function getPhysicalVideoDevices() {
+        if (!origEnumerateDevices) return [];
+        try {
+            const list = await origEnumerateDevices();
+            return list.filter((d) => d.kind === 'videoinput' && d.deviceId);
+        } catch {
+            return [];
+        }
+    }
+
+    function pickDeviceForFacing(devices, targetFacing, currentDeviceId, cycleMode = false) {
+        if (!devices || devices.length === 0) return null;
+
+        if (cycleMode && devices.length > 1) {
+            const curIdx = devices.findIndex((d) => d.deviceId === currentDeviceId);
+            return devices[(curIdx + 1) % devices.length];
+        }
+
+        const rearRe = /(?:back|rear|environment|world|後|后|背面|外|camera2\s*0)/i;
+        const frontRe = /(?:front|user|selfie|facetime|前|正面|自拍|camera2\s*1)/i;
+
+        if (targetFacing === 'environment') {
+            const byLabel = devices.find((d) => rearRe.test(d.label || ''));
+            if (byLabel) return byLabel;
+            // 若沒標籤，挑一顆不同於目前 deviceId 的鏡頭（行動裝置通常第 2 顆為後鏡）
+            const diff = devices.find((d) => d.deviceId !== currentDeviceId);
+            return diff || devices[devices.length - 1];
+        } else {
+            const byLabel = devices.find((d) => frontRe.test(d.label || ''));
+            if (byLabel) return byLabel;
+            const diff = devices.find((d) => d.deviceId !== currentDeviceId);
+            return diff || devices[0];
+        }
+    }
+
+    function buildCleanVideoConstraints(rawInput) {
+        const clean = {};
+        if (rawInput && typeof rawInput === 'object') {
+            if (rawInput.width) clean.width = rawInput.width;
+            if (rawInput.height) clean.height = rawInput.height;
+            if (rawInput.frameRate) clean.frameRate = rawInput.frameRate;
+            if (rawInput.aspectRatio) clean.aspectRatio = rawInput.aspectRatio;
+        }
+        if (!clean.width) clean.width = { ideal: 640 };
+        if (!clean.height) clean.height = { ideal: 480 };
+        return clean;
+    }
+
+    async function openTargetRealCamera({ forceReopen = false, cycleNext = false } = {}) {
+        if (!origGetUserMedia) return null;
+
+        const existingLive = currentRealStream?.getVideoTracks().find((t) => t.readyState === 'live');
+        if (!forceReopen && !cycleNext && existingLive) {
+            return currentRealStream;
+        }
+
+        const prevDeviceId = existingLive?.getSettings?.()?.deviceId || cfg.preferredDeviceId || '';
+        if (forceReopen || cycleNext) {
+            await releaseAllLocalRealVideoTracks();
+        }
+
+        const devices = await getPhysicalVideoDevices();
+        const targetFacing = cfg.facingMode === 'environment' ? 'environment' : 'user';
+        const attempts = [];
+
+        if (cycleNext && devices.length > 1) {
+            const nextDev = pickDeviceForFacing(devices, targetFacing, prevDeviceId, true);
+            if (nextDev) {
+                attempts.push({ deviceId: { exact: nextDev.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } });
+            }
+        } else {
+            // 策略 1：強制指定 exact facingMode（不含任何舊 deviceId）
+            attempts.push({ facingMode: { exact: targetFacing }, width: { ideal: 640 }, height: { ideal: 480 } });
+            // 策略 2：依枚舉到的實體後鏡／前鏡 deviceId 精準開啟
+            const matchedDev = pickDeviceForFacing(devices, targetFacing, prevDeviceId, false);
+            if (matchedDev) {
+                attempts.push({ deviceId: { exact: matchedDev.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } });
+            }
+            // 策略 3：寬鬆 facingMode
+            attempts.push({ facingMode: targetFacing });
+            // 策略 4：最後保底預設鏡頭
+            attempts.push(true);
+        }
+
+        for (const videoConstraint of attempts) {
+            try {
+                const st = await origGetUserMedia({ video: videoConstraint, audio: false });
+                const vTrack = st.getVideoTracks()[0];
+                if (vTrack) {
+                    currentRealStream = st;
+                    trackLocalRealTrack(vTrack);
+                    const settings = vTrack.getSettings ? vTrack.getSettings() : {};
+                    if (settings.deviceId) cfg.preferredDeviceId = settings.deviceId;
+                    if (settings.facingMode === 'environment' || settings.facingMode === 'user') {
+                        cfg.facingMode = settings.facingMode;
+                    } else if (/back|rear|environment|後|后/i.test(vTrack.label || '')) {
+                        cfg.facingMode = 'environment';
+                    } else if (/front|user|selfie|前/i.test(vTrack.label || '')) {
+                        cfg.facingMode = 'user';
+                    }
+                    activeCameraLabel = vTrack.label || (cfg.facingMode === 'environment' ? '後置鏡頭' : '前置鏡頭');
+                    saveCfg();
+                    return st;
+                }
+            } catch {}
+        }
+
+        return null;
+    }
+
     function stopVcamLoop() {
         if (vcamIntervalId) {
             clearInterval(vcamIntervalId);
@@ -401,41 +791,6 @@
         drawMicroNoise(vcamCtx, w, h, t);
     }
 
-    async function ensureRealCameraStream(forceReopen = false) {
-        if (!forceReopen && currentRealStream && currentRealStream.getVideoTracks().some((t) => t.readyState === 'live')) {
-            return currentRealStream;
-        }
-        if (!origGetUserMedia) return null;
-
-        if (forceReopen && currentRealStream) {
-            try {
-                currentRealStream.getVideoTracks().forEach((t) => t.stop());
-            } catch {}
-            currentRealStream = null;
-        }
-
-        const videoReq = (currentVideoConstraints && typeof currentVideoConstraints === 'object')
-            ? Object.assign({}, currentVideoConstraints, { facingMode: cfg.facingMode })
-            : { facingMode: cfg.facingMode, width: { ideal: 640 }, height: { ideal: 480 } };
-
-        try {
-            const st = await origGetUserMedia({ video: videoReq, audio: false });
-            currentRealStream = st;
-            st.getVideoTracks().forEach((t) => localVideoTrackIds.add(t.id));
-            return st;
-        } catch {
-            try {
-                const st = await origGetUserMedia({ video: true, audio: false });
-                currentRealStream = st;
-                st.getVideoTracks().forEach((t) => localVideoTrackIds.add(t.id));
-                return st;
-            } catch {
-                if (IS_TOP) showToast('⚠️ 無法開啟攝影機，請確認瀏覽器已允許相機權限');
-                return null;
-            }
-        }
-    }
-
     async function getProcessedVcamTrack() {
         if (!vcamCanvas) {
             vcamCanvas = document.createElement('canvas');
@@ -446,7 +801,7 @@
         }
 
         if (cfg.mode === 'blur') {
-            const raw = await ensureRealCameraStream(false);
+            const raw = await openTargetRealCamera({ forceReopen: false, cycleNext: false });
             if (raw) {
                 if (!vcamSourceVideo) {
                     vcamSourceVideo = document.createElement('video');
@@ -476,56 +831,82 @@
         return track || null;
     }
 
-    async function applyLiveTrackSwitch(forceReopenCamera = false) {
+    async function applyLiveTrackSwitch(forceReopenCamera = false, cycleNextCam = false) {
+        if (isSwitchingCamera) return;
         if (!hasActiveCameraInThisFrame()) return;
 
-        let nextTrack = null;
+        isSwitchingCamera = true;
+        try {
+            let nextTrack = null;
 
-        if (cfg.mode === 'real') {
-            stopVcamLoop();
-            const raw = await ensureRealCameraStream(forceReopenCamera);
-            nextTrack = raw?.getVideoTracks()[0] || null;
-        } else {
-            nextTrack = await getProcessedVcamTrack();
-        }
+            if (cfg.mode === 'real') {
+                stopVcamLoop();
+                const raw = await openTargetRealCamera({ forceReopen: forceReopenCamera, cycleNext: cycleNextCam });
+                nextTrack = raw?.getVideoTracks()[0] || null;
+            } else {
+                nextTrack = await getProcessedVcamTrack();
+            }
 
-        if (!nextTrack) return;
-        localVideoTrackIds.add(nextTrack.id);
-
-        activePeers.forEach((pc) => {
-            if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
-                activePeers.delete(pc);
+            if (!nextTrack) {
+                if (IS_TOP) showToast('⚠️ 切換鏡頭失敗，請確認手機相機權限或重整後再試');
                 return;
             }
-            try {
-                pc.getSenders().forEach((sender) => {
-                    if (sender.track && sender.track.kind === 'video') {
-                        sender.replaceTrack(nextTrack).catch(() => {});
-                    }
-                });
-            } catch {}
-        });
+            localVideoTrackIds.add(nextTrack.id);
 
-        document.querySelectorAll('video').forEach((v) => {
-            if (v.dataset?.umgInternal === '1') return;
-            const st = v.srcObject;
-            if (!isLocalMediaStream(st)) return;
-            try {
-                const oldTracks = st.getVideoTracks();
-                if (oldTracks.some((t) => t.id === nextTrack.id)) return;
-                const audioTracks = st.getAudioTracks();
-                const updatedStream = new MediaStream([nextTrack, ...audioTracks]);
-                v.srcObject = updatedStream;
-                v.play().catch(() => {});
-            } catch {}
-        });
+            activePeers.forEach((pc) => {
+                if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
+                    activePeers.delete(pc);
+                    return;
+                }
+                try {
+                    pc.getSenders().forEach((sender) => {
+                        if (sender.track === null || sender.track?.kind === 'video') {
+                            // 只替換視訊 transceiver 的 sender
+                            const trans = pc.getTransceivers ? pc.getTransceivers().find((tr) => tr.sender === sender) : null;
+                            const isVideoSender = sender.track?.kind === 'video' || trans?.receiver?.track?.kind === 'video';
+                            if (isVideoSender) {
+                                sender.replaceTrack(nextTrack).catch(() => {});
+                            }
+                        }
+                    });
+                } catch {}
+            });
+
+            findLocalPreviewVideos().forEach((v) => {
+                const st = v.srcObject;
+                const audioTracks = st && typeof st.getAudioTracks === 'function' ? st.getAudioTracks() : [];
+                try {
+                    v.srcObject = new MediaStream([nextTrack, ...audioTracks]);
+                    v.play().catch(() => {});
+                } catch {}
+            });
+
+            const toastMsg = forceReopenCamera || cycleNextCam
+                ? `🔄 已切換鏡頭：${cfg.facingMode === 'environment' ? '後置鏡頭' : '前置鏡頭'}${activeCameraLabel ? ` (${activeCameraLabel.slice(0, 22)})` : ''}`
+                : '';
+
+            if (IS_TOP) {
+                syncPanelUI();
+                if (toastMsg) showToast(toastMsg);
+            } else {
+                notifyTop({
+                    type: 'CAMERA_SWITCHED',
+                    facingMode: cfg.facingMode,
+                    deviceId: cfg.preferredDeviceId,
+                    label: activeCameraLabel,
+                    toastMsg
+                });
+            }
+        } finally {
+            isSwitchingCamera = false;
+        }
     }
 
-    // ==================== 4. 緊急遮臉護盾（Shift+X） ====================
+    // ==================== 5. 緊急遮臉護盾與跳下一位 ====================
     function tryClickNextMatchButton() {
         const candidates = document.querySelectorAll('button, a, [role="button"]');
         for (const el of candidates) {
-            if (el.closest('#umg-panel')) continue;
+            if (el.closest('#umg-panel, #umg-partner-badge')) continue;
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) continue;
             const txt = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
@@ -547,7 +928,7 @@
         saveCfg();
         syncPanelUI();
         broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-        await applyLiveTrackSwitch(false);
+        await applyLiveTrackSwitch(false, false);
 
         if (alsoNext) {
             const clickedHere = tryClickNextMatchButton();
@@ -564,7 +945,7 @@
         }
     }
 
-    // ==================== 5. 瀏覽器裝置指紋偽裝（防連坐封鎖） ====================
+    // ==================== 6. 瀏覽器裝置指紋偽裝（防連坐封鎖） ====================
     function installAntiFingerprintHooks() {
         const seed = Number(cfg.fpSeed) || 123456;
         const gpu = GPU_PROFILES[seed % GPU_PROFILES.length];
@@ -624,15 +1005,36 @@
         }
     }
 
-    // ==================== 6. 全通道媒體與人臉抽檢攔截 ====================
+    // ==================== 7. 全通道媒體、WebSocket 與人臉抽檢攔截 ====================
     function installMediaAndFaceHooks() {
-        // A. 追蹤 MediaStreamTrack.clone
+        // A. 攔截 WebSocket 接收訊息以偵測對方性別／國家／斷線事件
+        if (typeof window.WebSocket === 'function' && !window.__umgWsHooked) {
+            const OrigWS = window.WebSocket;
+            const WrappedWS = function (url, protocols) {
+                const ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+                ws.addEventListener('message', (evt) => {
+                    try { inspectSocketMessage(evt.data); } catch {}
+                });
+                return ws;
+            };
+            WrappedWS.prototype = OrigWS.prototype;
+            WrappedWS.CONNECTING = OrigWS.CONNECTING;
+            WrappedWS.OPEN = OrigWS.OPEN;
+            WrappedWS.CLOSING = OrigWS.CLOSING;
+            WrappedWS.CLOSED = OrigWS.CLOSED;
+            Object.setPrototypeOf(WrappedWS, OrigWS);
+            window.WebSocket = WrappedWS;
+            window.__umgWsHooked = true;
+        }
+
+        // B. 追蹤 MediaStreamTrack.clone
         if (window.MediaStreamTrack?.prototype?.clone && !MediaStreamTrack.prototype.__umgCloneHooked) {
             const origClone = MediaStreamTrack.prototype.clone;
             MediaStreamTrack.prototype.clone = function (...args) {
                 const cloned = origClone.apply(this, args);
                 if (cloned && localVideoTrackIds.has(this.id)) {
                     localVideoTrackIds.add(cloned.id);
+                    if (localRealTracks.has(this)) localRealTracks.add(cloned);
                     if (this.__umgMasked) maskVirtualTrackIdentity(cloned);
                 }
                 return cloned;
@@ -640,7 +1042,7 @@
             MediaStreamTrack.prototype.__umgCloneHooked = true;
         }
 
-        // B. 追蹤 RTCPeerConnection 供即時替換軌道
+        // C. 追蹤 RTCPeerConnection
         if (typeof window.RTCPeerConnection === 'function' && !window.__umgRtcHooked) {
             const OrigRTC = window.RTCPeerConnection;
             window.RTCPeerConnection = function (...args) {
@@ -656,9 +1058,12 @@
             window.__umgRtcHooked = true;
         }
 
-        // C. 攔截 getUserMedia：預設保留使用你的真實鏡頭
+        // D. 攔截 getUserMedia 與 enumerateDevices
         if (navigator.mediaDevices?.getUserMedia && !navigator.mediaDevices.__umgHooked) {
             origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+                origEnumerateDevices = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+            }
 
             navigator.mediaDevices.getUserMedia = async function (constraints) {
                 const wantsVideo = Boolean(constraints && constraints.video);
@@ -668,21 +1073,48 @@
                     return origGetUserMedia(constraints);
                 }
 
-                currentVideoConstraints = constraints.video;
-
+                // 預設「我的真實鏡頭」模式：依目前選擇的前／後鏡頭開啟（絕不讓網站的舊 deviceId 覆蓋後鏡選擇）
                 if (cfg.mode === 'real') {
-                    const req = Object.assign({}, constraints);
-                    if (cfg.facingMode === 'environment') {
-                        req.video = (typeof constraints.video === 'object' && constraints.video !== null)
-                            ? Object.assign({}, constraints.video, { facingMode: 'environment' })
-                            : { facingMode: 'environment' };
+                    const cleanVid = buildCleanVideoConstraints(constraints.video);
+                    const targetFacing = cfg.facingMode === 'environment' ? 'environment' : 'user';
+                    let stream = null;
+
+                    if (targetFacing === 'environment') {
+                        try {
+                            stream = await origGetUserMedia({
+                                video: Object.assign({}, cleanVid, { facingMode: { exact: 'environment' } }),
+                                audio: wantsAudio ? constraints.audio : false
+                            });
+                        } catch {
+                            const devices = await getPhysicalVideoDevices();
+                            const rearDev = pickDeviceForFacing(devices, 'environment', '', false);
+                            if (rearDev) {
+                                try {
+                                    stream = await origGetUserMedia({
+                                        video: Object.assign({}, cleanVid, { deviceId: { exact: rearDev.deviceId } }),
+                                        audio: wantsAudio ? constraints.audio : false
+                                    });
+                                } catch {}
+                            }
+                        }
                     }
-                    const stream = await origGetUserMedia(req);
+
+                    if (!stream) {
+                        stream = await origGetUserMedia({
+                            video: Object.assign({}, cleanVid, { facingMode: targetFacing }),
+                            audio: wantsAudio ? constraints.audio : false
+                        }).catch(() => origGetUserMedia(constraints));
+                    }
+
                     currentRealStream = stream;
-                    stream.getVideoTracks().forEach((t) => localVideoTrackIds.add(t.id));
+                    stream.getVideoTracks().forEach((t) => {
+                        trackLocalRealTrack(t);
+                        activeCameraLabel = t.label || activeCameraLabel;
+                    });
                     return stream;
                 }
 
+                // 虛擬濾鏡／人像／短片模式
                 const vTrack = await getProcessedVcamTrack();
                 const tracks = [];
                 if (vTrack) {
@@ -700,11 +1132,9 @@
                 return new MediaStream(tracks);
             };
 
-            // 過濾掉暴露虛擬攝影機字眼的裝置名稱（例：OBS Virtual Camera）
-            if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
-                const origEnum = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+            if (origEnumerateDevices) {
                 navigator.mediaDevices.enumerateDevices = async function () {
-                    const list = await origEnum();
+                    const list = await origEnumerateDevices();
                     if (!cfg.enabled) return list;
                     return list.map((d) => {
                         if (d.kind === 'videoinput' && /(?:obs|virtual|manycam|snap|droidcam|iriun)/i.test(d.label || '')) {
@@ -724,7 +1154,7 @@
             navigator.mediaDevices.__umgHooked = true;
         }
 
-        // D. 攔截 Canvas 2D / OffscreenCanvas drawImage（face-api.js / TensorFlow 2D / 截圖抽檢）
+        // E. 攔截 Canvas 2D / OffscreenCanvas drawImage
         const hookDrawImageOnProto = (proto) => {
             if (!proto || !proto.drawImage || proto.__umgDrawHooked) return;
             const prevDraw = proto.drawImage;
@@ -745,7 +1175,7 @@
         hookDrawImageOnProto(window.CanvasRenderingContext2D?.prototype);
         hookDrawImageOnProto(window.OffscreenCanvasRenderingContext2D?.prototype);
 
-        // E. 攔截 WebGL / WebGL2 texImage2D & texSubImage2D（MediaPipe / TensorFlow.js GPU 辨識）
+        // F. 攔截 WebGL / WebGL2 texImage2D & texSubImage2D
         const hookWebGLProto = (proto) => {
             if (!proto || proto.__umgGlHooked) return;
             ['texImage2D', 'texSubImage2D'].forEach((method) => {
@@ -771,7 +1201,7 @@
         hookWebGLProto(window.WebGLRenderingContext?.prototype);
         hookWebGLProto(window.WebGL2RenderingContext?.prototype);
 
-        // F. 攔截 createImageBitmap（Worker / MediaPipe Vision Tasks）
+        // G. 攔截 createImageBitmap
         if (typeof window.createImageBitmap === 'function' && !window.__umgCibHooked) {
             origCreateImageBitmap = window.createImageBitmap.bind(window);
             window.createImageBitmap = function (source, ...rest) {
@@ -786,7 +1216,7 @@
             window.__umgCibHooked = true;
         }
 
-        // G. 攔截 WebCodecs VideoFrame（新版瀏覽器高速抽幀辨識）
+        // H. 攔截 WebCodecs VideoFrame
         if (typeof window.VideoFrame === 'function' && !window.__umgVfHooked) {
             const OrigVF = window.VideoFrame;
             window.VideoFrame = function (source, init) {
@@ -804,7 +1234,7 @@
             window.__umgVfHooked = true;
         }
 
-        // H. 攔截 ImageCapture.grabFrame
+        // I. 攔截 ImageCapture.grabFrame
         if (typeof window.ImageCapture === 'function' && !window.__umgIcHooked) {
             const OrigIC = window.ImageCapture;
             window.ImageCapture = function (track) {
@@ -828,7 +1258,7 @@
             window.__umgIcHooked = true;
         }
 
-        // I. 攔截瀏覽器原生 FaceDetector API
+        // J. 攔截瀏覽器原生 FaceDetector API
         if (typeof window.FaceDetector === 'function' && !window.__umgFdHooked) {
             const OrigFD = window.FaceDetector;
             window.FaceDetector = function (...args) {
@@ -850,7 +1280,7 @@
         }
     }
 
-    // ==================== 7. 警告／封禁監測與深度洗白重置 ====================
+    // ==================== 8. 警告／封禁監測與深度洗白重置 ====================
     function handleBanNoticeFromAnyFrame() {
         const now = Date.now();
         if (now - lastBanAlertTs < 10000) return;
@@ -864,7 +1294,7 @@
         if (!document.body) return;
 
         document.querySelectorAll('div, section, aside').forEach((el) => {
-            if (el.closest('#umg-panel, #umg-toast')) return;
+            if (el.closest('#umg-panel, #umg-partner-badge, #umg-toast')) return;
             if (el.querySelector('video, canvas')) return;
 
             const cs = getComputedStyle(el);
@@ -940,7 +1370,7 @@
         setTimeout(() => location.reload(), 750);
     }
 
-    // ==================== 8. 上傳過檢人像圖 / 循環短片 ====================
+    // ==================== 9. 上傳過檢人像圖 / 循環短片 ====================
     function applyVideoBlobLocally(fileOrBlob) {
         if (!fileOrBlob) return;
         if (customVideoObjectUrl) {
@@ -968,7 +1398,7 @@
 
         cfg.mode = 'video';
         saveCfg();
-        applyLiveTrackSwitch(false);
+        applyLiveTrackSwitch(false, false);
     }
 
     function handleImageUpload(file) {
@@ -1012,17 +1442,52 @@
         showToast('✅ 已切換為循環短片輸出（可隨時點「📷 我的真實鏡頭」切回）', 2800);
     }
 
-    // ==================== 9. 懸浮控制面板（僅在最外層主視窗建立 1 個） ====================
+    // ==================== 10. 懸浮面板與對方性別浮標（僅在主視窗建立 1 個） ====================
     const CSS = `
-        #umg-panel, #umg-panel * {
+        #umg-panel, #umg-panel *, #umg-partner-badge {
             box-sizing: border-box !important;
         }
+        #umg-partner-badge {
+            position: fixed !important;
+            top: calc(12px + env(safe-area-inset-top, 0px));
+            left: 12px;
+            z-index: 2147483644 !important;
+            padding: 6px 12px;
+            border-radius: 999px;
+            background: rgba(16, 18, 26, 0.88);
+            border: 1.5px solid rgba(255, 255, 255, 0.22);
+            color: #f3f4f6;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+            font-size: 12.5px;
+            font-weight: 800;
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+            display: none;
+            align-items: center;
+            gap: 6px;
+            pointer-events: none;
+        }
+        #umg-partner-badge.show {
+            display: inline-flex;
+        }
+        #umg-partner-badge.female {
+            border-color: rgba(244, 114, 182, 0.9);
+            background: rgba(131, 24, 67, 0.86);
+            color: #fce7f3;
+        }
+        #umg-partner-badge.male {
+            border-color: rgba(56, 189, 248, 0.9);
+            background: rgba(12, 74, 110, 0.86);
+            color: #e0f2fe;
+        }
+
         #umg-panel {
             position: fixed !important;
             right: 12px;
             bottom: calc(16px + env(safe-area-inset-bottom, 0px));
             z-index: 2147483645 !important;
-            width: min(326px, calc(100vw - 24px));
+            width: min(330px, calc(100vw - 24px));
             border-radius: 16px;
             background: rgba(16, 18, 26, 0.96);
             border: 1.5px solid rgba(244, 63, 94, 0.72);
@@ -1059,7 +1524,7 @@
             display: flex;
             flex-direction: column;
             gap: 8px;
-            max-height: min(82vh, 660px);
+            max-height: min(82vh, 680px);
             overflow-y: auto;
         }
         .umg-status {
@@ -1137,6 +1602,11 @@
             grid-template-columns: repeat(2, 1fr);
             gap: 5px;
         }
+        .umg-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 5px;
+        }
         .umg-btn {
             padding: 6px 8px;
             border-radius: 8px;
@@ -1167,6 +1637,11 @@
             background: rgba(244, 63, 94, 0.28);
             border-color: rgba(251, 113, 133, 0.85);
             color: #fff;
+        }
+        .umg-btn.on-male {
+            background: rgba(56, 189, 248, 0.28);
+            border-color: rgba(56, 189, 248, 0.88);
+            color: #e0f2fe;
         }
         #umg-toast {
             position: fixed !important;
@@ -1214,6 +1689,39 @@
         toastTimer = setTimeout(() => el.classList.remove('show'), duration);
     }
 
+    function updatePartnerBadgeUI() {
+        if (!IS_TOP) return;
+        let badge = document.getElementById('umg-partner-badge');
+        if (!badge && document.body) {
+            badge = document.createElement('div');
+            badge.id = 'umg-partner-badge';
+            document.body.appendChild(badge);
+        }
+        const panelPartner = document.getElementById('umg-partner-state');
+
+        let genderText = '待機中';
+        if (partnerState.connected) {
+            if (partnerState.gender === 'female') genderText = '♀️ 女性';
+            else if (partnerState.gender === 'male') genderText = '♂️ 男性';
+            else genderText = '👤 已連線（站方未回傳性別）';
+        }
+        const countrySuffix = partnerState.country ? ` · 🌍 ${partnerState.country}` : '';
+
+        if (panelPartner) {
+            panelPartner.textContent = `目前對象：${genderText}${countrySuffix}`;
+        }
+
+        if (badge) {
+            badge.classList.remove('show', 'female', 'male');
+            if (cfg.showPartnerBadge && partnerState.connected) {
+                badge.classList.add('show');
+                if (partnerState.gender === 'female') badge.classList.add('female');
+                else if (partnerState.gender === 'male') badge.classList.add('male');
+                badge.textContent = `對方：${genderText}${countrySuffix}`;
+            }
+        }
+    }
+
     function updatePanelStatus() {
         if (!IS_TOP) return;
         const box = document.getElementById('umg-status');
@@ -1233,13 +1741,14 @@
         }
         if (!box) return;
 
+        const camName = cfg.facingMode === 'environment' ? '後置鏡頭' : '前置鏡頭';
         if (cfg.mode === 'real') {
             if (cfg.spoofFaceCheck && faceImgReady) {
                 box.className = 'umg-status ok';
-                box.textContent = `🟢 正使用你的真實鏡頭（${cfg.facingMode === 'environment' ? '後鏡' : '前鏡'}）＋背景跳過人臉偵測中`;
+                box.textContent = `🟢 正使用真實${camName}＋背景跳過人臉偵測中`;
             } else {
                 box.className = 'umg-status warn';
-                box.textContent = '📷 正使用你的真實鏡頭 · 請點下方「🖼️ 選圖」存一張正臉圖即可自動過檢';
+                box.textContent = `📷 正使用真實${camName} · 請點下方「🖼️ 選圖」存一張正臉圖過檢`;
             }
         } else if (cfg.mode === 'blur') {
             box.className = 'umg-status ok';
@@ -1262,22 +1771,37 @@
             btn.classList.toggle('on', btn.dataset.mode === cfg.mode);
         });
 
+        panel.querySelectorAll('[data-gender]').forEach((btn) => {
+            const g = btn.dataset.gender;
+            btn.classList.toggle('on', g === cfg.targetGender && g !== 'male');
+            btn.classList.toggle('on-male', g === cfg.targetGender && g === 'male');
+        });
+
+        panel.querySelector('#umg-opt-autoskip')?.classList.toggle('on', cfg.autoSkipGender);
+        panel.querySelector('#umg-opt-gbadge')?.classList.toggle('on', cfg.showPartnerBadge);
         panel.querySelector('#umg-opt-spoof')?.classList.toggle('on', cfg.spoofFaceCheck);
         panel.querySelector('#umg-opt-fp')?.classList.toggle('on', cfg.antiFingerprint);
         panel.querySelector('#umg-opt-hidewarn')?.classList.toggle('on', cfg.hideWarningModal);
 
         const facingBtn = panel.querySelector('#umg-btn-facing');
         if (facingBtn) {
-            facingBtn.textContent = cfg.facingMode === 'environment' ? '🔄 鏡頭：後鏡' : '🔄 鏡頭：前鏡';
+            facingBtn.textContent = cfg.facingMode === 'environment' ? '🔄 切前鏡 (目前後)' : '🔄 切後鏡 (目前前)';
+            facingBtn.classList.toggle('on', cfg.facingMode === 'environment');
         }
 
         const miniBadge = panel.querySelector('#umg-mini-mode');
         if (miniBadge) {
-            const labels = { real: '📷 真鏡', blur: '🌫️ 霧化', image: '🛡️ 護盾', video: '🎞️ 短片' };
+            const labels = {
+                real: cfg.facingMode === 'environment' ? '📷 後鏡' : '📷 前鏡',
+                blur: '🌫️ 霧化',
+                image: '🛡️ 護盾',
+                video: '🎞️ 短片'
+            };
             miniBadge.textContent = labels[cfg.mode] || '📷 真鏡';
         }
 
         updatePanelStatus();
+        updatePartnerBadgeUI();
     }
 
     function createPanel() {
@@ -1289,10 +1813,10 @@
 
         panel.innerHTML = `
             <div class="umg-head" id="umg-head">
-                <span>🛡️ Umingle 人臉過檢助手</span>
+                <span>🛡️ Umingle 鏡頭過檢助手</span>
                 <div style="display:flex;align-items:center;gap:5px;">
                     <button type="button" id="umg-btn-mini-panic" class="umg-btn danger" style="padding:2px 7px;font-size:11px;" title="一鍵緊急遮臉">🚨</button>
-                    <span id="umg-mini-mode" class="umg-btn accent" style="padding:2px 7px;font-size:11px;cursor:default;">📷 真鏡</span>
+                    <span id="umg-mini-mode" class="umg-btn accent" style="padding:2px 7px;font-size:11px;cursor:default;">📷 前鏡</span>
                     <button type="button" id="umg-btn-collapse" class="umg-btn" style="padding:2px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
                 </div>
             </div>
@@ -1317,27 +1841,44 @@
 
                 <div class="umg-sec">
                     <div class="umg-sec-title">
-                        <span>🎥 畫面切換（通話中不斷線秒切）</span>
+                        <span>👤 對方性別顯示與自動篩選</span>
+                    </div>
+                    <div id="umg-partner-state" style="font-size:11px;color:#93c5fd;font-weight:700;">目前對象：待機中</div>
+                    <div class="umg-grid-3">
+                        <button type="button" class="umg-btn" data-gender="all">🌐 全部</button>
+                        <button type="button" class="umg-btn" data-gender="female">♀️ 只看女性</button>
+                        <button type="button" class="umg-btn" data-gender="male">♂️ 只看男性</button>
                     </div>
                     <div class="umg-grid-2">
-                        <button type="button" class="umg-btn" data-mode="real">📷 我的真實鏡頭</button>
-                        <button type="button" id="umg-btn-facing" class="umg-btn">🔄 鏡頭：前鏡</button>
-                        <button type="button" class="umg-btn" data-mode="blur">🌫️ 霧化真實鏡頭</button>
-                        <button type="button" class="umg-btn" data-mode="image">🖼️ 暫切人像過檢</button>
+                        <button type="button" id="umg-opt-autoskip" class="umg-btn">⏭ 不符自動跳過</button>
+                        <button type="button" id="umg-opt-gbadge" class="umg-btn">🏷️ 左上顯示性別</button>
                     </div>
                 </div>
 
                 <div class="umg-sec">
                     <div class="umg-sec-title">
-                        <span>🛡️ 防人臉偵測與防封鎖工具</span>
+                        <span>🎥 鏡頭切換（通話中不斷線秒切）</span>
+                    </div>
+                    <div class="umg-grid-2">
+                        <button type="button" class="umg-btn" data-mode="real">📷 我的真實鏡頭</button>
+                        <button type="button" id="umg-btn-facing" class="umg-btn">🔄 切後鏡 (目前前)</button>
+                        <button type="button" id="umg-btn-cycle-cam" class="umg-btn">🔁 輪切下一顆鏡頭</button>
+                        <button type="button" class="umg-btn" data-mode="blur">🌫️ 霧化真實鏡頭</button>
+                    </div>
+                </div>
+
+                <div class="umg-sec">
+                    <div class="umg-sec-title">
+                        <span>🛡️ 防偵測與防封鎖工具</span>
                     </div>
                     <div class="umg-grid-2">
                         <button type="button" id="umg-opt-spoof" class="umg-btn">🕵️ 背景過檢替換</button>
                         <button type="button" id="umg-opt-fp" class="umg-btn">🎭 裝置指紋偽裝</button>
-                        <button type="button" id="umg-opt-hidewarn" class="umg-btn">🙈 藏人臉警告框</button>
+                        <button type="button" class="umg-btn" data-mode="image">🖼️ 暫切人像過檢</button>
                         <button type="button" id="umg-btn-pick-vid" class="umg-btn">🎞️ 改用循環短片</button>
+                        <button type="button" id="umg-opt-hidewarn" class="umg-btn">🙈 藏人臉警告框</button>
+                        <button type="button" id="umg-btn-reset" class="umg-btn">🧹 深度洗白重置</button>
                     </div>
-                    <button type="button" id="umg-btn-reset" class="umg-btn">🧹 深度洗白紀錄＋換新裝置指紋</button>
                 </div>
             </div>
         `;
@@ -1391,6 +1932,33 @@
             e.target.value = '';
         });
 
+        // 對方性別篩選
+        panel.querySelectorAll('[data-gender]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                cfg.targetGender = btn.dataset.gender;
+                if (cfg.targetGender !== 'all') cfg.autoSkipGender = true;
+                saveCfg();
+                syncPanelUI();
+                broadcastToIframes({ type: 'SYNC_CFG', cfg });
+                const map = { all: '🌐 不限對方性別', female: '♀️ 已設定只看女性（不符將自動跳過）', male: '♂️ 已設定只看男性（不符將自動跳過）' };
+                showToast(map[cfg.targetGender] || '');
+            });
+        });
+
+        panel.querySelector('#umg-opt-autoskip').addEventListener('click', () => {
+            cfg.autoSkipGender = !cfg.autoSkipGender;
+            saveCfg();
+            syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg });
+        });
+
+        panel.querySelector('#umg-opt-gbadge').addEventListener('click', () => {
+            cfg.showPartnerBadge = !cfg.showPartnerBadge;
+            saveCfg();
+            syncPanelUI();
+        });
+
+        // 畫面模式與前後鏡切換
         panel.querySelectorAll('[data-mode]').forEach((btn) => {
             btn.addEventListener('click', async () => {
                 const nextMode = btn.dataset.mode;
@@ -1403,7 +1971,7 @@
                 saveCfg();
                 syncPanelUI();
                 broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-                await applyLiveTrackSwitch(false);
+                await applyLiveTrackSwitch(false, false);
             });
         });
 
@@ -1412,9 +1980,16 @@
             cfg.mode = 'real';
             saveCfg();
             syncPanelUI();
-            broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: true });
-            await applyLiveTrackSwitch(true);
-            showToast(cfg.facingMode === 'environment' ? '🔄 已切換為後置鏡頭' : '🔄 已切換為前置鏡頭');
+            broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: true, cycleNextCam: false });
+            await applyLiveTrackSwitch(true, false);
+        });
+
+        panel.querySelector('#umg-btn-cycle-cam').addEventListener('click', async () => {
+            cfg.mode = 'real';
+            saveCfg();
+            syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: true, cycleNextCam: true });
+            await applyLiveTrackSwitch(true, true);
         });
 
         panel.querySelector('#umg-opt-spoof').addEventListener('click', () => {
@@ -1430,7 +2005,7 @@
             saveCfg();
             syncPanelUI();
             broadcastToIframes({ type: 'SYNC_CFG', cfg });
-            showToast(cfg.antiFingerprint ? '🎭 已開啟裝置指紋偽裝（防連坐追蹤）' : '已關閉裝置指紋偽裝');
+            showToast(cfg.antiFingerprint ? '🎭 已開啟裝置指紋偽裝' : '已關閉裝置指紋偽裝');
         });
 
         panel.querySelector('#umg-opt-hidewarn').addEventListener('click', () => {
@@ -1455,7 +2030,7 @@
         syncPanelUI();
     }
 
-    // ==================== 10. 啟動 ====================
+    // ==================== 11. 啟動 ====================
     installAntiFingerprintHooks();
     installMediaAndFaceHooks();
     setupFrameBridge();
@@ -1469,7 +2044,10 @@
             injectStyles();
             createPanel();
         }
-        setInterval(scanWarningsAndBans, 1200);
+        setInterval(() => {
+            scanWarningsAndBans();
+            scanPartnerGenderFromDom();
+        }, 1200);
     }
 
     if (document.readyState === 'loading') {
