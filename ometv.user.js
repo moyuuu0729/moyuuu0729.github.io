@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         OmeTV 鏡頭助手：保留真實鏡頭 / 背景過人臉偵測 / 防倒數懲罰
 // @namespace    https://ometv.chat/
-// @version      1.1.0
-// @description  保留使用你自己的真實鏡頭（支援前後鏡頭切換），並在背景攔截 OmeTV 人臉偵測抽檢與警告，同時支援通話中一鍵熱切換真實鏡頭／霧化／人像圖。
+// @version      1.1.1
+// @description  保留使用你自己的真實鏡頭（支援前後鏡頭切換），並在背景攔截 OmeTV 人臉偵測抽檢與警告，支援跨 iframe 單一面板控制與通話中熱切換。
 // @match        *://ometv.chat/*
 // @match        *://*.ometv.chat/*
 // @match        *://ome.tv/*
@@ -16,6 +16,8 @@
 (function () {
     'use strict';
 
+    const IS_TOP = window.top === window.self;
+    const MSG_TAG = 'omev_sync_v1';
     const CFG_KEY = 'ometv_vcam_cfg_v2';
     const IMG_STORAGE_KEY = 'ometv_vcam_face_img_v1';
 
@@ -40,7 +42,7 @@
     let origDrawImage = null;
     let origCreateImageBitmap = null;
 
-    // 追蹤本機攝影機軌道與 WebRTC Sender，確保絕不誤動對方的視訊畫面
+    // 追蹤本機攝影機軌道與 WebRTC Sender，確保絕不誤動對方視訊畫面
     const localVideoTrackIds = new Set();
     const activePeers = new Set();
     let currentRealStream = null;
@@ -100,7 +102,7 @@
             if (savedImageDataUrl) localStorage.setItem(IMG_STORAGE_KEY, savedImageDataUrl);
             else localStorage.removeItem(IMG_STORAGE_KEY);
         } catch {
-            showToast('⚠️ 圖片偏大無法寫入持久快取，本次瀏覽仍可正常運作');
+            if (IS_TOP) showToast('⚠️ 圖片偏大無法寫入持久快取，本次瀏覽仍可正常運作');
         }
     }
 
@@ -108,7 +110,7 @@
         if (!dataUrl) {
             faceImgEl = null;
             faceImgReady = false;
-            updatePanelStatus();
+            if (IS_TOP) updatePanelStatus();
             return;
         }
         const img = new Image();
@@ -116,11 +118,11 @@
         img.onload = () => {
             faceImgEl = img;
             faceImgReady = true;
-            updatePanelStatus();
+            if (IS_TOP) updatePanelStatus();
         };
         img.onerror = () => {
             faceImgReady = false;
-            updatePanelStatus();
+            if (IS_TOP) updatePanelStatus();
         };
         img.src = dataUrl;
     }
@@ -129,7 +131,75 @@
         loadFaceImageFromDataUrl(savedImageDataUrl);
     }
 
-    // ==================== 1. 畫布繪製與背景過檢畫面產生器 ====================
+    // ==================== 1. 主視窗 <-> iframe 狀態同步橋接 ====================
+    function broadcastToIframes(payload) {
+        if (!IS_TOP) return;
+        const msg = Object.assign({ __omev: MSG_TAG }, payload);
+        document.querySelectorAll('iframe').forEach((fr) => {
+            try {
+                fr.contentWindow?.postMessage(msg, '*');
+            } catch {}
+        });
+    }
+
+    function notifyTop(payload) {
+        if (IS_TOP) return;
+        try {
+            window.top?.postMessage(Object.assign({ __omev: MSG_TAG }, payload), '*');
+        } catch {}
+    }
+
+    function setupFrameBridge() {
+        window.addEventListener('message', (e) => {
+            const data = e.data;
+            if (!data || data.__omev !== MSG_TAG) return;
+
+            if (IS_TOP) {
+                if (data.type === 'CHILD_READY') {
+                    try {
+                        e.source?.postMessage({
+                            __omev: MSG_TAG,
+                            type: 'SYNC_ALL',
+                            cfg,
+                            imageDataUrl: savedImageDataUrl
+                        }, '*');
+                    } catch {}
+                } else if (data.type === 'SPOOF_HIT') {
+                    incrementHitCounterUI();
+                }
+                return;
+            }
+
+            // 以下為內層 iframe 接收主視窗指令
+            if (data.type === 'SYNC_ALL' || data.type === 'SYNC_CFG') {
+                const prevMode = cfg.mode;
+                const prevFacing = cfg.facingMode;
+                if (data.cfg && typeof data.cfg === 'object') {
+                    cfg = Object.assign({}, cfg, data.cfg);
+                    saveCfg();
+                }
+                if (typeof data.imageDataUrl === 'string' && data.imageDataUrl !== savedImageDataUrl) {
+                    savedImageDataUrl = data.imageDataUrl;
+                    loadFaceImageFromDataUrl(savedImageDataUrl);
+                }
+                if (data.forceSwitch || prevMode !== cfg.mode || prevFacing !== cfg.facingMode) {
+                    applyLiveTrackSwitch(Boolean(data.reopenCam));
+                }
+                if (!cfg.hideWarningModal) restoreHiddenWarnings();
+            } else if (data.type === 'SYNC_VIDEO_BLOB' && data.blob) {
+                applyVideoBlobLocally(data.blob);
+            } else if (data.type === 'CLEAR_LOCAL') {
+                wipeOriginStorage();
+            }
+        });
+
+        if (!IS_TOP) {
+            notifyTop({ type: 'CHILD_READY' });
+            window.addEventListener('DOMContentLoaded', () => notifyTop({ type: 'CHILD_READY' }), { once: true });
+        }
+    }
+
+    // ==================== 2. 畫布繪製與背景過檢畫面產生器 ====================
     function drawCover(ctx, src, srcW, srcH, dstW, dstH, opts = {}) {
         if (!src || !srcW || !srcH) return;
         const { scaleBoost = 1, offsetX = 0, offsetY = 0, mirror = false, filterStr = 'none' } = opts;
@@ -209,13 +279,21 @@
         return spoofCanvas;
     }
 
-    function recordSpoofHit() {
+    function incrementHitCounterUI() {
         spoofHitCount++;
         const now = Date.now();
-        if (now - lastHitUiTs > 500) {
+        if (now - lastHitUiTs > 450) {
             lastHitUiTs = now;
             const el = document.getElementById('omev-hit-count');
             if (el) el.textContent = `🛡️ 背景過檢攔截：${spoofHitCount} 次`;
+        }
+    }
+
+    function recordSpoofHit() {
+        if (IS_TOP) {
+            incrementHitCounterUI();
+        } else {
+            notifyTop({ type: 'SPOOF_HIT' });
         }
     }
 
@@ -234,7 +312,14 @@
         return Boolean(cfg.enabled && cfg.spoofFaceCheck && faceImgReady && faceImgEl);
     }
 
-    // ==================== 2. 虛擬濾鏡畫布（霧化 / 暫切人像 / 短片模式） ====================
+    function hasActiveCameraInThisFrame() {
+        if (activePeers.size > 0) return true;
+        if (currentRealStream && currentRealStream.getVideoTracks().some((t) => t.readyState === 'live')) return true;
+        if (vcamStream && vcamStream.getVideoTracks().some((t) => t.readyState === 'live')) return true;
+        return Array.from(document.querySelectorAll('video')).some((v) => isLocalVideoElement(v));
+    }
+
+    // ==================== 3. 虛擬濾鏡畫布（霧化 / 暫切人像 / 短片模式） ====================
     function stopVcamLoop() {
         if (vcamIntervalId) {
             clearInterval(vcamIntervalId);
@@ -299,14 +384,13 @@
             st.getVideoTracks().forEach((t) => localVideoTrackIds.add(t.id));
             return st;
         } catch {
-            // 若後鏡不存在，回退一般預設鏡頭
             try {
                 const st = await origGetUserMedia({ video: true, audio: false });
                 currentRealStream = st;
                 st.getVideoTracks().forEach((t) => localVideoTrackIds.add(t.id));
                 return st;
             } catch {
-                showToast('⚠️ 無法開啟攝影機，請確認瀏覽器已允許相機權限');
+                if (IS_TOP) showToast('⚠️ 無法開啟攝影機，請確認瀏覽器已允許相機權限');
                 return null;
             }
         }
@@ -349,8 +433,10 @@
         return track || null;
     }
 
-    // 通話中無縫熱切換鏡頭（真實鏡頭 / 切換前後鏡 / 霧化 / 暫切人像 / 短片）
     async function applyLiveTrackSwitch(forceReopenCamera = false) {
+        // 只在確實持有鏡頭或通話連線的框架內執行切換，避免外層空框重複請求相機
+        if (!hasActiveCameraInThisFrame()) return;
+
         let nextTrack = null;
 
         if (cfg.mode === 'real') {
@@ -364,7 +450,6 @@
         if (!nextTrack) return;
         localVideoTrackIds.add(nextTrack.id);
 
-        // 1. 更新所有活躍中的 WebRTC 連線視訊軌道（不斷線秒切換）
         activePeers.forEach((pc) => {
             if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
                 activePeers.delete(pc);
@@ -379,7 +464,6 @@
             } catch {}
         });
 
-        // 2. 同步更新頁面上顯示自己畫面的本機 <video>
         document.querySelectorAll('video').forEach((v) => {
             if (v.dataset?.omevInternal === '1') return;
             const st = v.srcObject;
@@ -395,9 +479,8 @@
         });
     }
 
-    // ==================== 3. 底層攔截（保留真實鏡頭＋全域攔截背景人臉抽檢） ====================
+    // ==================== 4. 底層攔截（保留真實鏡頭＋全域攔截背景人臉抽檢） ====================
     function installHooks() {
-        // A. 追蹤 MediaStreamTrack.clone，確保複製出去的本機鏡頭軌道同樣被識別
         if (window.MediaStreamTrack?.prototype?.clone && !MediaStreamTrack.prototype.__omevCloneHooked) {
             const origClone = MediaStreamTrack.prototype.clone;
             MediaStreamTrack.prototype.clone = function (...args) {
@@ -410,7 +493,6 @@
             MediaStreamTrack.prototype.__omevCloneHooked = true;
         }
 
-        // B. 追蹤 RTCPeerConnection，支援通話中熱切換鏡頭
         if (typeof window.RTCPeerConnection === 'function' && !window.__omevRtcHooked) {
             const OrigRTC = window.RTCPeerConnection;
             window.RTCPeerConnection = function (...args) {
@@ -426,7 +508,6 @@
             window.__omevRtcHooked = true;
         }
 
-        // C. 攔截 getUserMedia：預設直接回傳你的真實鏡頭（並登記軌道 ID 供背景過檢使用）
         if (navigator.mediaDevices?.getUserMedia && !navigator.mediaDevices.__omevHooked) {
             origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 
@@ -440,7 +521,6 @@
 
                 currentVideoConstraints = constraints.video;
 
-                // 預設「我的真實鏡頭」模式：直接開真實鏡頭，原生流暢零延遲
                 if (cfg.mode === 'real') {
                     const req = Object.assign({}, constraints);
                     if (cfg.facingMode === 'environment') {
@@ -454,7 +534,6 @@
                     return stream;
                 }
 
-                // 其他模式（霧化／暫切人像／短片）：輸出虛擬畫布軌道＋真實麥克風
                 const vTrack = await getProcessedVcamTrack();
                 const tracks = [];
                 if (vTrack) {
@@ -474,7 +553,6 @@
             navigator.mediaDevices.__omevHooked = true;
         }
 
-        // D. 攔截 Canvas 2D / OffscreenCanvas drawImage（前端截圖送審／face-api.js）
         const hookDrawImageOnProto = (proto) => {
             if (!proto || !proto.drawImage || proto.__omevDrawHooked) return;
             const prevDraw = proto.drawImage;
@@ -496,7 +574,6 @@
         hookDrawImageOnProto(window.CanvasRenderingContext2D?.prototype);
         hookDrawImageOnProto(window.OffscreenCanvasRenderingContext2D?.prototype);
 
-        // E. 攔截 WebGL / WebGL2 texImage2D & texSubImage2D（TensorFlow.js / MediaPipe 即時人臉模型）
         const hookWebGLProto = (proto) => {
             if (!proto || proto.__omevGlHooked) return;
             ['texImage2D', 'texSubImage2D'].forEach((method) => {
@@ -522,7 +599,6 @@
         hookWebGLProto(window.WebGLRenderingContext?.prototype);
         hookWebGLProto(window.WebGL2RenderingContext?.prototype);
 
-        // F. 攔截 createImageBitmap（WebWorker / Offscreen 人臉辨識）
         if (typeof window.createImageBitmap === 'function' && !window.__omevCibHooked) {
             origCreateImageBitmap = window.createImageBitmap.bind(window);
             window.createImageBitmap = function (source, ...rest) {
@@ -537,7 +613,6 @@
             window.__omevCibHooked = true;
         }
 
-        // G. 攔截 ImageCapture.grabFrame
         if (typeof window.ImageCapture === 'function' && !window.__omevIcHooked) {
             const OrigIC = window.ImageCapture;
             window.ImageCapture = function (track) {
@@ -561,7 +636,6 @@
             window.__omevIcHooked = true;
         }
 
-        // H. 攔截瀏覽器內建 FaceDetector API
         if (typeof window.FaceDetector === 'function' && !window.__omevFdHooked) {
             const OrigFD = window.FaceDetector;
             window.FaceDetector = function (...args) {
@@ -583,7 +657,7 @@
         }
     }
 
-    // ==================== 4. 警告覆蓋層處理與本地紀錄清除 ====================
+    // ==================== 5. 警告覆蓋層處理與本地紀錄清除 ====================
     function scanAndHandleWarnings() {
         if (!cfg.hideWarningModal || !document.body) return;
         document.querySelectorAll('div, section, aside').forEach((el) => {
@@ -604,10 +678,14 @@
         });
     }
 
-    function clearLocalPenaltyRecords() {
-        if (!confirm('將清除本站 localStorage / sessionStorage / Cookie 中的本地紀錄（保留你的過檢人像圖與腳本設定）並重新整理。\n\n確定執行嗎？')) {
-            return;
-        }
+    function restoreHiddenWarnings() {
+        document.querySelectorAll('[data-omev-warn-hidden="1"]').forEach((el) => {
+            el.style.removeProperty('display');
+            delete el.dataset.omevWarnHidden;
+        });
+    }
+
+    function wipeOriginStorage() {
         try {
             const keepKeys = new Set([CFG_KEY, IMG_STORAGE_KEY]);
             Object.keys(localStorage).forEach((k) => {
@@ -621,11 +699,49 @@
                 document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=.${location.hostname.replace(/^www\./, '')}`;
             });
         } catch {}
-        showToast('🧹 已清除本地紀錄，正在重新整理...', 1400);
-        setTimeout(() => location.reload(), 600);
     }
 
-    // ==================== 5. 上傳過檢人像圖 / 短片 ====================
+    function clearLocalPenaltyRecords() {
+        if (!confirm('將清除本站 localStorage / sessionStorage / Cookie 中的本地紀錄（保留你的過檢人像圖與腳本設定）並重新整理。\n\n確定執行嗎？')) {
+            return;
+        }
+        broadcastToIframes({ type: 'CLEAR_LOCAL' });
+        wipeOriginStorage();
+        showToast('🧹 已清除本地紀錄，正在重新整理...', 1400);
+        setTimeout(() => location.reload(), 650);
+    }
+
+    // ==================== 6. 上傳過檢人像圖 / 短片 ====================
+    function applyVideoBlobLocally(fileOrBlob) {
+        if (!fileOrBlob) return;
+        if (customVideoObjectUrl) {
+            try { URL.revokeObjectURL(customVideoObjectUrl); } catch {}
+        }
+        customVideoObjectUrl = URL.createObjectURL(fileOrBlob);
+
+        if (!customVideoEl) {
+            customVideoEl = document.createElement('video');
+            customVideoEl.muted = true;
+            customVideoEl.loop = true;
+            customVideoEl.playsInline = true;
+            customVideoEl.autoplay = true;
+            customVideoEl.dataset.omevInternal = '1';
+        }
+        customVideoReady = false;
+        customVideoEl.onloadeddata = () => {
+            customVideoReady = true;
+            customVideoEl.play().catch(() => {});
+            if (IS_TOP) updatePanelStatus();
+        };
+        customVideoEl.src = customVideoObjectUrl;
+        customVideoEl.load();
+        customVideoEl.play().catch(() => {});
+
+        cfg.mode = 'video';
+        saveCfg();
+        applyLiveTrackSwitch(false);
+    }
+
     function handleImageUpload(file) {
         if (!file) return;
         const reader = new FileReader();
@@ -649,6 +765,7 @@
                 loadFaceImageFromDataUrl(compressed);
                 cfg.spoofFaceCheck = true;
                 saveCfg();
+                broadcastToIframes({ type: 'SYNC_ALL', cfg, imageDataUrl: compressed });
                 syncPanelUI();
                 showToast('✅ 已儲存過檢人像圖！你的真實鏡頭照常輸出，背景偵測將自動替換', 3400);
             };
@@ -659,37 +776,14 @@
 
     function handleVideoUpload(file) {
         if (!file) return;
-        if (customVideoObjectUrl) {
-            try { URL.revokeObjectURL(customVideoObjectUrl); } catch {}
-        }
-        customVideoObjectUrl = URL.createObjectURL(file);
-
-        if (!customVideoEl) {
-            customVideoEl = document.createElement('video');
-            customVideoEl.muted = true;
-            customVideoEl.loop = true;
-            customVideoEl.playsInline = true;
-            customVideoEl.autoplay = true;
-            customVideoEl.dataset.omevInternal = '1';
-        }
-        customVideoReady = false;
-        customVideoEl.onloadeddata = () => {
-            customVideoReady = true;
-            customVideoEl.play().catch(() => {});
-            updatePanelStatus();
-        };
-        customVideoEl.src = customVideoObjectUrl;
-        customVideoEl.load();
-        customVideoEl.play().catch(() => {});
-
-        cfg.mode = 'video';
-        saveCfg();
-        applyLiveTrackSwitch(false);
+        applyVideoBlobLocally(file);
+        broadcastToIframes({ type: 'SYNC_VIDEO_BLOB', blob: file });
+        broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true });
         syncPanelUI();
-        showToast('✅ 已切換為循環短片輸出（可隨時點「📷 我的鏡頭」切回）', 2800);
+        showToast('✅ 已切換為循環短片輸出（可隨時點「📷 我的真實鏡頭」切回）', 2800);
     }
 
-    // ==================== 6. 懸浮控制面板 ====================
+    // ==================== 7. 懸浮控制面板（僅在最外層主視窗建立一次） ====================
     const CSS = `
         #omev-panel, #omev-panel * {
             box-sizing: border-box !important;
@@ -865,7 +959,7 @@
     `;
 
     function injectStyles() {
-        if (document.getElementById('omev-style')) return;
+        if (!IS_TOP || document.getElementById('omev-style')) return;
         const st = document.createElement('style');
         st.id = 'omev-style';
         st.textContent = CSS;
@@ -873,7 +967,7 @@
     }
 
     function showToast(msg, duration = 2800) {
-        if (!document.body) return;
+        if (!IS_TOP || !document.body) return;
         let el = document.getElementById('omev-toast');
         if (!el) {
             el = document.createElement('div');
@@ -887,6 +981,7 @@
     }
 
     function updatePanelStatus() {
+        if (!IS_TOP) return;
         const box = document.getElementById('omev-status');
         const thumb = document.getElementById('omev-face-thumb');
         const faceTitle = document.getElementById('omev-face-title');
@@ -914,10 +1009,10 @@
             }
         } else if (cfg.mode === 'blur') {
             box.className = 'omev-status ok';
-            box.textContent = '🌫️ 正在輸出霧化真實鏡頭（點「📷 我的鏡頭」可秒切回清晰）';
+            box.textContent = '🌫️ 正在輸出霧化真實鏡頭（點「📷 我的真實鏡頭」可秒切回清晰）';
         } else if (cfg.mode === 'image') {
             box.className = faceImgReady ? 'omev-status ok' : 'omev-status warn';
-            box.textContent = faceImgReady ? '🖼️ 暫切人像圖中（連上後點「📷 我的鏡頭」即可切回）' : '⚠️ 尚未選擇人像圖';
+            box.textContent = faceImgReady ? '🖼️ 暫切人像圖中（連上後點「📷 我的真實鏡頭」即可切回）' : '⚠️ 尚未選擇人像圖';
         } else if (cfg.mode === 'video') {
             box.className = customVideoReady ? 'omev-status ok' : 'omev-status warn';
             box.textContent = customVideoReady ? '🎞️ 正在循環輸出短片' : '⚠️ 尚未選擇短片';
@@ -925,6 +1020,7 @@
     }
 
     function syncPanelUI() {
+        if (!IS_TOP) return;
         const panel = document.getElementById('omev-panel');
         if (!panel) return;
 
@@ -950,7 +1046,7 @@
     }
 
     function createPanel() {
-        if (!document.body || document.getElementById('omev-panel')) return;
+        if (!IS_TOP || !document.body || document.getElementById('omev-panel')) return;
 
         const panel = document.createElement('div');
         panel.id = 'omev-panel';
@@ -1005,7 +1101,6 @@
         `;
         document.body.appendChild(panel);
 
-        // 拖曳移動浮動面板
         const head = panel.querySelector('#omev-head');
         let dragging = false, sx = 0, sy = 0, ol = 0, ot = 0;
         head.addEventListener('pointerdown', (e) => {
@@ -1058,6 +1153,7 @@
                 cfg.mode = nextMode;
                 saveCfg();
                 syncPanelUI();
+                broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
                 await applyLiveTrackSwitch(false);
             });
         });
@@ -1067,6 +1163,7 @@
             cfg.mode = 'real';
             saveCfg();
             syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: true });
             await applyLiveTrackSwitch(true);
             showToast(cfg.facingMode === 'environment' ? '🔄 已切換為後置鏡頭' : '🔄 已切換為前置鏡頭');
         });
@@ -1075,6 +1172,7 @@
             cfg.spoofFaceCheck = !cfg.spoofFaceCheck;
             saveCfg();
             syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg });
             showToast(cfg.spoofFaceCheck ? '🕵️ 已開啟背景過檢替換（真實鏡頭照常輸出）' : '已關閉背景過檢替換');
         });
 
@@ -1082,13 +1180,9 @@
             cfg.hideWarningModal = !cfg.hideWarningModal;
             saveCfg();
             syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg });
             if (cfg.hideWarningModal) scanAndHandleWarnings();
-            else {
-                document.querySelectorAll('[data-omev-warn-hidden="1"]').forEach((el) => {
-                    el.style.removeProperty('display');
-                    delete el.dataset.omevWarnHidden;
-                });
-            }
+            else restoreHiddenWarnings();
         });
 
         panel.querySelector('#omev-btn-reset').addEventListener('click', clearLocalPenaltyRecords);
@@ -1096,16 +1190,19 @@
         syncPanelUI();
     }
 
-    // ==================== 7. 啟動 ====================
+    // ==================== 8. 啟動 ====================
     installHooks();
+    setupFrameBridge();
 
     function boot() {
         if (!document.body) {
             setTimeout(boot, 50);
             return;
         }
-        injectStyles();
-        createPanel();
+        if (IS_TOP) {
+            injectStyles();
+            createPanel();
+        }
         setInterval(scanAndHandleWarnings, 1200);
     }
 
