@@ -644,7 +644,7 @@
             <div class="switcher-bar">
                 <button id="btn-prev" class="nav-arrow" type="button" aria-label="上一個腳本">‹</button>
                 <div id="switcher-pills" class="switcher-pills"></div>
-                <span id="switcher-counter" class="switcher-counter">1 / 6</span>
+                <span id="switcher-counter" class="switcher-counter">1 / 7</span>
                 <button id="btn-next" class="nav-arrow" type="button" aria-label="下一個腳本">›</button>
             </div>
 
@@ -716,6 +716,7 @@
             { accent: '#a855f7', accent2: '#ec4899', rgb: '168, 85, 247' }, // 紫羅蘭
             { accent: '#f59e0b', accent2: '#ef4444', rgb: '245, 158, 11' }, // 琥珀橘金
             { accent: '#1d9bf0', accent2: '#06b6d4', rgb: '29, 155, 240' }, // X 亮藍
+            { accent: '#f43f5e', accent2: '#c026d3', rgb: '244, 63, 94' },  // 玫瑰紅紫
         ];
 
         // ==================== 3. 腳本清單設定 ====================
@@ -835,21 +836,43 @@
                 title: 'X (Twitter) 抖音模式增強腳本',
                 shortTitle: 'X 抖音模式',
                 tag: '手機 / 電腦通用',
-                fallbackVersion: '1.0.0',
+                fallbackVersion: '1.3.0',
                 theme: DEFAULT_THEMES[5], // X 亮藍外框
                 sites: [
                     { name: 'x.com', url: 'https://x.com/' },
                 ],
-                summary: '為 X (Twitter) 打造抖音上下滑動連刷模式，直接攔截 GraphQL 影片串流與預覽流，支援快轉即時畫面預覽、橫屏／豎屏／全部切換、最低片長與 GIF 過濾、自動背景翻頁續刷與隱藏推廣廣告。',
+                summary: '為 X (Twitter) 打造抖音上下滑動連刷模式，內建防滑太快空白的智能節速自動拉片、429 限流自動冷卻、一鍵純影片最新搜尋、快轉即時畫面預覽、精準橫豎屏篩選與隱藏推廣廣告。',
                 features: [
-                    '🎬 抖音上下滑動連刷模式＋3 欄選集抽屜與頂部即時時鐘',
+                    '🎬 抖音上下滑動連刷模式＋獨立捲動選集抽屜與頂部即時時鐘',
+                    '🧲 智能節速自動拉片 (+30部)＋429 限流冷卻，防滑太快變空白',
+                    '🔍 一鍵純影片搜尋（自動補 filter:videos＋最新排序）與作者媒體頁',
                     '🖼️ 快轉即時畫面預覽（手機橫滑／進度條拖曳與滑鼠懸停）',
-                    '📐 橫屏／豎屏／全部自由切換（依 API 真實解析度精準分類）',
-                    '♾️ 滑到尾端自動背景捲動翻頁，新載入推文影片無縫續刷',
+                    '📐 橫屏／豎屏／全部精準分流（依串流真實解析度自動判別與跳過）',
                     '⏱️ 最低片長過濾（10秒～10分快捷＋自訂秒數）與 GIF 開關',
                     '🛡️ 自動攔截並隱藏時間軸推廣廣告推文（不混入連刷清單）',
                     '⚡ 支援 0.75x～2x 倍速、雙擊 ±10s、展開推文全文與直達原推文',
-                    '📄 自由切換「僅播本頁」或「全部累積」來源，首頁／媒體頁／書籤皆適用',
+                ],
+            },
+            {
+                file: '100adults-remote.user.js',
+                title: '100Adults 遠端寸止女性搶房腳本',
+                shortTitle: '100Adults 搶房',
+                tag: '手機 / 電腦通用',
+                fallbackVersion: '1.0.0',
+                theme: DEFAULT_THEMES[6], // 玫瑰紅紫外框
+                sites: [
+                    { name: '100adults.com', url: 'https://100adults.com/zh-hant/sundome/remote/list' },
+                ],
+                summary: '自動監控 100adults.com 遠端寸止房間列表，偵測到女性招募且可進入的新房間時，立刻自動點擊「下指令」搶進並發出提示音。',
+                features: [
+                    '⚡ 即時 DOM 監聽＋自訂 2～10 秒自動刷新，有女房毫秒級秒搶',
+                    '♀️ 智慧辨識女性招募房，自動排除「男性招募女性」等誤判文字',
+                    '🎯 內建「學習女性標記」工具，一鍵點擊性別圖示永久精準綁定',
+                    '🆕 支援「只搶新出現房」模式，避開剛退出的既有房間',
+                    '🔓 自動過濾滿員／進行中／停用按鈕，並可切換是否跳過密碼房',
+                    '🔔 搶進房間瞬間播放音效提醒，進房後自動暫停監控防重複跳轉',
+                    '🧪 內建「測試掃描」診斷列表，先預覽判定結果不誤觸按鈕',
+                    '⚙️ 支援自訂「下指令」按鈕關鍵字＋可拖曳收合懸浮面板',
                 ],
             },
         ];
