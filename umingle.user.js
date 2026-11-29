@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Umingle 鏡頭助手：保留真實鏡頭 / 跳過人臉偵測 / 防封鎖保護
 // @namespace    https://umingle.com/
-// @version      1.4.2
-// @description  針對 umingle.com/video/ 打造：動態解析度對齊全通道過人臉偵測（含 MediaStreamTrackProcessor / WebGL / Canvas / VideoFrame）、配對自動過檢切回真鏡、精簡四分頁面板、一鍵快捷跳過與前後鏡頭切換。
+// @version      1.5.0
+// @description  針對 umingle.com/video/ 打造：常駐永不斷軌代理鏡頭（切前後鏡不黑屏）、自動偵測 Show your face 並秒過檢後切回真實鏡頭、精簡四分頁面板、一鍵快捷跳過與語言／國家／城市／AI性別篩選。
 // @match        *://umingle.com/*
 // @match        *://*.umingle.com/*
 // @grant        none
@@ -16,7 +16,7 @@
 
     const IS_TOP = window.top === window.self;
     const MSG_TAG = 'umg_sync_v1';
-    const CFG_KEY = 'umg_face_bypass_cfg_v1';
+    const CFG_KEY = 'umg_face_bypass_cfg_v2';
     const IMG_STORAGE_KEY = 'umg_face_bypass_img_v1';
 
     const DEFAULT_CFG = {
@@ -41,24 +41,24 @@
         autoNextOnDisconnect: false,
         customSkipTarget: null,
         spoofFaceCheck: true,
-        autoFaceDuringMatch: false, // 配對等待時送人像過檢，連上對方後自動切回真實鏡頭
+        autoFaceDuringMatch: true, // 預設開啟：配對搜尋或出現 Show your face 時自動送人像，連上後秒切回真實鏡頭
         antiFingerprint: true,
         fpSeed: 0,
         antiFreezeMotion: true,
         blurPx: 18,
-        hideWarningModal: true,
+        hideWarningModal: false, // 預設不藏提示文字，方便確認過檢是否已消失
         mirrorOutput: false,
         panelCollapsed: false
     };
 
-    const FACE_WARN_RE = /(?:keep your face|face not detected|show your face|face in view|camera covered|no face|point.*camera.*face|detect.*face|臉部|人臉|人脸|露出臉|對準鏡頭|对准镜头|偵測不到|检测不到)/i;
+    const FACE_PROMPT_RE = /(?:show your face|keep your face|face not detected|no face detected|align your face|face in view|point.*camera.*face|camera covered|露出臉|對準鏡頭|对准镜头|偵測不到人臉|檢測不到人臉)/i;
     const BAN_ALERT_RE = /(?:you have been banned|account is banned|permanently banned|shadowban|violating our rules|已被封鎖|已被封禁|遭到封鎖|封禁中|違反規定)/i;
 
     const EXCLUDE_BTN_RE = /(?:report|flag|mute|unmute|mic|audio|camera|video|gender|country|filter|setting|menu|login|sign|send|submit|share|premium|upgrade|plus|pro|檢舉|举报|靜音|静音|麥克風|設定|设置|傳送|发送|登入|登录)/i;
     const CONFIRM_BTN_RE = /\b(?:really|confirm|sure|yes)\b|確定|确定|確認|确认|再按一次/i;
     const START_BTN_RE = /\b(?:new\s*chat|new|start|begin|find|resume|reconnect)\b|開始|开始|重新開始|重新开始|新對話|繼續|继续/i;
     const STOP_BTN_RE = /\b(?:stop|skip|next|disconnect|end|leave)\b|停止|跳過|跳过|下一個|下一个|換下一個|换下一个|斷開|断开/i;
-    const WAITING_BTN_RE = /(?:searching|looking|connecting|waiting|matching|loading|配對中|匹配中|尋找中|寻找中|連線中|连接中)/i;
+    const WAITING_BTN_RE = /(?:searching|looking|connecting|waiting|matching|loading|finding|配對中|匹配中|尋找中|寻找中|連線中|连接中)/i;
 
     const COUNTRY_NAME_ZH = {
         TW: '台灣', HK: '香港', MO: '澳門', CN: '中國', JP: '日本', KR: '韓國',
@@ -138,16 +138,25 @@
     let origCreateImageBitmap = null;
     let OrigVideoFrameCtor = typeof window.VideoFrame === 'function' ? window.VideoFrame : null;
 
-    // 本機與遠端視訊軌道雙向追蹤，確保精準識別
+    // 軌道與常駐代理鏡頭引擎（永不斷軌）
     const localVideoTrackIds = new Set();
     const remoteVideoTrackIds = new Set();
-    const localRealTracks = new Set();
     const activePeers = new Set();
-    let currentRealStream = null;
+
+    let masterCanvas = null;
+    let masterCtx = null;
+    let masterStream = null;
+    let masterRenderTimer = null;
+
+    let realCamStream = null;
+    let realCamVideo = null;
     let activeCameraLabel = '';
     let isSwitchingCamera = false;
-    let autoFaceSwitched = false;
-    let autoRestoreRealTimer = null;
+
+    // 自動過人臉狀態（當出現 Show your face 或配對搜尋中自動接管畫面，連上後切回真鏡）
+    let autoFaceOverride = false;
+    let facePromptHoldUntil = 0;
+    let connectedSinceTs = 0;
 
     const ipGeoCache = new Map();
     let activeSessionToken = 0;
@@ -181,14 +190,6 @@
     let spoofHitCount = 0;
     let lastHitUiTs = 0;
 
-    const VCAM_W = 640;
-    const VCAM_H = 480;
-    let vcamCanvas = null;
-    let vcamCtx = null;
-    let vcamStream = null;
-    let vcamSourceVideo = null;
-    let vcamIntervalId = null;
-
     let lastBanAlertTs = 0;
     let toastTimer = null;
 
@@ -217,7 +218,7 @@
 
     function loadCfg() {
         try {
-            const raw = localStorage.getItem(CFG_KEY);
+            const raw = localStorage.getItem(CFG_KEY) || localStorage.getItem('umg_face_bypass_cfg_v1');
             const parsed = raw ? JSON.parse(raw) : {};
             return Object.assign({}, DEFAULT_CFG, parsed, {
                 activeTab: ['skip', 'filter', 'cam', 'shield'].includes(parsed.activeTab) ? parsed.activeTab : 'skip',
@@ -267,7 +268,7 @@
         img.onload = () => {
             faceImgEl = img;
             faceImgReady = true;
-            lastSpoofDrawTs = 0; // 立即刷新過檢畫布
+            lastSpoofDrawTs = 0;
             if (IS_TOP) updatePanelStatus();
         };
         img.onerror = () => {
@@ -279,6 +280,10 @@
 
     if (savedImageDataUrl) {
         loadFaceImageFromDataUrl(savedImageDataUrl);
+    }
+
+    function hasFaceAsset() {
+        return Boolean((customVideoReady && customVideoEl && customVideoEl.readyState >= 2) || (faceImgReady && faceImgEl));
     }
 
     function sleep(ms) {
@@ -319,6 +324,9 @@
                     aiLoadState = data.status;
                     partnerState.aiStatus = data.status;
                     updatePartnerBadgeUI();
+                } else if (data.type === 'AUTO_FACE_STATE') {
+                    autoFaceOverride = Boolean(data.active);
+                    updatePanelStatus();
                 } else if (data.type === 'BIND_SKIP_DONE' && data.target) {
                     cfg.customSkipTarget = data.target;
                     saveCfg();
@@ -336,9 +344,7 @@
             }
 
             if (data.type === 'SYNC_ALL' || data.type === 'SYNC_CFG') {
-                const prevMode = cfg.mode;
                 const prevFacing = cfg.facingMode;
-                const prevDev = cfg.preferredDeviceId;
                 if (data.cfg && typeof data.cfg === 'object') {
                     cfg = Object.assign({}, cfg, data.cfg);
                     saveCfg();
@@ -347,12 +353,15 @@
                     savedImageDataUrl = data.imageDataUrl;
                     loadFaceImageFromDataUrl(savedImageDataUrl);
                 }
-                if (data.forceSwitch || prevMode !== cfg.mode || prevFacing !== cfg.facingMode || prevDev !== cfg.preferredDeviceId) {
-                    applyLiveTrackSwitch(Boolean(data.reopenCam), Boolean(data.cycleNextCam));
+                if (data.reopenCam || data.cycleNextCam || prevFacing !== cfg.facingMode) {
+                    switchPhysicalCameraInternal(Boolean(data.cycleNextCam));
                 }
                 if (!cfg.hideWarningModal) restoreHiddenWarnings();
             } else if (data.type === 'SYNC_VIDEO_BLOB' && data.blob) {
-                applyVideoBlobLocally(data.blob);
+                applyVideoBlobLocally(data.blob, Boolean(data.switchToVideoMode));
+            } else if (data.type === 'AUTO_FACE_TRIGGER') {
+                facePromptHoldUntil = Math.max(facePromptHoldUntil, Date.now() + 2800);
+                updateAutoFaceOverrideState();
             } else if (data.type === 'DO_QUICK_SKIP') {
                 performOneTapSkip(false);
             } else if (data.type === 'START_BIND_SKIP') {
@@ -534,7 +543,6 @@
         const haystack = [partner.city, partner.cityZh, partner.region, partner.countryName, partner.countryNameEn]
             .filter(Boolean).join(' ').toLowerCase();
         if (!haystack) return false;
-
         return targetList.some((rawKw) => {
             const kw = String(rawKw || '').trim().toLowerCase();
             if (!kw) return false;
@@ -553,7 +561,6 @@
         const cc = (partner.countryCode || '').toUpperCase();
         const zh = (partner.countryName || '').toLowerCase();
         const en = (partner.countryNameEn || '').toLowerCase();
-
         return targetList.some((raw) => {
             const t = String(raw || '').trim();
             if (!t) return false;
@@ -601,12 +608,10 @@
                 setTimeout(() => performOneTapSkip(false), 350);
                 return;
             }
-
             if (partnerState.geoStatus === 'ready' && partnerState.countryCode) {
                 const countryOk = countryMatchesUserTarget(partnerState, cfg.targetCountries);
                 const cityOk = cityMatchesUserTarget(partnerState, cfg.targetCities);
                 const langOk = languageMatchesUserTarget(partnerState, cfg.targetLanguages);
-
                 if (!countryOk || !cityOk || !langOk) {
                     lastAutoSkipTs = now;
                     const flag = COUNTRY_FLAGS[partnerState.countryCode] || '🌍';
@@ -802,39 +807,12 @@
         }, 120);
     }
 
-    function maybeSwitchAutoFaceForMatching(isConnected) {
-        if (!cfg.autoFaceDuringMatch || !faceImgReady) return;
-
-        if (!isConnected) {
-            clearTimeout(autoRestoreRealTimer);
-            autoRestoreRealTimer = null;
-            if (cfg.mode === 'real') {
-                autoFaceSwitched = true;
-                cfg.mode = 'image';
-                saveCfg();
-                syncPanelUI();
-                broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-                applyLiveTrackSwitch(false, false);
-            }
-        } else if (autoFaceSwitched && cfg.mode === 'image') {
-            clearTimeout(autoRestoreRealTimer);
-            autoRestoreRealTimer = setTimeout(() => {
-                if (!partnerState.connected || !autoFaceSwitched) return;
-                autoFaceSwitched = false;
-                cfg.mode = 'real';
-                saveCfg();
-                syncPanelUI();
-                broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-                applyLiveTrackSwitch(false, false);
-            }, 850);
-        }
-    }
-
     function resetPartnerForNewMatch() {
         activeSessionToken++;
         aiGenderVotes = [];
+        connectedSinceTs = 0;
         applyPartnerState(createEmptyPartnerState(), true);
-        maybeSwitchAutoFaceForMatching(false);
+        updateAutoFaceOverrideState();
     }
 
     async function performOneTapSkip(fromUser = true) {
@@ -854,7 +832,7 @@
                     return true;
                 }
                 dispatchDoubleEscFallback();
-                if (fromUser) showToast('⚠️ 未自動抓到原按鈕，請點「⚡ 跳過 → 🎯 綁定原跳過鈕」點一下原按鈕即可', 3000);
+                if (fromUser) showToast('⚠️ 未自動抓到原按鈕，請點「⚡ 跳過 → 🎯 綁定原跳過鈕」點一下原按鈕', 3000);
             }
             return false;
         }
@@ -866,6 +844,12 @@
 
         skipInProgress = true;
         try {
+            // 跳過當下預先啟動過檢人像，確保下一輪配對零空窗
+            if (cfg.autoFaceDuringMatch && hasFaceAsset()) {
+                facePromptHoldUntil = Math.max(facePromptHoldUntil, Date.now() + 2600);
+                updateAutoFaceOverrideState();
+            }
+
             dispatchRealClick(first.el);
 
             if (first.kind === 'start') {
@@ -1081,6 +1065,7 @@
                     }, 550);
                 }
             }
+            updateAutoFaceOverrideState();
             return;
         }
 
@@ -1088,6 +1073,7 @@
         if (streamKey !== lastRemoteStreamKey) {
             lastRemoteStreamKey = streamKey;
             hadActiveRemoteSession = true;
+            connectedSinceTs = Date.now();
             aiGenderVotes = [];
             applyPartnerState({
                 connected: true,
@@ -1098,8 +1084,9 @@
                 aiStatus: aiLoadState,
                 updatedAt: Date.now()
             }, true);
-            maybeSwitchAutoFaceForMatching(true);
         }
+
+        updateAutoFaceOverrideState();
 
         if (!cfg.aiGenderDetect) return;
         if (partnerState.source === 'ws' && partnerState.gender !== 'unknown') return;
@@ -1240,10 +1227,19 @@
         evaluateAutoSkipConditions();
     }
 
-    // ==================== 5. 動態解析度對齊的過檢畫布產生器 ====================
+    // ==================== 5. 常駐永不斷軌代理鏡頭 + 動態人臉過檢引擎 ====================
     function drawCover(ctx, src, srcW, srcH, dstW, dstH, opts = {}) {
         if (!src || !srcW || !srcH) return;
-        const { scaleBoost = 1, offsetX = 0, offsetY = 0, mirror = false, filterStr = 'none' } = opts;
+        const {
+            scaleBoost = 1,
+            offsetX = 0,
+            offsetY = 0,
+            rotateRad = 0,
+            verticalBias = 0.5, // 人像預設偏上對齊 (0.38) 避免切掉臉部
+            mirror = false,
+            filterStr = 'none'
+        } = opts;
+
         const srcRatio = srcW / srcH;
         const dstRatio = dstW / dstH;
         let drawW = dstW;
@@ -1257,11 +1253,17 @@
         }
         drawW *= scaleBoost;
         drawH *= scaleBoost;
+
         const dx = (dstW - drawW) / 2 + offsetX;
-        const dy = (dstH - drawH) / 2 + offsetY;
+        const dy = (dstH - drawH) * verticalBias + offsetY;
 
         ctx.save();
         if (filterStr && filterStr !== 'none') ctx.filter = filterStr;
+        if (rotateRad) {
+            ctx.translate(dstW / 2, dstH / 2);
+            ctx.rotate(rotateRad);
+            ctx.translate(-dstW / 2, -dstH / 2);
+        }
         if (mirror) {
             ctx.translate(dstW, 0);
             ctx.scale(-1, 1);
@@ -1272,13 +1274,13 @@
     }
 
     function drawMicroNoise(ctx, w, h, t) {
-        const alpha = 0.012 + Math.sin(t * 1.6) * 0.008;
-        ctx.fillStyle = Math.sin(t * 1.2) >= 0
+        const alpha = 0.014 + Math.sin(t * 1.9) * 0.01;
+        ctx.fillStyle = Math.sin(t * 1.4) >= 0
             ? `rgba(255,255,255,${Math.max(0.004, alpha).toFixed(4)})`
             : `rgba(0,0,0,${Math.max(0.004, alpha).toFixed(4)})`;
         ctx.fillRect(0, 0, w, h);
 
-        for (let i = 0; i < 16; i++) {
+        for (let i = 0; i < 18; i++) {
             const x = Math.floor(Math.random() * w);
             const y = Math.floor(Math.random() * h);
             const v = Math.random() > 0.5 ? 255 : 0;
@@ -1287,24 +1289,41 @@
         }
     }
 
-    function drawFaceFrameOnCtx(ctx, w, h) {
-        if (!faceImgReady || !faceImgEl) return false;
+    // 繪製過檢人像（優先使用動態循環短片，其次使用強化微動的人像圖片）
+    function drawFaceAssetOnCtx(ctx, w, h) {
         const t = performance.now() / 1000;
-        const scaleBoost = cfg.antiFreezeMotion ? (1.04 + Math.sin(t * 0.95) * 0.016) : 1.0;
-        const offsetX = cfg.antiFreezeMotion ? Math.sin(t * 0.62) * 5.2 : 0;
-        const offsetY = cfg.antiFreezeMotion ? Math.cos(t * 0.46) * 3.8 : 0;
 
-        drawCover(ctx, faceImgEl, faceImgEl.naturalWidth, faceImgEl.naturalHeight, w, h, {
-            scaleBoost,
-            offsetX,
-            offsetY,
-            mirror: cfg.mirrorOutput
-        });
-        if (cfg.antiFreezeMotion) drawMicroNoise(ctx, w, h, t);
-        return true;
+        if (customVideoReady && customVideoEl && customVideoEl.readyState >= 2) {
+            if (customVideoEl.paused) customVideoEl.play().catch(() => {});
+            drawCover(ctx, customVideoEl, customVideoEl.videoWidth, customVideoEl.videoHeight, w, h, {
+                mirror: cfg.mirrorOutput,
+                verticalBias: 0.42
+            });
+            return true;
+        }
+
+        if (faceImgReady && faceImgEl) {
+            const motionOn = Boolean(cfg.antiFreezeMotion);
+            const scaleBoost = motionOn ? (1.07 + Math.sin(t * 1.1) * 0.022) : 1.02;
+            const offsetX = motionOn ? (Math.sin(t * 0.73) * 8 + Math.sin(t * 1.85) * 2.2) : 0;
+            const offsetY = motionOn ? (Math.cos(t * 0.57) * 5.5) : 0;
+            const rotateRad = motionOn ? (Math.sin(t * 0.65) * 0.028) : 0;
+
+            drawCover(ctx, faceImgEl, faceImgEl.naturalWidth, faceImgEl.naturalHeight, w, h, {
+                scaleBoost,
+                offsetX,
+                offsetY,
+                rotateRad,
+                verticalBias: 0.36,
+                mirror: cfg.mirrorOutput
+            });
+            if (motionOn) drawMicroNoise(ctx, w, h, t);
+            return true;
+        }
+
+        return false;
     }
 
-    // 依來源 <video> 真實寬高動態對齊，避免手機直屏／高解析後鏡頭裁切偏移
     function getSpoofFrameCanvas(reqW = 0, reqH = 0) {
         const w = (reqW >= 64 && reqW <= 1920) ? Math.round(reqW) : 640;
         const h = (reqH >= 64 && reqH <= 1920) ? Math.round(reqH) : 480;
@@ -1322,11 +1341,144 @@
         }
 
         const now = performance.now();
-        if (sizeChanged || now - lastSpoofDrawTs > 80) {
+        if (sizeChanged || now - lastSpoofDrawTs > 65) {
             lastSpoofDrawTs = now;
-            drawFaceFrameOnCtx(spoofCtx, w, h);
+            drawFaceAssetOnCtx(spoofCtx, w, h);
         }
         return spoofCanvas;
+    }
+
+    function detectPageFacePromptAndSearch() {
+        if (!document.body) return { hasPrompt: false, isSearching: false };
+        const ownPanel = document.getElementById('umg-panel');
+        const ownBadge = document.getElementById('umg-partner-badge');
+        const ownToast = document.getElementById('umg-toast');
+
+        // 抓取頁面上可見文字（排除我們自己的介面）
+        let text = '';
+        try {
+            const raw = document.body.innerText || '';
+            text = raw;
+            if (ownPanel) text = text.replace(ownPanel.innerText || '', '');
+            if (ownBadge) text = text.replace(ownBadge.innerText || '', '');
+            if (ownToast) text = text.replace(ownToast.innerText || '', '');
+        } catch {}
+
+        const hasPrompt = FACE_PROMPT_RE.test(text);
+        const isSearching = WAITING_BTN_RE.test(text);
+        return { hasPrompt, isSearching };
+    }
+
+    function updateAutoFaceOverrideState() {
+        const now = Date.now();
+        const scan = detectPageFacePromptAndSearch();
+
+        if (scan.hasPrompt) {
+            facePromptHoldUntil = Math.max(facePromptHoldUntil, now + 2600);
+            if (IS_TOP) broadcastToIframes({ type: 'AUTO_FACE_TRIGGER' });
+        }
+
+        const promptActive = scan.hasPrompt || now < facePromptHoldUntil;
+        const searchingWithoutPartner = scan.isSearching && !partnerState.connected;
+        const justConnectedGrace = partnerState.connected && connectedSinceTs > 0 && (now - connectedSinceTs < 650);
+
+        const nextOverride = Boolean(
+            cfg.enabled &&
+            cfg.autoFaceDuringMatch &&
+            cfg.mode === 'real' &&
+            hasFaceAsset() &&
+            (promptActive || searchingWithoutPartner || (autoFaceOverride && justConnectedGrace))
+        );
+
+        if (nextOverride !== autoFaceOverride) {
+            autoFaceOverride = nextOverride;
+            if (IS_TOP) updatePanelStatus();
+            else notifyTop({ type: 'AUTO_FACE_STATE', active: autoFaceOverride });
+        }
+    }
+
+    function renderMasterCanvasFrame() {
+        if (!masterCtx || !masterCanvas) return;
+
+        // 動態跟隨實體鏡頭的直／橫向比例（鎖定長邊 640px 保持流暢與自然比例）
+        if (realCamVideo && realCamVideo.readyState >= 2 && realCamVideo.videoWidth > 0 && realCamVideo.videoHeight > 0) {
+            const rw = realCamVideo.videoWidth;
+            const rh = realCamVideo.videoHeight;
+            const scale = Math.min(1, 640 / Math.max(rw, rh));
+            const targetW = Math.max(240, Math.round((rw * scale) / 2) * 2);
+            const targetH = Math.max(240, Math.round((rh * scale) / 2) * 2);
+            if (Math.abs(masterCanvas.width - targetW) > 16 || Math.abs(masterCanvas.height - targetH) > 16) {
+                masterCanvas.width = targetW;
+                masterCanvas.height = targetH;
+            }
+        }
+
+        const w = masterCanvas.width;
+        const h = masterCanvas.height;
+        const t = performance.now() / 1000;
+
+        masterCtx.fillStyle = '#090b10';
+        masterCtx.fillRect(0, 0, w, h);
+
+        // 1. 若處於自動過檢接管（出現 Show your face 或配對搜尋中），直接送人像過檢
+        if (autoFaceOverride && hasFaceAsset()) {
+            drawFaceAssetOnCtx(masterCtx, w, h);
+            return;
+        }
+
+        // 2. 手動選了短片或人像模式
+        if (cfg.mode === 'video' || cfg.mode === 'image') {
+            if (drawFaceAssetOnCtx(masterCtx, w, h)) return;
+        }
+
+        // 3. 霧化真實鏡頭
+        if (cfg.mode === 'blur' && realCamVideo && realCamVideo.readyState >= 2) {
+            if (realCamVideo.paused) realCamVideo.play().catch(() => {});
+            drawCover(masterCtx, realCamVideo, realCamVideo.videoWidth, realCamVideo.videoHeight, w, h, {
+                scaleBoost: 1.08,
+                mirror: cfg.mirrorOutput,
+                filterStr: `blur(${Math.max(8, Number(cfg.blurPx) || 18)}px) brightness(0.88)`
+            });
+            return;
+        }
+
+        // 4. 預設真實鏡頭輸出
+        if (realCamVideo && realCamVideo.readyState >= 2) {
+            if (realCamVideo.paused) realCamVideo.play().catch(() => {});
+            drawCover(masterCtx, realCamVideo, realCamVideo.videoWidth, realCamVideo.videoHeight, w, h, {
+                mirror: cfg.mirrorOutput
+            });
+            return;
+        }
+
+        // 5. 實體鏡頭切換瞬間（約 160ms）若有過檢人像則暫時補幀，避免出現黑畫面觸發警告
+        if (hasFaceAsset()) {
+            drawFaceAssetOnCtx(masterCtx, w, h);
+        } else {
+            drawMicroNoise(masterCtx, w, h, t);
+        }
+    }
+
+    function ensureMasterProxyStream() {
+        if (!masterCanvas) {
+            masterCanvas = document.createElement('canvas');
+            masterCanvas.width = 640;
+            masterCanvas.height = 480;
+            masterCanvas.dataset.umgInternal = '1';
+            masterCtx = masterCanvas.getContext('2d', { alpha: false });
+        }
+        renderMasterCanvasFrame();
+        if (!masterRenderTimer) {
+            masterRenderTimer = setInterval(renderMasterCanvasFrame, 40); // 穩定 25fps，背景不斷幀
+        }
+        if (!masterStream || masterStream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+            masterStream = masterCanvas.captureStream(25);
+            masterStream.getVideoTracks().forEach((t) => {
+                maskVirtualTrackIdentity(t);
+                localVideoTrackIds.add(t.id);
+            });
+        }
+        return masterStream;
     }
 
     function incrementHitCounterUI() {
@@ -1347,7 +1499,20 @@
 
     function isRemoteMediaStream(stream) {
         if (!stream || typeof stream.getVideoTracks !== 'function') return false;
-        return stream.getVideoTracks().some((t) => remoteVideoTrackIds.has(t.id));
+        const tracks = stream.getVideoTracks();
+        if (tracks.some((t) => remoteVideoTrackIds.has(t.id))) return true;
+        // 同步檢查活躍 WebRTC Receiver 軌道
+        for (const pc of activePeers) {
+            try {
+                for (const r of pc.getReceivers()) {
+                    if (r.track && r.track.kind === 'video') {
+                        remoteVideoTrackIds.add(r.track.id);
+                        if (tracks.some((t) => t.id === r.track.id)) return true;
+                    }
+                }
+            } catch {}
+        }
+        return false;
     }
 
     function isLocalMediaStream(stream) {
@@ -1363,40 +1528,27 @@
         if (!st || typeof st.getVideoTracks !== 'function') return false;
         if (isRemoteMediaStream(st)) return false;
         if (isLocalMediaStream(st)) return true;
-        // 備援：未被標記為遠端、且 muted 帶有視訊軌道的 <video> 即視為本機鏡頭預覽
-        return Boolean(el.muted && st.getVideoTracks().length > 0);
+        return st.getVideoTracks().length > 0;
     }
 
     function shouldSpoofFaceCheck() {
-        return Boolean(cfg.enabled && cfg.spoofFaceCheck && faceImgReady && faceImgEl);
-    }
-
-    function trackLocalRealTrack(t) {
-        if (!t) return;
-        localVideoTrackIds.add(t.id);
-        localRealTracks.add(t);
-    }
-
-    function findLocalPreviewVideos() {
-        return Array.from(document.querySelectorAll('video')).filter((v) => isLocalVideoElement(v));
-    }
-
-    function hasActiveCameraInThisFrame() {
-        if (activePeers.size > 0) return true;
-        if (currentRealStream && currentRealStream.getVideoTracks().some((t) => t.readyState === 'live')) return true;
-        if (vcamStream && vcamStream.getVideoTracks().some((t) => t.readyState === 'live')) return true;
-        return findLocalPreviewVideos().length > 0;
+        return Boolean(cfg.enabled && cfg.spoofFaceCheck && hasFaceAsset());
     }
 
     function maskVirtualTrackIdentity(track) {
         if (!track || track.__umgMasked) return track;
         try {
-            Object.defineProperty(track, 'label', { get: () => 'HD Pro Webcam C920', configurable: true });
+            Object.defineProperty(track, 'label', { get: () => activeCameraLabel || 'HD Pro Webcam C920', configurable: true });
             const origGetSettings = track.getSettings?.bind(track);
             if (origGetSettings) {
                 track.getSettings = function () {
                     const base = origGetSettings() || {};
-                    return Object.assign({ width: VCAM_W, height: VCAM_H, frameRate: 24, facingMode: cfg.facingMode || 'user' }, base);
+                    return Object.assign({
+                        width: masterCanvas?.width || 640,
+                        height: masterCanvas?.height || 480,
+                        frameRate: 25,
+                        facingMode: cfg.facingMode || 'user'
+                    }, base);
                 };
             }
             track.__umgMasked = true;
@@ -1404,48 +1556,7 @@
         return track;
     }
 
-    // ==================== 6. 前後鏡頭切換引擎 ====================
-    async function releaseAllLocalRealVideoTracks() {
-        const replaceJobs = [];
-        activePeers.forEach((pc) => {
-            if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
-                activePeers.delete(pc);
-                return;
-            }
-            try {
-                pc.getSenders().forEach((sender) => {
-                    if (sender.track && sender.track.kind === 'video') {
-                        replaceJobs.push(sender.replaceTrack(null).catch(() => {}));
-                    }
-                });
-            } catch {}
-        });
-        if (replaceJobs.length > 0) await Promise.all(replaceJobs);
-
-        const stopTrack = (tr) => {
-            if (!tr || tr.kind !== 'video') return;
-            try { tr.stop(); } catch {}
-        };
-        localRealTracks.forEach(stopTrack);
-        localRealTracks.clear();
-
-        if (currentRealStream) {
-            currentRealStream.getVideoTracks().forEach(stopTrack);
-            currentRealStream = null;
-        }
-
-        findLocalPreviewVideos().forEach((v) => {
-            const st = v.srcObject;
-            if (st && typeof st.getVideoTracks === 'function') {
-                st.getVideoTracks().forEach((tr) => {
-                    if (!vcamStream || !vcamStream.getVideoTracks().some((vt) => vt.id === tr.id)) stopTrack(tr);
-                });
-            }
-        });
-
-        await sleep(160);
-    }
-
+    // ==================== 6. 內部實體相機切換（完全不中斷外部 WebRTC 軌道） ====================
     async function getPhysicalVideoDevices() {
         if (!origEnumerateDevices) return [];
         try {
@@ -1464,33 +1575,24 @@
         }
         const rearRe = /(?:back|rear|environment|world|後|后|背面|外|camera2\s*0)/i;
         const frontRe = /(?:front|user|selfie|facetime|前|正面|自拍|camera2\s*1)/i;
-
         if (targetFacing === 'environment') {
             return devices.find((d) => rearRe.test(d.label || '')) || devices.find((d) => d.deviceId !== currentDeviceId) || devices[devices.length - 1];
         }
         return devices.find((d) => frontRe.test(d.label || '')) || devices.find((d) => d.deviceId !== currentDeviceId) || devices[0];
     }
 
-    function buildCleanVideoConstraints(rawInput) {
-        const clean = {};
-        if (rawInput && typeof rawInput === 'object') {
-            if (rawInput.width) clean.width = rawInput.width;
-            if (rawInput.height) clean.height = rawInput.height;
-            if (rawInput.frameRate) clean.frameRate = rawInput.frameRate;
-            if (rawInput.aspectRatio) clean.aspectRatio = rawInput.aspectRatio;
-        }
-        if (!clean.width) clean.width = { ideal: 640 };
-        if (!clean.height) clean.height = { ideal: 480 };
-        return clean;
-    }
-
-    async function openTargetRealCamera({ forceReopen = false, cycleNext = false } = {}) {
+    async function openPhysicalCameraIntoProxy({ forceReopen = false, cycleNext = false } = {}) {
         if (!origGetUserMedia) return null;
-        const existingLive = currentRealStream?.getVideoTracks().find((t) => t.readyState === 'live');
-        if (!forceReopen && !cycleNext && existingLive) return currentRealStream;
+        const existingLive = realCamStream?.getVideoTracks().find((t) => t.readyState === 'live');
+        if (!forceReopen && !cycleNext && existingLive) return realCamStream;
 
         const prevDeviceId = existingLive?.getSettings?.()?.deviceId || cfg.preferredDeviceId || '';
-        if (forceReopen || cycleNext) await releaseAllLocalRealVideoTracks();
+
+        if (realCamStream) {
+            try { realCamStream.getVideoTracks().forEach((t) => t.stop()); } catch {}
+            realCamStream = null;
+            await sleep(160);
+        }
 
         const devices = await getPhysicalVideoDevices();
         const targetFacing = cfg.facingMode === 'environment' ? 'environment' : 'user';
@@ -1512,8 +1614,18 @@
                 const st = await origGetUserMedia({ video: videoConstraint, audio: false });
                 const vTrack = st.getVideoTracks()[0];
                 if (vTrack) {
-                    currentRealStream = st;
-                    trackLocalRealTrack(vTrack);
+                    realCamStream = st;
+                    localVideoTrackIds.add(vTrack.id);
+                    if (!realCamVideo) {
+                        realCamVideo = document.createElement('video');
+                        realCamVideo.muted = true;
+                        realCamVideo.playsInline = true;
+                        realCamVideo.autoplay = true;
+                        realCamVideo.dataset.umgInternal = '1';
+                    }
+                    realCamVideo.srcObject = st;
+                    await realCamVideo.play().catch(() => {});
+
                     const settings = vTrack.getSettings ? vTrack.getSettings() : {};
                     if (settings.deviceId) cfg.preferredDeviceId = settings.deviceId;
                     if (settings.facingMode === 'environment' || settings.facingMode === 'user') cfg.facingMode = settings.facingMode;
@@ -1528,129 +1640,18 @@
         return null;
     }
 
-    function stopVcamLoop() {
-        if (vcamIntervalId) {
-            clearInterval(vcamIntervalId);
-            vcamIntervalId = null;
-        }
-    }
-
-    function renderVcamFrame() {
-        if (!vcamCtx || !vcamCanvas) return;
-        const w = vcamCanvas.width;
-        const h = vcamCanvas.height;
-        const t = performance.now() / 1000;
-        vcamCtx.fillStyle = '#090b10';
-        vcamCtx.fillRect(0, 0, w, h);
-
-        if (cfg.mode === 'video' && customVideoReady && customVideoEl && customVideoEl.readyState >= 2) {
-            if (customVideoEl.paused) customVideoEl.play().catch(() => {});
-            drawCover(vcamCtx, customVideoEl, customVideoEl.videoWidth, customVideoEl.videoHeight, w, h, { mirror: cfg.mirrorOutput });
-            return;
-        }
-        if (cfg.mode === 'image' && faceImgReady && faceImgEl) {
-            drawFaceFrameOnCtx(vcamCtx, w, h);
-            return;
-        }
-        if (cfg.mode === 'blur' && vcamSourceVideo && vcamSourceVideo.readyState >= 2) {
-            drawCover(vcamCtx, vcamSourceVideo, vcamSourceVideo.videoWidth, vcamSourceVideo.videoHeight, w, h, {
-                scaleBoost: 1.08,
-                mirror: cfg.mirrorOutput,
-                filterStr: `blur(${Math.max(8, Number(cfg.blurPx) || 18)}px) brightness(0.88)`
-            });
-            return;
-        }
-        drawMicroNoise(vcamCtx, w, h, t);
-    }
-
-    async function getProcessedVcamTrack() {
-        if (!vcamCanvas) {
-            vcamCanvas = document.createElement('canvas');
-            vcamCanvas.width = VCAM_W;
-            vcamCanvas.height = VCAM_H;
-            vcamCanvas.dataset.umgInternal = '1';
-            vcamCtx = vcamCanvas.getContext('2d', { alpha: false });
-        }
-        if (cfg.mode === 'blur') {
-            const raw = await openTargetRealCamera({ forceReopen: false, cycleNext: false });
-            if (raw) {
-                if (!vcamSourceVideo) {
-                    vcamSourceVideo = document.createElement('video');
-                    vcamSourceVideo.muted = true;
-                    vcamSourceVideo.playsInline = true;
-                    vcamSourceVideo.autoplay = true;
-                    vcamSourceVideo.dataset.umgInternal = '1';
-                }
-                vcamSourceVideo.srcObject = raw;
-                await vcamSourceVideo.play().catch(() => {});
-            }
-        }
-        renderVcamFrame();
-        if (!vcamIntervalId) vcamIntervalId = setInterval(renderVcamFrame, 42);
-        if (!vcamStream || vcamStream.getVideoTracks().every((t) => t.readyState === 'ended')) {
-            vcamStream = vcamCanvas.captureStream(24);
-        }
-        const track = vcamStream.getVideoTracks()[0];
-        if (track) {
-            maskVirtualTrackIdentity(track);
-            localVideoTrackIds.add(track.id);
-        }
-        return track || null;
-    }
-
-    async function applyLiveTrackSwitch(forceReopenCamera = false, cycleNextCam = false) {
-        if (isSwitchingCamera) return;
-        if (!hasActiveCameraInThisFrame()) return;
-
+    async function switchPhysicalCameraInternal(cycleNext = false) {
+        if (isSwitchingCamera || !masterStream) return;
         isSwitchingCamera = true;
         try {
-            let nextTrack = null;
-            if (cfg.mode === 'real') {
-                stopVcamLoop();
-                const raw = await openTargetRealCamera({ forceReopen: forceReopenCamera, cycleNext: cycleNextCam });
-                nextTrack = raw?.getVideoTracks()[0] || null;
-            } else {
-                nextTrack = await getProcessedVcamTrack();
-            }
-
-            if (!nextTrack) {
-                if (IS_TOP) showToast('⚠️ 切換鏡頭失敗，請確認相機權限');
-                return;
-            }
-            localVideoTrackIds.add(nextTrack.id);
-
-            activePeers.forEach((pc) => {
-                if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
-                    activePeers.delete(pc);
-                    return;
-                }
-                try {
-                    pc.getSenders().forEach((sender) => {
-                        if (sender.track === null || sender.track?.kind === 'video') {
-                            const trans = pc.getTransceivers ? pc.getTransceivers().find((tr) => tr.sender === sender) : null;
-                            const isVideoSender = sender.track?.kind === 'video' || trans?.receiver?.track?.kind === 'video';
-                            if (isVideoSender) sender.replaceTrack(nextTrack).catch(() => {});
-                        }
-                    });
-                } catch {}
-            });
-
-            findLocalPreviewVideos().forEach((v) => {
-                const st = v.srcObject;
-                const audioTracks = st && typeof st.getAudioTracks === 'function' ? st.getAudioTracks() : [];
-                try {
-                    v.srcObject = new MediaStream([nextTrack, ...audioTracks]);
-                    v.play().catch(() => {});
-                } catch {}
-            });
-
-            const toastMsg = forceReopenCamera || cycleNextCam
+            const st = await openPhysicalCameraIntoProxy({ forceReopen: true, cycleNext });
+            const toastMsg = st
                 ? `🔄 已切換：${cfg.facingMode === 'environment' ? '後置鏡頭' : '前置鏡頭'}`
-                : '';
+                : '⚠️ 切換鏡頭失敗，請確認相機權限';
 
             if (IS_TOP) {
                 syncPanelUI();
-                if (toastMsg) showToast(toastMsg);
+                showToast(toastMsg);
             } else {
                 notifyTop({
                     type: 'CAMERA_SWITCHED',
@@ -1666,22 +1667,17 @@
     }
 
     async function triggerPanicShield(alsoNext = false) {
-        autoFaceSwitched = false;
-        clearTimeout(autoRestoreRealTimer);
-        const safeMode = faceImgReady ? 'image' : 'blur';
+        const safeMode = hasFaceAsset() ? (customVideoReady ? 'video' : 'image') : 'blur';
         cfg.mode = safeMode;
         saveCfg();
         syncPanelUI();
-        broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-        await applyLiveTrackSwitch(false, false);
+        broadcastToIframes({ type: 'SYNC_CFG', cfg });
 
         if (alsoNext) await performOneTapSkip(false);
-        if (IS_TOP) {
-            showToast(alsoNext ? '🚨 已遮臉並跳過下一位' : '🚨 緊急遮臉護盾已啟動', 2200);
-        }
+        if (IS_TOP) showToast(alsoNext ? '🚨 已遮臉並跳過下一位' : '🚨 緊急遮臉護盾已啟動', 2200);
     }
 
-    // ==================== 7. 裝置指紋偽裝與全通道人臉攔截 ====================
+    // ==================== 7. 裝置指紋偽裝與全通道攔截 ====================
     function installAntiFingerprintHooks() {
         const seed = Number(cfg.fpSeed) || 123456;
         const gpu = GPU_PROFILES[seed % GPU_PROFILES.length];
@@ -1774,7 +1770,6 @@
                     const cloned = origClone.apply(this, args);
                     if (cloned && localVideoTrackIds.has(this.id)) {
                         localVideoTrackIds.add(cloned.id);
-                        if (localRealTracks.has(this)) localRealTracks.add(cloned);
                         if (this.__umgMasked) maskVirtualTrackIdentity(cloned);
                     }
                     return cloned;
@@ -1789,7 +1784,7 @@
                 MediaStream.prototype.clone = function (...args) {
                     const cloned = origSClone.apply(this, args);
                     if (cloned && isLocalMediaStream(this)) {
-                        cloned.getVideoTracks().forEach((t) => trackLocalRealTrack(t));
+                        cloned.getVideoTracks().forEach((t) => localVideoTrackIds.add(t.id));
                     }
                     return cloned;
                 };
@@ -1837,7 +1832,6 @@
                     pc.__umgSessionToken = activeSessionToken;
                     activePeers.add(pc);
 
-                    // 記錄遠端傳來的視訊軌道 ID，確保過檢攔截絕不誤蓋對方畫面
                     pc.addEventListener('track', (ev) => {
                         try {
                             if (ev.track?.kind === 'video') remoteVideoTrackIds.add(ev.track.id);
@@ -1859,6 +1853,7 @@
             }
         } catch {}
 
+        // 核心：所有視訊 getUserMedia 一律回傳常駐代理畫布流（永不斷軌，內部自由熱切換前/後鏡與自動過檢人像）
         try {
             if (navigator.mediaDevices?.getUserMedia && !navigator.mediaDevices.__umgHooked) {
                 origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -1872,60 +1867,33 @@
 
                     if (!cfg.enabled || !wantsVideo) return origGetUserMedia(constraints);
 
-                    if (cfg.mode === 'real') {
-                        const cleanVid = buildCleanVideoConstraints(constraints.video);
-                        const targetFacing = cfg.facingMode === 'environment' ? 'environment' : 'user';
-                        let stream = null;
-
-                        if (targetFacing === 'environment') {
-                            try {
-                                stream = await origGetUserMedia({
-                                    video: Object.assign({}, cleanVid, { facingMode: { exact: 'environment' } }),
-                                    audio: wantsAudio ? constraints.audio : false
-                                });
-                            } catch {
-                                const devices = await getPhysicalVideoDevices();
-                                const rearDev = pickDeviceForFacing(devices, 'environment', '', false);
-                                if (rearDev) {
-                                    try {
-                                        stream = await origGetUserMedia({
-                                            video: Object.assign({}, cleanVid, { deviceId: { exact: rearDev.deviceId } }),
-                                            audio: wantsAudio ? constraints.audio : false
-                                        });
-                                    } catch {}
-                                }
-                            }
-                        }
-
-                        if (!stream) {
-                            stream = await origGetUserMedia({
-                                video: Object.assign({}, cleanVid, { facingMode: targetFacing }),
-                                audio: wantsAudio ? constraints.audio : false
-                            }).catch(() => origGetUserMedia(constraints));
-                        }
-
-                        currentRealStream = stream;
-                        stream.getVideoTracks().forEach((t) => {
-                            trackLocalRealTrack(t);
-                            activeCameraLabel = t.label || activeCameraLabel;
-                        });
-                        return stream;
+                    // 1. 若處於真實鏡頭或霧化模式，先開啟實體鏡頭到內部播放元件
+                    if (cfg.mode === 'real' || cfg.mode === 'blur') {
+                        await openPhysicalCameraIntoProxy({ forceReopen: false, cycleNext: false });
                     }
 
-                    const vTrack = await getProcessedVcamTrack();
+                    // 2. 取得常駐代理畫布軌道（clone 一份交給網頁，避免單場通話結束被網頁 stop 掉主軌道）
+                    const proxy = ensureMasterProxyStream();
+                    const baseTrack = proxy.getVideoTracks()[0];
                     const tracks = [];
-                    if (vTrack) {
-                        const outV = typeof vTrack.clone === 'function' ? vTrack.clone() : vTrack;
-                        maskVirtualTrackIdentity(outV);
-                        localVideoTrackIds.add(outV.id);
-                        tracks.push(outV);
+                    if (baseTrack) {
+                        let outTrack = baseTrack;
+                        try {
+                            if (typeof baseTrack.clone === 'function') outTrack = baseTrack.clone();
+                        } catch {}
+                        maskVirtualTrackIdentity(outTrack);
+                        localVideoTrackIds.add(outTrack.id);
+                        tracks.push(outTrack);
                     }
+
+                    // 3. 若需要麥克風，單獨向系統請求音訊軌道
                     if (wantsAudio) {
                         try {
                             const aStream = await origGetUserMedia({ audio: constraints.audio, video: false });
                             aStream.getAudioTracks().forEach((at) => tracks.push(at));
                         } catch {}
                     }
+
                     return new MediaStream(tracks);
                 };
 
@@ -1952,7 +1920,7 @@
             }
         } catch {}
 
-        // Canvas 2D / OffscreenCanvas drawImage（動態對齊 source.videoWidth x videoHeight）
+        // Canvas 2D / OffscreenCanvas drawImage 背景過檢替換
         const hookDrawImageOnProto = (proto) => {
             try {
                 if (!proto || !proto.drawImage || proto.__umgDrawHooked) return;
@@ -1976,7 +1944,7 @@
         hookDrawImageOnProto(window.CanvasRenderingContext2D?.prototype);
         hookDrawImageOnProto(window.OffscreenCanvasRenderingContext2D?.prototype);
 
-        // WebGL / WebGL2 texImage2D & texSubImage2D（動態對齊尺寸避免 GL 報錯或比例變形）
+        // WebGL / WebGL2
         const hookWebGLProto = (proto) => {
             try {
                 if (!proto || proto.__umgGlHooked) return;
@@ -2043,14 +2011,14 @@
             }
         } catch {}
 
-        // WebCodecs MediaStreamTrackProcessor（攔截新版 Chrome/Edge 直接從軌道讀幀的 AI 模型）
+        // MediaStreamTrackProcessor
         try {
             if (typeof window.MediaStreamTrackProcessor === 'function' && typeof window.TransformStream === 'function' && !window.__umgMstpHooked) {
                 const OrigMSTP = window.MediaStreamTrackProcessor;
                 const WrappedMSTP = function (init) {
                     const inst = new OrigMSTP(init);
                     const track = init?.track;
-                    if (track && track.kind === 'video' && !remoteVideoTrackIds.has(track.id) && (localVideoTrackIds.has(track.id) || track.readyState === 'live')) {
+                    if (track && track.kind === 'video' && !remoteVideoTrackIds.has(track.id)) {
                         try {
                             const origReadable = inst.readable;
                             const VF = OrigVideoFrameCtor || window.VideoFrame;
@@ -2158,7 +2126,7 @@
                 if (IS_TOP) handleBanNoticeFromAnyFrame();
                 else notifyTop({ type: 'BAN_DETECTED' });
             }
-            if (cfg.hideWarningModal && el.dataset.umgWarnHidden !== '1' && FACE_WARN_RE.test(txt)) {
+            if (cfg.hideWarningModal && el.dataset.umgWarnHidden !== '1' && FACE_PROMPT_RE.test(txt)) {
                 el.dataset.umgWarnHidden = '1';
                 el.style.setProperty('display', 'none', 'important');
             }
@@ -2205,8 +2173,8 @@
         setTimeout(() => location.reload(), 750);
     }
 
-    // ==================== 9. 上傳過檢人像圖 / 循環短片 ====================
-    function applyVideoBlobLocally(fileOrBlob) {
+    // ==================== 9. 上傳過檢人像圖 / 過檢循環短片 ====================
+    function applyVideoBlobLocally(fileOrBlob, switchToVideoMode = false) {
         if (!fileOrBlob) return;
         if (customVideoObjectUrl) try { URL.revokeObjectURL(customVideoObjectUrl); } catch {}
         customVideoObjectUrl = URL.createObjectURL(fileOrBlob);
@@ -2227,9 +2195,10 @@
         customVideoEl.src = customVideoObjectUrl;
         customVideoEl.load();
         customVideoEl.play().catch(() => {});
-        cfg.mode = 'video';
-        saveCfg();
-        applyLiveTrackSwitch(false, false);
+        if (switchToVideoMode) {
+            cfg.mode = 'video';
+            saveCfg();
+        }
     }
 
     function handleImageUpload(file) {
@@ -2254,23 +2223,24 @@
                 saveImageDataUrl(compressed);
                 loadFaceImageFromDataUrl(compressed);
                 cfg.spoofFaceCheck = true;
+                cfg.autoFaceDuringMatch = true;
                 saveCfg();
                 broadcastToIframes({ type: 'SYNC_ALL', cfg, imageDataUrl: compressed });
                 syncPanelUI();
-                showToast('✅ 已儲存過檢人像圖！真實鏡頭照常輸出，背景抽檢自動替換', 3000);
+                showToast('✅ 已儲存過檢人像圖！出現人臉偵測將自動過檢，連上後切回真鏡', 3200);
             };
             img.src = reader.result;
         };
         reader.readAsDataURL(file);
     }
 
-    function handleVideoUpload(file) {
+    function handleVideoUpload(file, switchToVideoMode = false) {
         if (!file) return;
-        applyVideoBlobLocally(file);
-        broadcastToIframes({ type: 'SYNC_VIDEO_BLOB', blob: file });
-        broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true });
+        applyVideoBlobLocally(file, switchToVideoMode);
+        broadcastToIframes({ type: 'SYNC_VIDEO_BLOB', blob: file, switchToVideoMode });
+        broadcastToIframes({ type: 'SYNC_CFG', cfg });
         syncPanelUI();
-        showToast('✅ 已切換為循環短片輸出', 2400);
+        showToast(switchToVideoMode ? '✅ 已切換為循環短片輸出' : '✅ 已載入活體過檢短片（配對過檢優先使用，連上後切回真鏡）', 3200);
     }
 
     // ==================== 10. 精簡四分頁懸浮面板 ====================
@@ -2426,6 +2396,11 @@
             background: rgba(245, 158, 11, 0.16);
             border-color: rgba(245, 158, 11, 0.5);
             color: #fde68a;
+        }
+        .umg-status.auto {
+            background: rgba(56, 189, 248, 0.18);
+            border-color: rgba(56, 189, 248, 0.65);
+            color: #bae6fd;
         }
 
         .umg-tabs {
@@ -2664,27 +2639,32 @@
             }
         }
         if (faceTitle) {
-            faceTitle.textContent = faceImgReady ? '✅ 已設定過檢人像圖' : '❌ 尚未選過檢人像圖';
+            if (customVideoReady) faceTitle.textContent = '✅ 已載入活體過檢短片';
+            else if (faceImgReady) faceTitle.textContent = '✅ 已設定過檢人像圖';
+            else faceTitle.textContent = '❌ 尚未選過檢人像圖/短片';
         }
         if (!box) return;
 
         const camName = cfg.facingMode === 'environment' ? '後鏡' : '前鏡';
+        if (autoFaceOverride) {
+            box.className = 'umg-status auto';
+            box.textContent = '🤖 偵測到配對/人臉檢查：自動送人像過檢中...';
+            return;
+        }
         if (cfg.mode === 'real') {
-            if (cfg.spoofFaceCheck && faceImgReady) {
+            if (hasFaceAsset()) {
                 box.className = 'umg-status ok';
-                box.textContent = `🟢 真實${camName} · 過檢攔截 ${spoofHitCount} 次`;
+                box.textContent = `🟢 真實${camName} · 自動過檢待命中 (攔截${spoofHitCount})`;
             } else {
                 box.className = 'umg-status warn';
-                box.textContent = `⚠️ 尚未選過檢圖！請切「🛡️防護」選一張正臉圖`;
+                box.textContent = `⚠️ 請至「🛡️防護」選一張正臉圖或短片過檢`;
             }
         } else if (cfg.mode === 'blur') {
             box.className = 'umg-status ok';
             box.textContent = '🌫️ 霧化保護中（可至「📷鏡頭」切回真實鏡頭）';
         } else if (cfg.mode === 'image') {
             box.className = faceImgReady ? 'umg-status ok' : 'umg-status warn';
-            box.textContent = autoFaceSwitched
-                ? '⚡ 配對過檢中（連上對象後自動切回真鏡）'
-                : (faceImgReady ? '🛡️ 安全人像保護中' : '⚠️ 尚未選擇人像圖');
+            box.textContent = faceImgReady ? '🛡️ 安全人像保護中' : '⚠️ 尚未選擇人像圖';
         } else if (cfg.mode === 'video') {
             box.className = customVideoReady ? 'umg-status ok' : 'umg-status warn';
             box.textContent = customVideoReady ? '🎞️ 循環短片輸出中' : '⚠️ 尚未選擇短片';
@@ -2919,7 +2899,7 @@
                         <button type="button" id="umg-btn-cycle-cam" class="umg-btn">🔁 輪切下一顆</button>
                         <button type="button" class="umg-btn" data-mode="blur">🌫️ 霧化真實鏡</button>
                         <button type="button" class="umg-btn" data-mode="image">🖼️ 暫切人像圖</button>
-                        <button type="button" id="umg-btn-pick-vid" class="umg-btn">🎞️ 選循環短片</button>
+                        <button type="button" id="umg-btn-pick-vid-cam" class="umg-btn">🎞️ 切循環短片</button>
                     </div>
                     <button type="button" id="umg-opt-mirror" class="umg-btn">🪞 畫面左右鏡像</button>
                 </div>
@@ -2932,10 +2912,11 @@
                             <div id="umg-face-title" class="umg-face-title">❌ 尚未選過檢人像圖</div>
                             <div id="umg-hit-count" class="umg-face-sub">🛡️ 背景過檢攔截：0 次</div>
                         </div>
-                        <button type="button" id="umg-btn-pick-img" class="umg-btn accent" style="padding:6px 9px;">🖼️ 選圖</button>
+                        <button type="button" id="umg-btn-pick-img" class="umg-btn accent" style="padding:6px 8px;">🖼️ 選圖</button>
                     </div>
-                    <button type="button" id="umg-opt-autofacematch" class="umg-btn" title="伺服器端檢查時開啟：配對等待送人像圖，連上對方後自動切回真實鏡頭">⚡ 配對送人像→連上自動切回真鏡</button>
                     <div class="umg-grid-2">
+                        <button type="button" id="umg-opt-autofacematch" class="umg-btn" title="配對或出現 Show your face 時自動送人像，連上秒切回真鏡">⚡ 配對自動過檢</button>
+                        <button type="button" id="umg-btn-pick-vid-spoof" class="umg-btn" title="改用 3～5 秒有眨眼的短片過活體偵測（最穩）">🎞️ 選活體短片</button>
                         <button type="button" id="umg-opt-spoof" class="umg-btn">🕵️ 背景過檢</button>
                         <button type="button" id="umg-opt-fp" class="umg-btn">🎭 指紋偽裝</button>
                         <button type="button" id="umg-opt-hidewarn" class="umg-btn">🙈 藏警告框</button>
@@ -2992,12 +2973,15 @@
         });
         panel.querySelector('#umg-btn-panic-next').addEventListener('click', () => triggerPanicShield(true));
 
+        let videoPickForCamMode = false;
         const imgInput = panel.querySelector('#umg-file-img');
         const vidInput = panel.querySelector('#umg-file-vid');
         panel.querySelector('#umg-btn-pick-img').addEventListener('click', () => imgInput.click());
-        panel.querySelector('#umg-btn-pick-vid').addEventListener('click', () => vidInput.click());
+        panel.querySelector('#umg-btn-pick-vid-cam').addEventListener('click', () => { videoPickForCamMode = true; vidInput.click(); });
+        panel.querySelector('#umg-btn-pick-vid-spoof').addEventListener('click', () => { videoPickForCamMode = false; vidInput.click(); });
+
         imgInput.addEventListener('change', (e) => { if (e.target.files?.[0]) handleImageUpload(e.target.files[0]); e.target.value = ''; });
-        vidInput.addEventListener('change', (e) => { if (e.target.files?.[0]) handleVideoUpload(e.target.files[0]); e.target.value = ''; });
+        vidInput.addEventListener('change', (e) => { if (e.target.files?.[0]) handleVideoUpload(e.target.files[0], videoPickForCamMode); e.target.value = ''; });
 
         panel.querySelector('#umg-btn-bind-skip').addEventListener('click', () => {
             if (cfg.customSkipTarget) {
@@ -3017,7 +3001,7 @@
             saveCfg();
             syncPanelUI();
             broadcastToIframes({ type: 'SYNC_CFG', cfg });
-            showToast(cfg.skipTapCount === 3 ? '🔢 切換為 3 連點模式（停止→確認→新配對）' : '🔢 切換為 2 連點模式（停止→確認）');
+            showToast(cfg.skipTapCount === 3 ? '🔢 切換為 3 連點模式' : '🔢 切換為 2 連點模式');
         });
 
         panel.querySelector('#umg-opt-quickbtn').addEventListener('click', () => {
@@ -3141,35 +3125,31 @@
                     imgInput.click();
                     return;
                 }
-                autoFaceSwitched = false;
-                clearTimeout(autoRestoreRealTimer);
                 cfg.mode = nextMode;
                 saveCfg();
+                if (nextMode === 'real' || nextMode === 'blur') {
+                    await openPhysicalCameraIntoProxy({ forceReopen: false, cycleNext: false });
+                }
                 syncPanelUI();
-                broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-                await applyLiveTrackSwitch(false, false);
+                broadcastToIframes({ type: 'SYNC_CFG', cfg });
             });
         });
 
         panel.querySelector('#umg-btn-facing').addEventListener('click', async () => {
-            autoFaceSwitched = false;
-            clearTimeout(autoRestoreRealTimer);
             cfg.facingMode = cfg.facingMode === 'user' ? 'environment' : 'user';
             cfg.mode = 'real';
             saveCfg();
             syncPanelUI();
-            broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: true, cycleNextCam: false });
-            await applyLiveTrackSwitch(true, false);
+            broadcastToIframes({ type: 'SYNC_CFG', cfg, reopenCam: true, cycleNextCam: false });
+            await switchPhysicalCameraInternal(false);
         });
 
         panel.querySelector('#umg-btn-cycle-cam').addEventListener('click', async () => {
-            autoFaceSwitched = false;
-            clearTimeout(autoRestoreRealTimer);
             cfg.mode = 'real';
             saveCfg();
             syncPanelUI();
-            broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: true, cycleNextCam: true });
-            await applyLiveTrackSwitch(true, true);
+            broadcastToIframes({ type: 'SYNC_CFG', cfg, reopenCam: true, cycleNextCam: true });
+            await switchPhysicalCameraInternal(true);
         });
 
         panel.querySelector('#umg-opt-mirror').addEventListener('click', () => {
@@ -3180,26 +3160,17 @@
         });
 
         panel.querySelector('#umg-opt-autofacematch').addEventListener('click', () => {
-            if (!cfg.autoFaceDuringMatch && !faceImgReady) {
-                showToast('💡 請先點上方「🖼️ 選圖」存一張正臉圖');
+            if (!cfg.autoFaceDuringMatch && !hasFaceAsset()) {
+                showToast('💡 請先點上方「🖼️ 選圖」或「🎞️ 選活體短片」');
                 imgInput.click();
                 return;
             }
             cfg.autoFaceDuringMatch = !cfg.autoFaceDuringMatch;
             saveCfg();
+            updateAutoFaceOverrideState();
             syncPanelUI();
             broadcastToIframes({ type: 'SYNC_CFG', cfg });
-            if (cfg.autoFaceDuringMatch && !partnerState.connected) {
-                maybeSwitchAutoFaceForMatching(false);
-            } else if (!cfg.autoFaceDuringMatch && autoFaceSwitched) {
-                autoFaceSwitched = false;
-                cfg.mode = 'real';
-                saveCfg();
-                syncPanelUI();
-                broadcastToIframes({ type: 'SYNC_CFG', cfg, forceSwitch: true, reopenCam: false });
-                applyLiveTrackSwitch(false, false);
-            }
-            showToast(cfg.autoFaceDuringMatch ? '⚡ 已開啟：配對時送人像，連上自動切回真實鏡頭' : '已關閉配對自動切換');
+            showToast(cfg.autoFaceDuringMatch ? '⚡ 已開啟：出現人臉提示或配對時自動過檢' : '已關閉自動切換過檢');
         });
 
         panel.querySelector('#umg-opt-spoof').addEventListener('click', () => {
@@ -3291,7 +3262,7 @@
             ensureUiMounted();
             scanWarningsAndBans();
             runPartnerInspectionTick();
-        }, 850);
+        }, 650);
     }
 
     if (document.readyState === 'loading') {
