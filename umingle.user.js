@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Umingle 鏡頭助手：保留真實鏡頭 / 跳過人臉偵測 / 防封鎖保護
 // @namespace    https://umingle.com/
-// @version      1.1.0
-// @description  針對 umingle.com/video/ 打造：保留真實鏡頭並強化手機前後鏡頭切換、新增對方性別偵測顯示與自動跳過篩選、背景全通道攔截人臉偵測、緊急遮臉護盾與防追蹤指紋洗白。
+// @version      1.2.0
+// @description  針對 umingle.com/video/ 打造：保留真實鏡頭與前後鏡切換、一鍵快捷跳過（免按兩次＋Esc單鍵跳過）、本地 AI 看畫面辨識對方性別並自動跳過、背景全通道攔截人臉偵測、緊急遮臉護盾與防封洗白。
 // @match        *://umingle.com/*
 // @match        *://*.umingle.com/*
 // @grant        none
@@ -21,14 +21,19 @@
 
     const DEFAULT_CFG = {
         enabled: true,
-        mode: 'real', // 預設保留你自己的真實鏡頭：'real' | 'blur' | 'image' | 'video'
-        facingMode: 'user', // 'user' (前鏡) | 'environment' (後鏡)
-        preferredDeviceId: '', // 記錄上次成功切換的實體鏡頭 ID
-        targetGender: 'all', // 對方性別篩選：'all' | 'female' | 'male'
-        autoSkipGender: false, // 偵測到不符性別時自動跳下一個
-        showPartnerBadge: true, // 畫面左上角顯示對方性別浮標
-        spoofFaceCheck: true, // 背景攔截人臉偵測抽檢
-        antiFingerprint: true, // 裝置指紋微幅擾動（防關聯封鎖）
+        mode: 'real', // 'real' | 'blur' | 'image' | 'video'
+        facingMode: 'user', // 'user' | 'environment'
+        preferredDeviceId: '',
+        targetGender: 'all', // 'all' | 'female' | 'male'
+        aiGenderDetect: true, // 本地 AI 畫面辨識對方性別
+        autoSkipGender: false, // 辨識到不符性別自動一鍵跳過
+        showPartnerBadge: true, // 左上角顯示對方性別浮標
+        showQuickSkipBtn: true, // 左下角常駐「⚡ 跳過」快捷按鈕
+        singleEscSkip: true, // 按一次 Esc 直接跳過
+        autoNextOnDisconnect: false, // 對方斷線自動點下一位
+        customSkipSelector: '', // 手動綁定的跳過按鈕選擇器
+        spoofFaceCheck: true,
+        antiFingerprint: true,
         fpSeed: 0,
         antiFreezeMotion: true,
         blurPx: 18,
@@ -40,6 +45,11 @@
     const FACE_WARN_RE = /(?:keep your face|face not detected|show your face|face in view|camera covered|no face|point.*camera.*face|detect.*face|臉部|人臉|人脸|露出臉|對準鏡頭|对准镜头|偵測不到|检测不到)/i;
     const BAN_ALERT_RE = /(?:you have been banned|account is banned|permanently banned|shadowban|violating our rules|已被封鎖|已被封禁|遭到封鎖|封禁中|違反規定)/i;
 
+    const CONFIRM_BTN_RE = /^(?:really\??|confirm\??|sure\??|are you sure\??|yes|確定\??|确定\??|再按一次|確認\??)$/i;
+    const START_BTN_RE = /^(?:new|new chat|start|next|find|開始|开始|下一個|下一个|重新開始|重新开始|換下一個|换下一个|繼續|继续)$/i;
+    const STOP_BTN_RE = /^(?:stop|disconnect|end|leave|skip|next|停止|斷開|断开|跳過|跳过|下一個|下一个)$/i;
+    const WAITING_BTN_RE = /(?:searching|looking|connecting|waiting|matching|配對中|匹配中|尋找中|寻找中|連線中|连接中)/i;
+
     const GPU_PROFILES = [
         ['Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0)'],
         ['Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 Direct3D11 vs_5_0 ps_5_0)'],
@@ -47,6 +57,17 @@
         ['Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)'],
         ['Google Inc. (Apple)', 'ANGLE (Apple, Apple M1, OpenGL 4.1)'],
         ['Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)']
+    ];
+
+    const FACEAPI_SOURCES = [
+        {
+            script: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.min.js',
+            model: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model'
+        },
+        {
+            script: 'https://unpkg.com/@vladmandic/face-api@1.7.14/dist/face-api.min.js',
+            model: 'https://unpkg.com/@vladmandic/face-api@1.7.14/model'
+        }
     ];
 
     let cfg = loadCfg();
@@ -61,7 +82,7 @@
     let origDrawImage = null;
     let origCreateImageBitmap = null;
 
-    // 追蹤本機鏡頭軌道實體與 ID，確保切換前後鏡時能徹底釋放手機相機硬體鎖
+    // 本機鏡頭與連線追蹤
     const localVideoTrackIds = new Set();
     const localRealTracks = new Set();
     const activePeers = new Set();
@@ -69,17 +90,32 @@
     let activeCameraLabel = '';
     let isSwitchingCamera = false;
 
-    // 對方性別與連線狀態
+    // 對方性別與 AI 辨識狀態
     let partnerState = {
         connected: false,
         gender: 'unknown', // 'female' | 'male' | 'unknown'
+        prob: 0,
         country: '',
-        source: '',
+        source: '', // 'ws' | 'ai' | 'dom'
+        aiStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
         updatedAt: 0
     };
+    let lastRemoteStreamKey = '';
+    let hadActiveRemoteSession = false;
+    let aiLoadState = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+    let aiLoadPromise = null;
+    let aiDetectBusy = false;
+    let aiGenderVotes = [];
+    let aiCanvas = null;
+    let aiCtx = null;
     let lastAutoSkipTs = 0;
 
-    // 過檢人像圖與循環短片素材
+    // 一鍵跳過與按鈕綁定狀態
+    let skipInProgress = false;
+    let isDispatchingSyntheticEsc = false;
+    let learningSkipMode = false;
+
+    // 過檢人像圖與本地短片
     let faceImgEl = null;
     let faceImgReady = false;
     let customVideoEl = null;
@@ -93,7 +129,7 @@
     let spoofHitCount = 0;
     let lastHitUiTs = 0;
 
-    // 虛擬濾鏡／替身輸出畫布（切換到 霧化 / 人像圖 / 短片 時使用）
+    // 虛擬濾鏡／替身輸出畫布
     const VCAM_W = 640;
     const VCAM_H = 480;
     let vcamCanvas = null;
@@ -206,6 +242,10 @@
                     handleBanNoticeFromAnyFrame();
                 } else if (data.type === 'PARTNER_UPDATE' && data.partner) {
                     applyPartnerState(data.partner, false);
+                } else if (data.type === 'AI_STATUS' && data.status) {
+                    aiLoadState = data.status;
+                    partnerState.aiStatus = data.status;
+                    updatePartnerBadgeUI();
                 } else if (data.type === 'CAMERA_SWITCHED') {
                     if (typeof data.facingMode === 'string') cfg.facingMode = data.facingMode;
                     if (typeof data.deviceId === 'string') cfg.preferredDeviceId = data.deviceId;
@@ -235,8 +275,8 @@
                 if (!cfg.hideWarningModal) restoreHiddenWarnings();
             } else if (data.type === 'SYNC_VIDEO_BLOB' && data.blob) {
                 applyVideoBlobLocally(data.blob);
-            } else if (data.type === 'PANIC_NEXT') {
-                tryClickNextMatchButton();
+            } else if (data.type === 'DO_QUICK_SKIP') {
+                performOneTapSkip(false);
             } else if (data.type === 'CLEAR_LOCAL') {
                 wipeOriginStorage();
             }
@@ -248,7 +288,433 @@
         }
     }
 
-    // ==================== 2. 對方性別偵測（WebSocket + DOM）與自動跳過 ====================
+    // ==================== 2. ⚡ 一鍵快捷跳過引擎（自動處理 停止 → 確認 → 下一位） ====================
+    function isBtnVisible(el) {
+        if (!el || el.closest('#umg-panel, #umg-partner-badge, #umg-quick-skip-btn, #umg-learn-banner, #umg-toast')) return false;
+        if (el.disabled || el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true') return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 12 || rect.height < 12) return false;
+        const cs = getComputedStyle(el);
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.1 && cs.pointerEvents !== 'none';
+    }
+
+    function getBtnLabel(el) {
+        if (!el) return '';
+        return (el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function getAllSiteButtons() {
+        return Array.from(document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'))
+            .filter(isBtnVisible);
+    }
+
+    function findMatchingButton(regex, preferSelector = '') {
+        if (preferSelector) {
+            try {
+                const custom = document.querySelector(preferSelector);
+                if (custom && isBtnVisible(custom)) {
+                    const txt = getBtnLabel(custom);
+                    if (!regex || regex.test(txt) || !txt) return custom;
+                }
+            } catch {}
+        }
+
+        const list = getAllSiteButtons();
+        for (const el of list) {
+            const txt = getBtnLabel(el);
+            if (!txt || txt.length > 26) continue;
+            if (WAITING_BTN_RE.test(txt)) continue;
+            if (regex.test(txt)) return el;
+        }
+        return null;
+    }
+
+    function findPrimarySkipButton() {
+        // 1. 優先使用使用者手動綁定的跳過按鈕
+        if (cfg.customSkipSelector) {
+            try {
+                const el = document.querySelector(cfg.customSkipSelector);
+                if (el && isBtnVisible(el)) {
+                    const txt = getBtnLabel(el);
+                    if (!WAITING_BTN_RE.test(txt)) return { el, kind: 'custom', txt };
+                }
+            } catch {}
+        }
+
+        // 2. 已處於二次確認狀態（Really? / Confirm / 確定）
+        const confirmBtn = findMatchingButton(CONFIRM_BTN_RE);
+        if (confirmBtn) return { el: confirmBtn, kind: 'confirm', txt: getBtnLabel(confirmBtn) };
+
+        // 3. 正在連線中（Stop / Skip / 停止 / 跳過）
+        const stopBtn = findMatchingButton(STOP_BTN_RE);
+        if (stopBtn) return { el: stopBtn, kind: 'stop', txt: getBtnLabel(stopBtn) };
+
+        // 4. 已斷線狀態（New / Start / Next / 開始 / 下一個）
+        const startBtn = findMatchingButton(START_BTN_RE);
+        if (startBtn) return { el: startBtn, kind: 'start', txt: getBtnLabel(startBtn) };
+
+        // 5. 依常見 class 名稱備援搜尋
+        const byClass = document.querySelector('.disconnectbtn, .skip-btn, .next-btn, [class*="skip" i], [class*="disconnect" i], [data-testid*="skip" i], [data-testid*="next" i]');
+        if (byClass && isBtnVisible(byClass) && !WAITING_BTN_RE.test(getBtnLabel(byClass))) {
+            return { el: byClass, kind: 'stop', txt: getBtnLabel(byClass) };
+        }
+
+        return null;
+    }
+
+    function safeClickButton(el) {
+        if (!el) return;
+        try {
+            el.focus?.();
+            el.click();
+        } catch {
+            try {
+                el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+            } catch {}
+        }
+    }
+
+    function dispatchDoubleEscFallback() {
+        isDispatchingSyntheticEsc = true;
+        const fire = () => {
+            const ev = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true });
+            document.dispatchEvent(ev);
+            window.dispatchEvent(ev);
+        };
+        fire();
+        setTimeout(() => {
+            fire();
+            setTimeout(() => { isDispatchingSyntheticEsc = false; }, 120);
+        }, 120);
+    }
+
+    async function performOneTapSkip(fromUser = true) {
+        if (skipInProgress) return false;
+        skipInProgress = true;
+
+        try {
+            const primary = findPrimarySkipButton();
+            if (!primary) {
+                if (IS_TOP) {
+                    const hasIframe = document.querySelectorAll('iframe').length > 0;
+                    if (hasIframe) {
+                        broadcastToIframes({ type: 'DO_QUICK_SKIP' });
+                        return true;
+                    }
+                    dispatchDoubleEscFallback();
+                    if (fromUser) showToast('⚡ 已發送快捷跳過（若沒反應可點面板「🎯 綁定跳過鈕」）', 2000);
+                }
+                return false;
+            }
+
+            // 第一步：立刻點擊
+            safeClickButton(primary.el);
+
+            // 若原本就只是「開始／下一位」，點一次就完成
+            if (primary.kind === 'start') {
+                return true;
+            }
+
+            // 若是手動綁定的無文字圖示按鈕，等待 130ms 後補點一次完成二次確認
+            if (primary.kind === 'custom' && !primary.txt) {
+                await sleep(130);
+                if (isBtnVisible(primary.el) && !WAITING_BTN_RE.test(getBtnLabel(primary.el))) {
+                    safeClickButton(primary.el);
+                }
+                await sleep(220);
+                const startAfter = findMatchingButton(START_BTN_RE);
+                if (startAfter && startAfter !== primary.el) safeClickButton(startAfter);
+                return true;
+            }
+
+            // 第二步與第三步：短間隔輪詢「確認鈕 (Really?)」與「新配對鈕 (New/Start)」
+            let clickedConfirm = primary.kind === 'confirm';
+            const checkDelays = [75, 110, 150, 210, 280];
+
+            for (const delay of checkDelays) {
+                await sleep(delay);
+
+                // 若按鈕已進入「搜尋中 / 配對中」，代表已成功跳轉下一位，立刻停止
+                const curLabel = getBtnLabel(primary.el);
+                if (WAITING_BTN_RE.test(curLabel)) break;
+
+                if (!clickedConfirm) {
+                    const confirmBtn = findMatchingButton(CONFIRM_BTN_RE, cfg.customSkipSelector);
+                    if (confirmBtn) {
+                        safeClickButton(confirmBtn);
+                        clickedConfirm = true;
+                        continue;
+                    }
+                }
+
+                const startBtn = findMatchingButton(START_BTN_RE);
+                if (startBtn) {
+                    // 避免把未切換的同一顆 Stop 按鈕誤判為 Start
+                    const sTxt = getBtnLabel(startBtn);
+                    if (!STOP_BTN_RE.test(sTxt) || clickedConfirm) {
+                        safeClickButton(startBtn);
+                        break;
+                    }
+                }
+            }
+
+            // 立即重置本輪對象狀態，準備接下一個配對
+            aiGenderVotes = [];
+            applyPartnerState({
+                connected: false,
+                gender: 'unknown',
+                prob: 0,
+                country: '',
+                source: '',
+                aiStatus: aiLoadState,
+                updatedAt: Date.now()
+            }, true);
+
+            return true;
+        } finally {
+            setTimeout(() => { skipInProgress = false; }, 520);
+        }
+    }
+
+    // 手動綁定原站跳過按鈕（遇特殊圖示或非英文介面時用）
+    function buildSimpleSelector(el) {
+        if (!el || el === document.body) return '';
+        if (el.id && !/^\d/.test(el.id)) return `#${CSS.escape(el.id)}`;
+        const tag = el.tagName.toLowerCase();
+        const testId = el.getAttribute('data-testid');
+        if (testId) return `${tag}[data-testid="${CSS.escape(testId)}"]`;
+        const classes = Array.from(el.classList || []).filter((c) => c && !c.startsWith('umg-') && !/hover|active|focus/i.test(c));
+        if (classes.length > 0) return `${tag}.${classes.slice(0, 2).map((c) => CSS.escape(c)).join('.')}`;
+        return '';
+    }
+
+    function startBindSkipButton() {
+        if (learningSkipMode) return;
+        learningSkipMode = true;
+
+        let banner = document.getElementById('umg-learn-banner');
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.id = 'umg-learn-banner';
+            banner.innerHTML = `
+                <span>🎯 請點一下網站原本的「Stop / Skip / 停止」按鈕來完成綁定</span>
+                <button type="button" id="umg-learn-cancel" class="umg-btn">取消</button>
+            `;
+            document.body.appendChild(banner);
+            banner.querySelector('#umg-learn-cancel').addEventListener('click', stopBindSkipButton);
+        }
+        banner.classList.add('open');
+
+        window.__umgBindSkipHandler = (e) => {
+            if (!learningSkipMode) return;
+            if (e.target.closest('#umg-panel, #umg-learn-banner, #umg-quick-skip-btn')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+
+            const btn = e.target.closest('button, a, [role="button"]') || e.target;
+            const sel = buildSimpleSelector(btn);
+            stopBindSkipButton();
+
+            if (!sel) {
+                showToast('⚠️ 無法產生穩定選擇器，請點擊按鈕本體再試一次');
+                return;
+            }
+            cfg.customSkipSelector = sel;
+            saveCfg();
+            syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg });
+            showToast(`✅ 已綁定跳過鈕：${sel}，以後點「⚡ 跳過」即可一鍵略過`);
+        };
+
+        document.addEventListener('click', window.__umgBindSkipHandler, true);
+    }
+
+    function stopBindSkipButton() {
+        learningSkipMode = false;
+        if (window.__umgBindSkipHandler) {
+            document.removeEventListener('click', window.__umgBindSkipHandler, true);
+        }
+        document.getElementById('umg-learn-banner')?.classList.remove('open');
+    }
+
+    // ==================== 3. 🤖 本地 AI 畫面辨識對方性別（取代空抓訊號） ====================
+    function setAiLoadState(nextState) {
+        aiLoadState = nextState;
+        partnerState.aiStatus = nextState;
+        if (IS_TOP) {
+            updatePartnerBadgeUI();
+        } else {
+            notifyTop({ type: 'AI_STATUS', status: nextState });
+        }
+    }
+
+    function loadScriptTag(src) {
+        return new Promise((resolve, reject) => {
+            const sc = document.createElement('script');
+            sc.src = src;
+            sc.async = true;
+            sc.crossOrigin = 'anonymous';
+            sc.onload = () => resolve(true);
+            sc.onerror = () => reject(new Error('load failed'));
+            (document.head || document.documentElement).appendChild(sc);
+        });
+    }
+
+    async function ensureAiModelsLoaded() {
+        if (aiLoadState === 'ready' && window.faceapi) return true;
+        if (aiLoadPromise) return aiLoadPromise;
+
+        setAiLoadState('loading');
+        aiLoadPromise = (async () => {
+            for (const srcInfo of FACEAPI_SOURCES) {
+                try {
+                    if (!window.faceapi) {
+                        await loadScriptTag(srcInfo.script);
+                    }
+                    if (!window.faceapi) continue;
+                    await Promise.all([
+                        window.faceapi.nets.tinyFaceDetector.loadFromUri(srcInfo.model),
+                        window.faceapi.nets.ageGenderNet.loadFromUri(srcInfo.model)
+                    ]);
+                    setAiLoadState('ready');
+                    if (IS_TOP) showToast('🤖 AI 性別辨識模型載入完成！連上對象將自動辨識', 2400);
+                    return true;
+                } catch {}
+            }
+            setAiLoadState('error');
+            aiLoadPromise = null;
+            if (IS_TOP) showToast('⚠️ AI 模型載入失敗（可能被瀏覽器或網站安全策略阻擋）', 3400);
+            return false;
+        })();
+
+        return aiLoadPromise;
+    }
+
+    function findActiveRemoteVideo() {
+        const videos = Array.from(document.querySelectorAll('video')).filter((v) => v.dataset?.umgInternal !== '1');
+        for (const v of videos) {
+            if (!v.srcObject || isLocalMediaStream(v.srcObject)) continue;
+            if (v.readyState >= 2 && v.videoWidth >= 64 && v.videoHeight >= 64 && !v.paused && !v.ended) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    function getStreamKey(st) {
+        if (!st) return '';
+        const tIds = typeof st.getVideoTracks === 'function' ? st.getVideoTracks().map((t) => t.id).join(',') : '';
+        return `${st.id || ''}:${tIds}`;
+    }
+
+    async function runPartnerInspectionTick() {
+        const remoteVid = findActiveRemoteVideo();
+
+        if (!remoteVid) {
+            if (lastRemoteStreamKey) {
+                lastRemoteStreamKey = '';
+                aiGenderVotes = [];
+                applyPartnerState({
+                    connected: false,
+                    gender: 'unknown',
+                    prob: 0,
+                    country: '',
+                    source: '',
+                    aiStatus: aiLoadState,
+                    updatedAt: Date.now()
+                }, true);
+
+                // 若開啟「對方斷線自動配下一位」，確認先前確實有連上過才自動點擊 New/Start
+                if (cfg.autoNextOnDisconnect && hadActiveRemoteSession) {
+                    hadActiveRemoteSession = false;
+                    setTimeout(() => {
+                        const startBtn = findMatchingButton(START_BTN_RE);
+                        if (startBtn && !STOP_BTN_RE.test(getBtnLabel(startBtn))) {
+                            safeClickButton(startBtn);
+                        }
+                    }, 550);
+                }
+            }
+            return;
+        }
+
+        const streamKey = getStreamKey(remoteVid.srcObject);
+        if (streamKey !== lastRemoteStreamKey) {
+            lastRemoteStreamKey = streamKey;
+            hadActiveRemoteSession = true;
+            aiGenderVotes = [];
+            applyPartnerState({
+                connected: true,
+                gender: 'unknown',
+                prob: 0,
+                country: partnerState.country || '',
+                source: cfg.aiGenderDetect ? 'ai' : 'dom',
+                aiStatus: aiLoadState,
+                updatedAt: Date.now()
+            }, true);
+        }
+
+        // 若未開啟 AI 畫面辨識，或 WebSocket 已明確抓到性別，就不必重複推理
+        if (!cfg.aiGenderDetect) return;
+        if (partnerState.source === 'ws' && partnerState.gender !== 'unknown') return;
+        if (aiDetectBusy) return;
+
+        if (aiLoadState === 'idle') {
+            ensureAiModelsLoaded();
+            return;
+        }
+        if (aiLoadState !== 'ready' || !window.faceapi) return;
+
+        aiDetectBusy = true;
+        try {
+            if (!aiCanvas) {
+                aiCanvas = document.createElement('canvas');
+                aiCanvas.width = 224;
+                aiCanvas.height = 224;
+                aiCanvas.dataset.umgInternal = '1';
+                aiCtx = aiCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+            }
+            aiCtx.fillStyle = '#000';
+            aiCtx.fillRect(0, 0, 224, 224);
+            drawCover(aiCtx, remoteVid, remoteVid.videoWidth, remoteVid.videoHeight, 224, 224);
+
+            const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.42 });
+            const det = await window.faceapi.detectSingleFace(aiCanvas, opts).withAgeAndGender();
+
+            if (!det || !det.gender || det.genderProbability < 0.62) return;
+            // 確認推理期間對象還沒換人
+            if (getStreamKey(remoteVid.srcObject) !== lastRemoteStreamKey) return;
+
+            const g = det.gender === 'female' ? 'female' : 'male';
+            const p = Number(det.genderProbability) || 0;
+
+            aiGenderVotes.push({ g, p });
+            if (aiGenderVotes.length > 3) aiGenderVotes.shift();
+
+            const sameVotes = aiGenderVotes.filter((v) => v.g === g);
+            const avgProb = sameVotes.reduce((s, v) => s + v.p, 0) / sameVotes.length;
+            const confirmed = p >= 0.85 || (sameVotes.length >= 2 && avgProb >= 0.72);
+
+            applyPartnerState({
+                connected: true,
+                gender: g,
+                prob: Math.round(avgProb * 100),
+                country: partnerState.country || '',
+                source: 'ai',
+                aiStatus: 'ready',
+                confirmed,
+                updatedAt: Date.now()
+            }, true);
+        } catch {
+            // 忽略單幀推理失敗
+        } finally {
+            aiDetectBusy = false;
+        }
+    }
+
     function normalizeGenderValue(val) {
         if (val === null || val === undefined) return '';
         if (typeof val === 'string') {
@@ -259,151 +725,58 @@
         return '';
     }
 
-    function extractPartnerFromPayload(root) {
-        if (!root || typeof root !== 'object') return null;
+    function inspectSocketMessage(rawData) {
+        if (typeof rawData !== 'string' || rawData.length < 2 || rawData.length > 40000) return;
+        let jsonStr = rawData.trim();
+        if (/^\d+[\[{]/.test(jsonStr)) jsonStr = jsonStr.replace(/^\d+/, '');
+        if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return;
+        let parsed = null;
+        try { parsed = JSON.parse(jsonStr); } catch { return; }
 
         let gender = '';
         let country = '';
-        let isDisconnect = false;
-        let isMatched = false;
-
         const visited = new Set();
-        const ignoreKeys = new Set(['self', 'me', 'myProfile', 'my_profile', 'localUser', 'filters', 'filter', 'preferences', 'options', 'settings', 'config', 'genders']);
+        const ignoreKeys = new Set(['self', 'me', 'myProfile', 'filters', 'filter', 'preferences', 'options', 'settings', 'config', 'genders']);
 
-        const walk = (node, depth, keyHint) => {
-            if (!node || depth > 8 || visited.has(node)) return;
-            if (typeof node === 'string') {
-                const lower = node.toLowerCase();
-                if (/^(?:strangerdisconnected|peer_disconnected|disconnected|call_ended|ended|searching|waiting)$/.test(lower)) {
-                    isDisconnect = true;
-                } else if (/^(?:connected|matched|match_found|peer_connected|stranger_connected|gotpartner)$/.test(lower)) {
-                    isMatched = true;
-                }
-                return;
-            }
-            if (typeof node !== 'object') return;
+        const walk = (node, depth) => {
+            if (!node || typeof node !== 'object' || depth > 7 || visited.has(node)) return;
             visited.add(node);
-
             if (Array.isArray(node)) {
-                for (let i = 0; i < Math.min(node.length, 10); i++) {
-                    walk(node[i], depth + 1, keyHint);
-                }
+                for (let i = 0; i < Math.min(node.length, 8); i++) walk(node[i], depth + 1);
                 return;
             }
-
-            // 優先遞迴進明顯代表對方的物件節點
-            const keys = Object.keys(node);
-            for (const k of keys) {
-                const kl = k.toLowerCase();
-                if (ignoreKeys.has(kl)) continue;
+            for (const k of Object.keys(node)) {
+                if (ignoreKeys.has(k.toLowerCase())) continue;
                 const v = node[k];
-
-                if (typeof v === 'string' || typeof v === 'boolean') {
+                if (typeof v === 'string') {
                     if (!gender && /(?:partner|stranger|peer|remote|other)?[_-]?(?:gender|sex)$/i.test(k)) {
                         const g = normalizeGenderValue(v);
                         if (g) gender = g;
-                    } else if (!gender && kl === 'isfemale' && v === true) {
-                        gender = 'female';
-                    } else if (!gender && kl === 'ismale' && v === true) {
-                        gender = 'male';
-                    } else if (!country && /(?:partner|stranger|peer|remote)?[_-]?(?:country|countrycode|country_code|countryname|region)$/i.test(k) && typeof v === 'string' && v.trim().length >= 2 && v.trim().length <= 32) {
+                    } else if (!country && /(?:partner|stranger|peer|remote)?[_-]?(?:country|countrycode|country_code|countryname)$/i.test(k) && v.trim().length >= 2 && v.trim().length <= 32) {
                         country = v.trim();
                     }
                 } else if (v && typeof v === 'object') {
-                    walk(v, depth + 1, kl);
+                    walk(v, depth + 1);
                 }
             }
         };
+        walk(parsed, 0);
 
-        walk(root, 0, '');
-        if (isDisconnect && !gender && !country) {
-            return { event: 'disconnect' };
-        }
-        if (gender || country || isMatched) {
-            return { event: 'match', gender: gender || 'unknown', country };
-        }
-        return null;
-    }
-
-    function inspectSocketMessage(rawData) {
-        if (typeof rawData !== 'string' || rawData.length < 2 || rawData.length > 40000) return;
-
-        // 支援純 JSON 與 Socket.IO 格式（如 42["matched", {...}]）
-        let jsonStr = rawData.trim();
-        if (/^\d+[\[{]/.test(jsonStr)) {
-            jsonStr = jsonStr.replace(/^\d+/, '');
-        }
-        if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return;
-
-        let parsed = null;
-        try {
-            parsed = JSON.parse(jsonStr);
-        } catch {
-            return;
-        }
-
-        const info = extractPartnerFromPayload(parsed);
-        if (!info) return;
-
-        if (info.event === 'disconnect') {
-            applyPartnerState({ connected: false, gender: 'unknown', country: '', source: 'ws', updatedAt: Date.now() }, true);
-        } else if (info.event === 'match') {
+        if (gender || country) {
             applyPartnerState({
                 connected: true,
-                gender: info.gender !== 'unknown' ? info.gender : partnerState.gender,
-                country: info.country || partnerState.country,
-                source: 'ws',
+                gender: gender || partnerState.gender,
+                prob: gender ? 100 : partnerState.prob,
+                country: country || partnerState.country,
+                source: gender ? 'ws' : partnerState.source,
+                aiStatus: aiLoadState,
+                confirmed: Boolean(gender),
                 updatedAt: Date.now()
             }, true);
         }
     }
 
-    function scanPartnerGenderFromDom() {
-        // 尋找遠端（非自己）視訊是否正在播放，以及頁面文字是否標示了對方性別
-        const videos = Array.from(document.querySelectorAll('video')).filter((v) => v.dataset?.umgInternal !== '1');
-        const hasRemoteVideo = videos.some((v) => v.srcObject && !isLocalMediaStream(v.srcObject) && v.readyState >= 2);
-
-        if (!hasRemoteVideo) {
-            if (partnerState.connected && partnerState.source === 'dom') {
-                applyPartnerState({ connected: false, gender: 'unknown', country: '', source: 'dom', updatedAt: Date.now() }, true);
-            }
-            return;
-        }
-
-        // 若 WebSocket 已經抓到明確性別就不再被 DOM 覆蓋
-        if (partnerState.connected && partnerState.source === 'ws' && partnerState.gender !== 'unknown') {
-            return;
-        }
-
-        let detectedGender = '';
-        const candidates = document.querySelectorAll('[class*="stranger" i], [class*="partner" i], [class*="remote" i], [class*="peer" i], [class*="gender" i], [data-testid*="gender" i], [data-testid*="partner" i]');
-        for (const el of candidates) {
-            if (el.closest('#umg-panel, #umg-partner-badge, #umg-toast')) continue;
-            const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (txt && txt.length <= 40) {
-                if (/(?:♀|\bfemale\b|女性|女生)/i.test(txt) && !/(?:♂|\bmale\b|男性|男生)/i.test(txt)) {
-                    detectedGender = 'female';
-                    break;
-                }
-                if (/(?:♂|\bmale\b|男性|男生)/i.test(txt) && !/(?:♀|\bfemale\b|女性|女生)/i.test(txt)) {
-                    detectedGender = 'male';
-                    break;
-                }
-            }
-        }
-
-        applyPartnerState({
-            connected: true,
-            gender: detectedGender || (partnerState.gender !== 'unknown' ? partnerState.gender : 'unknown'),
-            country: partnerState.country || '',
-            source: detectedGender ? 'dom' : (partnerState.source || 'dom'),
-            updatedAt: Date.now()
-        }, true);
-    }
-
     function applyPartnerState(next, shouldForwardToTop) {
-        const prevGender = partnerState.gender;
-        const prevConn = partnerState.connected;
         partnerState = Object.assign({}, partnerState, next);
 
         if (!IS_TOP && shouldForwardToTop) {
@@ -414,28 +787,27 @@
             updatePartnerBadgeUI();
         }
 
-        // 自動性別篩選跳過判斷
+        // 不符合目標性別且已高信心度確認時，自動一鍵跳過
         if (
             cfg.targetGender !== 'all' &&
             cfg.autoSkipGender &&
             partnerState.connected &&
+            partnerState.confirmed &&
             partnerState.gender !== 'unknown' &&
             partnerState.gender !== cfg.targetGender
         ) {
             const now = Date.now();
-            if (now - lastAutoSkipTs > 1800 && (prevGender !== partnerState.gender || !prevConn)) {
+            if (now - lastAutoSkipTs > 2000) {
                 lastAutoSkipTs = now;
                 const gLabel = partnerState.gender === 'female' ? '女性' : '男性';
-                if (IS_TOP) showToast(`⏭ 對方為${gLabel}（不符篩選），自動跳下一位...`, 1800);
-                setTimeout(() => {
-                    const clicked = tryClickNextMatchButton();
-                    if (!clicked && IS_TOP) broadcastToIframes({ type: 'PANIC_NEXT' });
-                }, 420);
+                const pStr = partnerState.prob > 0 ? ` ${partnerState.prob}%` : '';
+                if (IS_TOP) showToast(`⏭ AI 辨識對方為${gLabel}${pStr}，自動一鍵跳過...`, 1800);
+                setTimeout(() => performOneTapSkip(false), 320);
             }
         }
     }
 
-    // ==================== 3. 畫布繪製與過檢動態畫面產生器 ====================
+    // ==================== 4. 畫布繪製與背景過檢畫面產生器 ====================
     function drawCover(ctx, src, srcW, srcH, dstW, dstH, opts = {}) {
         if (!src || !srcW || !srcH) return;
         const { scaleBoost = 1, offsetX = 0, offsetY = 0, mirror = false, filterStr = 'none' } = opts;
@@ -555,7 +927,6 @@
         const all = Array.from(document.querySelectorAll('video')).filter((v) => v.dataset?.umgInternal !== '1');
         const byId = all.filter((v) => isLocalMediaStream(v.srcObject));
         if (byId.length > 0) return byId;
-        // 備援：本機鏡頭預覽 <video> 必定為 muted 且帶有 MediaStream
         return all.filter((v) => v.muted && v.srcObject && typeof v.srcObject.getVideoTracks === 'function' && v.srcObject.getVideoTracks().length > 0);
     }
 
@@ -590,9 +961,8 @@
         return track;
     }
 
-    // ==================== 4. 強效前後鏡頭切換與硬體釋放引擎 ====================
+    // ==================== 5. 強效前後鏡頭切換引擎 ====================
     async function releaseAllLocalRealVideoTracks() {
-        // 1. 先讓所有 WebRTC Video Sender 暫時解除綁定（保留通話不斷線，同時鬆開硬體鎖）
         const replaceJobs = [];
         activePeers.forEach((pc) => {
             if (!pc || pc.connectionState === 'closed' || pc.signalingState === 'closed') {
@@ -607,11 +977,8 @@
                 });
             } catch {}
         });
-        if (replaceJobs.length > 0) {
-            await Promise.all(replaceJobs);
-        }
+        if (replaceJobs.length > 0) await Promise.all(replaceJobs);
 
-        // 2. 停止所有已知的實體鏡頭視訊軌道（不動音訊軌道）
         const stopTrack = (tr) => {
             if (!tr || tr.kind !== 'video') return;
             try { tr.stop(); } catch {}
@@ -636,7 +1003,6 @@
             }
         });
 
-        // 給行動裝置相機驅動程式時間釋放前鏡頭硬體
         await sleep(160);
     }
 
@@ -664,7 +1030,6 @@
         if (targetFacing === 'environment') {
             const byLabel = devices.find((d) => rearRe.test(d.label || ''));
             if (byLabel) return byLabel;
-            // 若沒標籤，挑一顆不同於目前 deviceId 的鏡頭（行動裝置通常第 2 顆為後鏡）
             const diff = devices.find((d) => d.deviceId !== currentDeviceId);
             return diff || devices[devices.length - 1];
         } else {
@@ -711,16 +1076,12 @@
                 attempts.push({ deviceId: { exact: nextDev.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } });
             }
         } else {
-            // 策略 1：強制指定 exact facingMode（不含任何舊 deviceId）
             attempts.push({ facingMode: { exact: targetFacing }, width: { ideal: 640 }, height: { ideal: 480 } });
-            // 策略 2：依枚舉到的實體後鏡／前鏡 deviceId 精準開啟
             const matchedDev = pickDeviceForFacing(devices, targetFacing, prevDeviceId, false);
             if (matchedDev) {
                 attempts.push({ deviceId: { exact: matchedDev.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } });
             }
-            // 策略 3：寬鬆 facingMode
             attempts.push({ facingMode: targetFacing });
-            // 策略 4：最後保底預設鏡頭
             attempts.push(true);
         }
 
@@ -861,7 +1222,6 @@
                 try {
                     pc.getSenders().forEach((sender) => {
                         if (sender.track === null || sender.track?.kind === 'video') {
-                            // 只替換視訊 transceiver 的 sender
                             const trans = pc.getTransceivers ? pc.getTransceivers().find((tr) => tr.sender === sender) : null;
                             const isVideoSender = sender.track?.kind === 'video' || trans?.receiver?.track?.kind === 'video';
                             if (isVideoSender) {
@@ -902,26 +1262,6 @@
         }
     }
 
-    // ==================== 5. 緊急遮臉護盾與跳下一位 ====================
-    function tryClickNextMatchButton() {
-        const candidates = document.querySelectorAll('button, a, [role="button"]');
-        for (const el of candidates) {
-            if (el.closest('#umg-panel, #umg-partner-badge')) continue;
-            const rect = el.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) continue;
-            const txt = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
-            const cls = String(el.className || '').toLowerCase();
-            if (
-                /^(?:next|skip|stop|really\?|new|下一個|下一个|跳過|跳过|停止)$/i.test(txt) ||
-                /\b(?:btn-next|next-btn|skip-btn|disconnectbtn)\b/.test(cls)
-            ) {
-                el.click();
-                return true;
-            }
-        }
-        return false;
-    }
-
     async function triggerPanicShield(alsoNext = false) {
         const safeMode = faceImgReady ? 'image' : 'blur';
         cfg.mode = safeMode;
@@ -931,21 +1271,20 @@
         await applyLiveTrackSwitch(false, false);
 
         if (alsoNext) {
-            const clickedHere = tryClickNextMatchButton();
-            if (!clickedHere) broadcastToIframes({ type: 'PANIC_NEXT' });
+            await performOneTapSkip(false);
         }
 
         if (IS_TOP) {
             showToast(
                 alsoNext
-                    ? `🚨 緊急護盾已啟動：切換為${safeMode === 'image' ? '安全人像' : '霧化鏡頭'}並跳轉下一位`
+                    ? `🚨 緊急護盾已啟動：切換為${safeMode === 'image' ? '安全人像' : '霧化鏡頭'}並一鍵跳過`
                     : `🚨 緊急護盾已啟動：畫面已切換為${safeMode === 'image' ? '安全人像' : '霧化鏡頭'}`,
-                2600
+                2400
             );
         }
     }
 
-    // ==================== 6. 瀏覽器裝置指紋偽裝（防連坐封鎖） ====================
+    // ==================== 6. 裝置指紋偽裝與全通道攔截 ====================
     function installAntiFingerprintHooks() {
         const seed = Number(cfg.fpSeed) || 123456;
         const gpu = GPU_PROFILES[seed % GPU_PROFILES.length];
@@ -1005,9 +1344,7 @@
         }
     }
 
-    // ==================== 7. 全通道媒體、WebSocket 與人臉抽檢攔截 ====================
     function installMediaAndFaceHooks() {
-        // A. 攔截 WebSocket 接收訊息以偵測對方性別／國家／斷線事件
         if (typeof window.WebSocket === 'function' && !window.__umgWsHooked) {
             const OrigWS = window.WebSocket;
             const WrappedWS = function (url, protocols) {
@@ -1027,7 +1364,6 @@
             window.__umgWsHooked = true;
         }
 
-        // B. 追蹤 MediaStreamTrack.clone
         if (window.MediaStreamTrack?.prototype?.clone && !MediaStreamTrack.prototype.__umgCloneHooked) {
             const origClone = MediaStreamTrack.prototype.clone;
             MediaStreamTrack.prototype.clone = function (...args) {
@@ -1042,7 +1378,6 @@
             MediaStreamTrack.prototype.__umgCloneHooked = true;
         }
 
-        // C. 追蹤 RTCPeerConnection
         if (typeof window.RTCPeerConnection === 'function' && !window.__umgRtcHooked) {
             const OrigRTC = window.RTCPeerConnection;
             window.RTCPeerConnection = function (...args) {
@@ -1058,7 +1393,6 @@
             window.__umgRtcHooked = true;
         }
 
-        // D. 攔截 getUserMedia 與 enumerateDevices
         if (navigator.mediaDevices?.getUserMedia && !navigator.mediaDevices.__umgHooked) {
             origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
             if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
@@ -1073,7 +1407,6 @@
                     return origGetUserMedia(constraints);
                 }
 
-                // 預設「我的真實鏡頭」模式：依目前選擇的前／後鏡頭開啟（絕不讓網站的舊 deviceId 覆蓋後鏡選擇）
                 if (cfg.mode === 'real') {
                     const cleanVid = buildCleanVideoConstraints(constraints.video);
                     const targetFacing = cfg.facingMode === 'environment' ? 'environment' : 'user';
@@ -1114,7 +1447,6 @@
                     return stream;
                 }
 
-                // 虛擬濾鏡／人像／短片模式
                 const vTrack = await getProcessedVcamTrack();
                 const tracks = [];
                 if (vTrack) {
@@ -1154,7 +1486,6 @@
             navigator.mediaDevices.__umgHooked = true;
         }
 
-        // E. 攔截 Canvas 2D / OffscreenCanvas drawImage
         const hookDrawImageOnProto = (proto) => {
             if (!proto || !proto.drawImage || proto.__umgDrawHooked) return;
             const prevDraw = proto.drawImage;
@@ -1175,7 +1506,6 @@
         hookDrawImageOnProto(window.CanvasRenderingContext2D?.prototype);
         hookDrawImageOnProto(window.OffscreenCanvasRenderingContext2D?.prototype);
 
-        // F. 攔截 WebGL / WebGL2 texImage2D & texSubImage2D
         const hookWebGLProto = (proto) => {
             if (!proto || proto.__umgGlHooked) return;
             ['texImage2D', 'texSubImage2D'].forEach((method) => {
@@ -1201,7 +1531,6 @@
         hookWebGLProto(window.WebGLRenderingContext?.prototype);
         hookWebGLProto(window.WebGL2RenderingContext?.prototype);
 
-        // G. 攔截 createImageBitmap
         if (typeof window.createImageBitmap === 'function' && !window.__umgCibHooked) {
             origCreateImageBitmap = window.createImageBitmap.bind(window);
             window.createImageBitmap = function (source, ...rest) {
@@ -1216,7 +1545,6 @@
             window.__umgCibHooked = true;
         }
 
-        // H. 攔截 WebCodecs VideoFrame
         if (typeof window.VideoFrame === 'function' && !window.__umgVfHooked) {
             const OrigVF = window.VideoFrame;
             window.VideoFrame = function (source, init) {
@@ -1234,7 +1562,6 @@
             window.__umgVfHooked = true;
         }
 
-        // I. 攔截 ImageCapture.grabFrame
         if (typeof window.ImageCapture === 'function' && !window.__umgIcHooked) {
             const OrigIC = window.ImageCapture;
             window.ImageCapture = function (track) {
@@ -1258,7 +1585,6 @@
             window.__umgIcHooked = true;
         }
 
-        // J. 攔截瀏覽器原生 FaceDetector API
         if (typeof window.FaceDetector === 'function' && !window.__umgFdHooked) {
             const OrigFD = window.FaceDetector;
             window.FaceDetector = function (...args) {
@@ -1280,7 +1606,7 @@
         }
     }
 
-    // ==================== 8. 警告／封禁監測與深度洗白重置 ====================
+    // ==================== 7. 警告／封禁監測與深度洗白重置 ====================
     function handleBanNoticeFromAnyFrame() {
         const now = Date.now();
         if (now - lastBanAlertTs < 10000) return;
@@ -1294,7 +1620,7 @@
         if (!document.body) return;
 
         document.querySelectorAll('div, section, aside').forEach((el) => {
-            if (el.closest('#umg-panel, #umg-partner-badge, #umg-toast')) return;
+            if (el.closest('#umg-panel, #umg-partner-badge, #umg-quick-skip-btn, #umg-learn-banner, #umg-toast')) return;
             if (el.querySelector('video, canvas')) return;
 
             const cs = getComputedStyle(el);
@@ -1370,7 +1696,7 @@
         setTimeout(() => location.reload(), 750);
     }
 
-    // ==================== 9. 上傳過檢人像圖 / 循環短片 ====================
+    // ==================== 8. 上傳過檢人像圖 / 循環短片 ====================
     function applyVideoBlobLocally(fileOrBlob) {
         if (!fileOrBlob) return;
         if (customVideoObjectUrl) {
@@ -1442,9 +1768,9 @@
         showToast('✅ 已切換為循環短片輸出（可隨時點「📷 我的真實鏡頭」切回）', 2800);
     }
 
-    // ==================== 10. 懸浮面板與對方性別浮標（僅在主視窗建立 1 個） ====================
+    // ==================== 9. 懸浮介面（主面板 + 左上性別浮標 + 左下「⚡ 跳過」大按鈕） ====================
     const CSS = `
-        #umg-panel, #umg-panel *, #umg-partner-badge {
+        #umg-panel, #umg-panel *, #umg-partner-badge, #umg-quick-skip-btn, #umg-learn-banner {
             box-sizing: border-box !important;
         }
         #umg-partner-badge {
@@ -1454,7 +1780,7 @@
             z-index: 2147483644 !important;
             padding: 6px 12px;
             border-radius: 999px;
-            background: rgba(16, 18, 26, 0.88);
+            background: rgba(16, 18, 26, 0.9);
             border: 1.5px solid rgba(255, 255, 255, 0.22);
             color: #f3f4f6;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
@@ -1472,14 +1798,70 @@
             display: inline-flex;
         }
         #umg-partner-badge.female {
-            border-color: rgba(244, 114, 182, 0.9);
-            background: rgba(131, 24, 67, 0.86);
+            border-color: rgba(244, 114, 182, 0.95);
+            background: rgba(131, 24, 67, 0.88);
             color: #fce7f3;
         }
         #umg-partner-badge.male {
-            border-color: rgba(56, 189, 248, 0.9);
-            background: rgba(12, 74, 110, 0.86);
+            border-color: rgba(56, 189, 248, 0.95);
+            background: rgba(12, 74, 110, 0.88);
             color: #e0f2fe;
+        }
+
+        /* 左下角常駐「⚡ 跳過」快捷大鈕（可拖曳，收合面板時仍可單手一鍵跳過） */
+        #umg-quick-skip-btn {
+            position: fixed !important;
+            left: 14px;
+            bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+            z-index: 2147483645 !important;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 12px 20px;
+            border-radius: 999px;
+            border: 1.5px solid rgba(255, 255, 255, 0.28);
+            background: linear-gradient(135deg, #f59e0b, #ef4444);
+            color: #ffffff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+            font-size: 15px;
+            font-weight: 900;
+            letter-spacing: 0.03em;
+            box-shadow: 0 8px 24px rgba(239, 68, 68, 0.48);
+            cursor: pointer;
+            user-select: none;
+            touch-action: none;
+            transition: transform 0.1s ease, opacity 0.15s ease;
+        }
+        #umg-quick-skip-btn:active {
+            transform: scale(0.93);
+        }
+        #umg-quick-skip-btn.hidden {
+            display: none !important;
+        }
+
+        #umg-learn-banner {
+            position: fixed !important;
+            top: calc(14px + env(safe-area-inset-top, 0px));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 2147483647 !important;
+            padding: 10px 14px;
+            border-radius: 12px;
+            background: rgba(16, 18, 26, 0.96);
+            border: 1.5px solid #f59e0b;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+            font-size: 12.5px;
+            font-weight: 700;
+            box-shadow: 0 8px 26px rgba(0, 0, 0, 0.72);
+            display: none;
+            align-items: center;
+            gap: 10px;
+            max-width: calc(100vw - 24px);
+        }
+        #umg-learn-banner.open {
+            display: flex;
         }
 
         #umg-panel {
@@ -1628,6 +2010,11 @@
             border-color: transparent;
             color: #fff;
         }
+        .umg-btn.skip-accent {
+            background: linear-gradient(135deg, #f59e0b, #ef4444);
+            border-color: transparent;
+            color: #fff;
+        }
         .umg-btn.danger {
             background: linear-gradient(135deg, #dc2626, #ea580c);
             border-color: transparent;
@@ -1675,7 +2062,7 @@
         (document.head || document.documentElement).appendChild(st);
     }
 
-    function showToast(msg, duration = 2800) {
+    function showToast(msg, duration = 2600) {
         if (!IS_TOP || !document.body) return;
         let el = document.getElementById('umg-toast');
         if (!el) {
@@ -1701,10 +2088,23 @@
 
         let genderText = '待機中';
         if (partnerState.connected) {
-            if (partnerState.gender === 'female') genderText = '♀️ 女性';
-            else if (partnerState.gender === 'male') genderText = '♂️ 男性';
-            else genderText = '👤 已連線（站方未回傳性別）';
+            if (partnerState.gender === 'female') {
+                genderText = `♀️ 女性${partnerState.prob ? ` ${partnerState.prob}%` : ''}${partnerState.source === 'ai' ? ' (AI)' : ''}`;
+            } else if (partnerState.gender === 'male') {
+                genderText = `♂️ 男性${partnerState.prob ? ` ${partnerState.prob}%` : ''}${partnerState.source === 'ai' ? ' (AI)' : ''}`;
+            } else if (cfg.aiGenderDetect) {
+                if (partnerState.aiStatus === 'loading') genderText = '⏳ 載入 AI 模型中...';
+                else if (partnerState.aiStatus === 'error') genderText = '⚠️ AI 模型載入失敗';
+                else genderText = '🔍 AI 辨識人臉中...';
+            } else {
+                genderText = '👤 已連線（AI 辨識已關閉）';
+            }
+        } else if (cfg.aiGenderDetect && partnerState.aiStatus === 'loading') {
+            genderText = '⏳ 正在背景載入 AI 模型...';
+        } else if (cfg.aiGenderDetect && partnerState.aiStatus === 'ready') {
+            genderText = '待機中（AI 辨識就緒）';
         }
+
         const countrySuffix = partnerState.country ? ` · 🌍 ${partnerState.country}` : '';
 
         if (panelPartner) {
@@ -1777,11 +2177,20 @@
             btn.classList.toggle('on-male', g === cfg.targetGender && g === 'male');
         });
 
+        panel.querySelector('#umg-opt-aigender')?.classList.toggle('on', cfg.aiGenderDetect);
         panel.querySelector('#umg-opt-autoskip')?.classList.toggle('on', cfg.autoSkipGender);
-        panel.querySelector('#umg-opt-gbadge')?.classList.toggle('on', cfg.showPartnerBadge);
+        panel.querySelector('#umg-opt-quickbtn')?.classList.toggle('on', cfg.showQuickSkipBtn);
+        panel.querySelector('#umg-opt-escskip')?.classList.toggle('on', cfg.singleEscSkip);
+        panel.querySelector('#umg-opt-autonext')?.classList.toggle('on', cfg.autoNextOnDisconnect);
         panel.querySelector('#umg-opt-spoof')?.classList.toggle('on', cfg.spoofFaceCheck);
         panel.querySelector('#umg-opt-fp')?.classList.toggle('on', cfg.antiFingerprint);
         panel.querySelector('#umg-opt-hidewarn')?.classList.toggle('on', cfg.hideWarningModal);
+
+        const bindBtn = panel.querySelector('#umg-btn-bind-skip');
+        if (bindBtn) {
+            bindBtn.classList.toggle('on', Boolean(cfg.customSkipSelector));
+            bindBtn.textContent = cfg.customSkipSelector ? '🎯 已綁定跳過(重綁)' : '🎯 綁定跳過鈕';
+        }
 
         const facingBtn = panel.querySelector('#umg-btn-facing');
         if (facingBtn) {
@@ -1800,12 +2209,70 @@
             miniBadge.textContent = labels[cfg.mode] || '📷 真鏡';
         }
 
+        const floatSkip = document.getElementById('umg-quick-skip-btn');
+        if (floatSkip) {
+            floatSkip.classList.toggle('hidden', !cfg.showQuickSkipBtn);
+        }
+
         updatePanelStatus();
         updatePartnerBadgeUI();
     }
 
+    function createQuickSkipButton() {
+        if (!IS_TOP || !document.body || document.getElementById('umg-quick-skip-btn')) return;
+
+        const btn = document.createElement('button');
+        btn.id = 'umg-quick-skip-btn';
+        btn.type = 'button';
+        btn.title = '一鍵跳過（可按住拖曳移動位置）';
+        btn.textContent = '⚡ 跳過';
+        if (!cfg.showQuickSkipBtn) btn.classList.add('hidden');
+        document.body.appendChild(btn);
+
+        // 支援拖曳移動，同時區分「點擊」與「拖曳」
+        let dragging = false;
+        let moved = false;
+        let sx = 0, sy = 0, ol = 0, ot = 0;
+
+        btn.addEventListener('pointerdown', (e) => {
+            const r = btn.getBoundingClientRect();
+            dragging = true;
+            moved = false;
+            sx = e.clientX;
+            sy = e.clientY;
+            ol = r.left;
+            ot = r.top;
+            btn.setPointerCapture(e.pointerId);
+        });
+        btn.addEventListener('pointermove', (e) => {
+            if (!dragging) return;
+            const dx = e.clientX - sx;
+            const dy = e.clientY - sy;
+            if (!moved && Math.hypot(dx, dy) > 8) moved = true;
+            if (moved) {
+                const r = btn.getBoundingClientRect();
+                const nl = Math.max(8, Math.min(ol + dx, window.innerWidth - r.width - 8));
+                const nt = Math.max(8, Math.min(ot + dy, window.innerHeight - r.height - 8));
+                btn.style.right = 'auto';
+                btn.style.bottom = 'auto';
+                btn.style.left = `${nl}px`;
+                btn.style.top = `${nt}px`;
+            }
+        });
+        btn.addEventListener('pointerup', () => {
+            if (!dragging) return;
+            dragging = false;
+            if (!moved) {
+                performOneTapSkip(true);
+            }
+        });
+        btn.addEventListener('pointercancel', () => { dragging = false; });
+    }
+
     function createPanel() {
         if (!IS_TOP || !document.body || document.getElementById('umg-panel')) return;
+
+        createQuickSkipButton();
 
         const panel = document.createElement('div');
         panel.id = 'umg-panel';
@@ -1815,6 +2282,7 @@
             <div class="umg-head" id="umg-head">
                 <span>🛡️ Umingle 鏡頭過檢助手</span>
                 <div style="display:flex;align-items:center;gap:5px;">
+                    <button type="button" id="umg-btn-mini-skip" class="umg-btn skip-accent" style="padding:2px 7px;font-size:11px;" title="一鍵跳過">⚡跳</button>
                     <button type="button" id="umg-btn-mini-panic" class="umg-btn danger" style="padding:2px 7px;font-size:11px;" title="一鍵緊急遮臉">🚨</button>
                     <span id="umg-mini-mode" class="umg-btn accent" style="padding:2px 7px;font-size:11px;cursor:default;">📷 前鏡</span>
                     <button type="button" id="umg-btn-collapse" class="umg-btn" style="padding:2px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -1824,8 +2292,8 @@
                 <div id="umg-status" class="umg-status">準備就緒</div>
 
                 <div class="umg-grid-2">
-                    <button type="button" id="umg-btn-panic" class="umg-btn danger" title="快捷鍵 Shift+X">🚨 緊急遮臉 (Shift+X)</button>
-                    <button type="button" id="umg-btn-panic-next" class="umg-btn danger">⏭ 遮臉＋跳下一個</button>
+                    <button type="button" id="umg-btn-quick-skip" class="umg-btn skip-accent" title="免按兩次，一鍵停止並配對下一位">⚡ 一鍵跳過 (Esc)</button>
+                    <button type="button" id="umg-btn-panic-next" class="umg-btn danger">🚨 遮臉＋跳下位</button>
                 </div>
 
                 <div class="umg-face-row">
@@ -1841,7 +2309,7 @@
 
                 <div class="umg-sec">
                     <div class="umg-sec-title">
-                        <span>👤 對方性別顯示與自動篩選</span>
+                        <span>🤖 AI 看畫面辨識對方性別</span>
                     </div>
                     <div id="umg-partner-state" style="font-size:11px;color:#93c5fd;font-weight:700;">目前對象：待機中</div>
                     <div class="umg-grid-3">
@@ -1850,8 +2318,20 @@
                         <button type="button" class="umg-btn" data-gender="male">♂️ 只看男性</button>
                     </div>
                     <div class="umg-grid-2">
+                        <button type="button" id="umg-opt-aigender" class="umg-btn">🤖 AI 畫面辨識</button>
                         <button type="button" id="umg-opt-autoskip" class="umg-btn">⏭ 不符自動跳過</button>
-                        <button type="button" id="umg-opt-gbadge" class="umg-btn">🏷️ 左上顯示性別</button>
+                    </div>
+                </div>
+
+                <div class="umg-sec">
+                    <div class="umg-sec-title">
+                        <span>⚡ 快捷跳過設定</span>
+                    </div>
+                    <div class="umg-grid-2">
+                        <button type="button" id="umg-opt-quickbtn" class="umg-btn">🔘 浮動跳過大鈕</button>
+                        <button type="button" id="umg-opt-escskip" class="umg-btn">⌨️ 單按 Esc 跳過</button>
+                        <button type="button" id="umg-opt-autonext" class="umg-btn">🔁 斷線自動下位</button>
+                        <button type="button" id="umg-btn-bind-skip" class="umg-btn">🎯 綁定跳過鈕</button>
                     </div>
                 </div>
 
@@ -1911,7 +2391,11 @@
             panel.querySelector('#umg-btn-collapse').textContent = cfg.panelCollapsed ? '展開' : '收合';
         });
 
-        panel.querySelector('#umg-btn-panic').addEventListener('click', () => triggerPanicShield(false));
+        panel.querySelector('#umg-btn-quick-skip').addEventListener('click', () => performOneTapSkip(true));
+        panel.querySelector('#umg-btn-mini-skip').addEventListener('click', (e) => {
+            e.stopPropagation();
+            performOneTapSkip(true);
+        });
         panel.querySelector('#umg-btn-mini-panic').addEventListener('click', (e) => {
             e.stopPropagation();
             triggerPanicShield(false);
@@ -1932,33 +2416,87 @@
             e.target.value = '';
         });
 
-        // 對方性別篩選
+        // AI 性別辨識與篩選
         panel.querySelectorAll('[data-gender]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 cfg.targetGender = btn.dataset.gender;
-                if (cfg.targetGender !== 'all') cfg.autoSkipGender = true;
+                if (cfg.targetGender !== 'all') {
+                    cfg.aiGenderDetect = true;
+                    cfg.autoSkipGender = true;
+                    ensureAiModelsLoaded();
+                }
                 saveCfg();
                 syncPanelUI();
                 broadcastToIframes({ type: 'SYNC_CFG', cfg });
-                const map = { all: '🌐 不限對方性別', female: '♀️ 已設定只看女性（不符將自動跳過）', male: '♂️ 已設定只看男性（不符將自動跳過）' };
+                const map = {
+                    all: '🌐 不限對方性別',
+                    female: '♀️ 只看女性：已自動開啟 AI 畫面辨識與自動跳過',
+                    male: '♂️ 只看男性：已自動開啟 AI 畫面辨識與自動跳過'
+                };
                 showToast(map[cfg.targetGender] || '');
             });
         });
 
+        panel.querySelector('#umg-opt-aigender').addEventListener('click', () => {
+            cfg.aiGenderDetect = !cfg.aiGenderDetect;
+            saveCfg();
+            syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg });
+            if (cfg.aiGenderDetect) {
+                ensureAiModelsLoaded();
+                showToast('🤖 已開啟本地 AI 畫面辨識對方性別');
+            } else {
+                showToast('已關閉 AI 畫面性別辨識');
+            }
+        });
+
         panel.querySelector('#umg-opt-autoskip').addEventListener('click', () => {
             cfg.autoSkipGender = !cfg.autoSkipGender;
+            if (cfg.autoSkipGender && cfg.targetGender === 'all') {
+                cfg.targetGender = 'female';
+                cfg.aiGenderDetect = true;
+                ensureAiModelsLoaded();
+            }
             saveCfg();
             syncPanelUI();
             broadcastToIframes({ type: 'SYNC_CFG', cfg });
         });
 
-        panel.querySelector('#umg-opt-gbadge').addEventListener('click', () => {
-            cfg.showPartnerBadge = !cfg.showPartnerBadge;
+        // 快捷跳過開關
+        panel.querySelector('#umg-opt-quickbtn').addEventListener('click', () => {
+            cfg.showQuickSkipBtn = !cfg.showQuickSkipBtn;
             saveCfg();
             syncPanelUI();
         });
 
-        // 畫面模式與前後鏡切換
+        panel.querySelector('#umg-opt-escskip').addEventListener('click', () => {
+            cfg.singleEscSkip = !cfg.singleEscSkip;
+            saveCfg();
+            syncPanelUI();
+            showToast(cfg.singleEscSkip ? '⌨️ 已開啟：按一次 Esc 直接跳過' : '已恢復原本按兩次 Esc');
+        });
+
+        panel.querySelector('#umg-opt-autonext').addEventListener('click', () => {
+            cfg.autoNextOnDisconnect = !cfg.autoNextOnDisconnect;
+            saveCfg();
+            syncPanelUI();
+            broadcastToIframes({ type: 'SYNC_CFG', cfg });
+        });
+
+        panel.querySelector('#umg-btn-bind-skip').addEventListener('click', () => {
+            if (cfg.customSkipSelector) {
+                if (confirm(`目前綁定的跳過鈕：${cfg.customSkipSelector}\n\n要清除並重新點擊綁定嗎？`)) {
+                    cfg.customSkipSelector = '';
+                    saveCfg();
+                    syncPanelUI();
+                    startBindSkipButton();
+                }
+            } else {
+                startBindSkipButton();
+            }
+        });
+
+        // 鏡頭與畫面模式
         panel.querySelectorAll('[data-mode]').forEach((btn) => {
             btn.addEventListener('click', async () => {
                 const nextMode = btn.dataset.mode;
@@ -2019,21 +2557,50 @@
 
         panel.querySelector('#umg-btn-reset').addEventListener('click', deepResetIdentity);
 
-        window.addEventListener('keydown', (e) => {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
-            if (e.shiftKey && e.key.toLowerCase() === 'x') {
-                e.preventDefault();
-                triggerPanicShield(false);
-            }
-        });
-
         syncPanelUI();
     }
 
-    // ==================== 11. 啟動 ====================
+    // 鍵盤快捷鍵（單按 Esc 一鍵跳過 / ArrowRight 跳過 / Shift+X 緊急遮臉）
+    function installKeyboardShortcuts() {
+        window.addEventListener('keydown', (e) => {
+            if (isDispatchingSyntheticEsc) return;
+
+            if (learningSkipMode) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    stopBindSkipButton();
+                }
+                return;
+            }
+
+            if (e.key === 'Escape' && cfg.singleEscSkip) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                performOneTapSkip(true);
+                return;
+            }
+
+            const activeTag = document.activeElement?.tagName;
+            if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) || document.activeElement?.isContentEditable) {
+                return;
+            }
+
+            if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                performOneTapSkip(true);
+            } else if (e.shiftKey && e.key.toLowerCase() === 'x') {
+                e.preventDefault();
+                triggerPanicShield(false);
+            }
+        }, true);
+    }
+
+    // ==================== 10. 啟動 ====================
     installAntiFingerprintHooks();
     installMediaAndFaceHooks();
     setupFrameBridge();
+    installKeyboardShortcuts();
 
     function boot() {
         if (!document.body) {
@@ -2044,10 +2611,13 @@
             injectStyles();
             createPanel();
         }
+        if (cfg.aiGenderDetect) {
+            setTimeout(() => ensureAiModelsLoaded(), 1200);
+        }
         setInterval(() => {
             scanWarningsAndBans();
-            scanPartnerGenderFromDom();
-        }, 1200);
+            runPartnerInspectionTick();
+        }, 850);
     }
 
     if (document.readyState === 'loading') {
