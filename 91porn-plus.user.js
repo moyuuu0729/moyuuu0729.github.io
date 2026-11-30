@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         91Porn 全能增強：去廣告 / 極簡列表 / 無限滾動 / 抖音模式 / 播放器強化
 // @namespace    https://91porn.com/
-// @version      1.7.4
-// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間與橫豎屏偵測)、滑到底部自動載入下一頁、抖音模式（頂部可橫滑、橫豎屏篩選、站內 11 大分類直選、過濾已看過自動續頁、選集抽屜順暢滾動）與播放器強化。
+// @version      1.7.5
+// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間與橫豎屏偵測)、滑到底部自動載入下一頁、抖音模式（頂部可橫滑、橫豎屏篩選、站內 11 大分類直選、過濾已看過自動續頁、選集抽屜順暢滾動零變形）與播放器強化。
 // @match        *://*.91porn.com/*
 // @match        *://91porn.com/*
 // @grant        GM_addStyle
@@ -867,49 +867,63 @@
             opacity: 1;
         }
 
-        /* 選集抽屜：獨立掛載於 body，強制可滑動＋16:9 封面零變形 */
+        /* 選集抽屜：外層純 block 捲動容器 + 內層自然高度 Grid，絕不壓扁且保證可滑動 */
         #p91-feed-drawer {
             position: fixed !important;
-            inset: 0 !important;
-            width: 100vw !important;
-            height: 100dvh !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
             z-index: 2147483646 !important;
             background: rgba(5, 6, 8, 0.96) !important;
             color: #f3f4f6 !important;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
             display: none !important;
-            flex-direction: column !important;
-            pointer-events: auto !important;
-            touch-action: pan-y !important;
             overflow: hidden !important;
+            pointer-events: auto !important;
         }
         #p91-feed-drawer.open {
-            display: flex !important;
+            display: block !important;
         }
         .p91-drawer-head {
-            flex: 0 0 auto !important;
+            position: absolute !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            height: calc(52px + env(safe-area-inset-top, 0px)) !important;
+            padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px !important;
             display: flex !important;
             align-items: center !important;
             justify-content: space-between !important;
-            padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 10px !important;
             border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+            background: rgba(10, 12, 18, 0.98) !important;
             font-size: 14px !important;
             font-weight: 800 !important;
+            z-index: 3 !important;
         }
-        .p91-drawer-grid {
-            flex: 1 1 0% !important;
-            min-height: 0 !important;
-            height: calc(100dvh - 56px) !important;
-            overflow-y: scroll !important;
+        .p91-drawer-scroll {
+            position: absolute !important;
+            top: calc(52px + env(safe-area-inset-top, 0px)) !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            display: block !important;
+            overflow-y: auto !important;
             overflow-x: hidden !important;
             -webkit-overflow-scrolling: touch !important;
             overscroll-behavior: contain !important;
             touch-action: pan-y !important;
-            padding: 10px 10px calc(32px + env(safe-area-inset-bottom, 0px)) !important;
+            padding: 10px 10px calc(40px + env(safe-area-inset-bottom, 0px)) !important;
+        }
+        .p91-drawer-grid {
             display: grid !important;
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            grid-auto-rows: max-content !important;
             gap: 10px !important;
-            align-content: start !important;
+            width: 100% !important;
+            height: auto !important;
         }
         @media (min-width: 641px) {
             .p91-drawer-grid {
@@ -918,27 +932,27 @@
         }
         .p91-drawer-item {
             position: relative !important;
+            display: block !important;
             min-width: 0 !important;
             width: 100% !important;
+            height: auto !important;
             border-radius: 8px !important;
             overflow: hidden !important;
             background: #141720 !important;
             border: 2px solid transparent !important;
             cursor: pointer !important;
-            display: flex !important;
-            flex-direction: column !important;
         }
         .p91-drawer-item.active {
             border-color: #ec4899 !important;
         }
         .p91-drawer-thumb {
             position: relative !important;
+            display: block !important;
             width: 100% !important;
             height: 0 !important;
             padding-bottom: 56.25% !important;
             background: #07080c !important;
             overflow: hidden !important;
-            flex-shrink: 0 !important;
         }
         .p91-drawer-thumb img {
             position: absolute !important;
@@ -969,18 +983,21 @@
             font-weight: 800 !important;
         }
         .p91-drawer-caption {
-            padding: 5px 6px !important;
-            font-size: 11px !important;
-            line-height: 1.3 !important;
+            padding: 6px !important;
+            font-size: 11.5px !important;
+            line-height: 1.35 !important;
             color: #e5e7eb !important;
             display: -webkit-box !important;
             -webkit-line-clamp: 2 !important;
             -webkit-box-orient: vertical !important;
             overflow: hidden !important;
             word-break: break-word !important;
+            min-height: 3.1em !important;
         }
         .p91-drawer-footer {
             grid-column: 1 / -1 !important;
+            display: block !important;
+            width: 100% !important;
             text-align: center !important;
             padding: 12px 10px !important;
             font-size: 12.5px !important;
@@ -2430,7 +2447,7 @@
         `;
         document.body.appendChild(overlay);
 
-        // 選集抽屜獨立掛載於 body，避免受任何外層觸控限制
+        // 選集抽屜獨立掛載於 body，外層純捲動容器 + 內層自然高度 Grid
         document.getElementById('p91-feed-drawer')?.remove();
         const drawerEl = document.createElement('div');
         drawerEl.id = 'p91-feed-drawer';
@@ -2439,9 +2456,15 @@
                 <span id="p91-drawer-title">播放選集 (${feedItems.length})</span>
                 <button type="button" id="p91-drawer-close" class="p91-fbtn">✕ 關閉</button>
             </div>
-            <div id="p91-drawer-grid" class="p91-drawer-grid"></div>
+            <div id="p91-drawer-scroll" class="p91-drawer-scroll">
+                <div id="p91-drawer-grid" class="p91-drawer-grid"></div>
+            </div>
         `;
         document.body.appendChild(drawerEl);
+
+        ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
+            drawerEl.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+        });
 
         const topbar = overlay.querySelector('#p91-feed-topbar');
         const track = overlay.querySelector('#p91-feed-track');
@@ -2451,6 +2474,7 @@
         const titleEl = overlay.querySelector('#p91-feed-title');
         const rangeEl = overlay.querySelector('#p91-feed-range');
         const timeEl = overlay.querySelector('#p91-feed-time');
+        const drawerScroll = drawerEl.querySelector('#p91-drawer-scroll');
         const drawerGrid = drawerEl.querySelector('#p91-drawer-grid');
         const catPanel = overlay.querySelector('#p91-feed-cat-panel');
         const catBtn = overlay.querySelector('#p91-feed-cat-btn');
@@ -2771,9 +2795,9 @@
             await ensureFeedHasItemsAndPlay(catObj.label);
         };
 
-        drawerGrid.addEventListener('scroll', async () => {
+        drawerScroll.addEventListener('scroll', async () => {
             if (drawerLoadingMore || !drawerEl.classList.contains('open') || !canLoadMoreFromCurrentSource()) return;
-            if (drawerGrid.scrollTop + drawerGrid.clientHeight >= drawerGrid.scrollHeight - 280) {
+            if (drawerScroll.scrollTop + drawerScroll.clientHeight >= drawerScroll.scrollHeight - 280) {
                 drawerLoadingMore = true;
                 updateDrawerFooter('⏳ 正在載入下一頁影片...', false);
                 await loadMoreForCurrentSource(4);
@@ -3455,7 +3479,7 @@
 
         panel.innerHTML = `
             <div class="p91-panel-head" id="p91-panel-head">
-                <span>⚡ 91Porn 增強</span>
+                <span>⚡ 91Porn 增強 v1.7.5</span>
                 <div style="display:flex;align-items:center;gap:5px;">
                     <button type="button" id="p91-btn-feed-mini" class="p91-pbtn accent" style="padding:2px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="p91-panel-toggle" class="p91-pbtn" style="padding:2px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
