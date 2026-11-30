@@ -87,6 +87,36 @@
     const feedCatVisited = new Set();
     const streamCache = new Map();
     const hlsInstances = new Map();
+    const orientCache = new Map();
+
+    function detectImageOrient(url) {
+        if (!url) return Promise.resolve('');
+        if (orientCache.has(url)) return Promise.resolve(orientCache.get(url));
+        return new Promise((resolve) => {
+            const img = new Image();
+            let done = false;
+            const finish = (val) => {
+                if (done) return;
+                done = true;
+                if (val) orientCache.set(url, val);
+                resolve(val);
+            };
+            const timer = setTimeout(() => finish(''), 2500);
+            img.onload = () => {
+                clearTimeout(timer);
+                if (img.naturalWidth && img.naturalHeight) {
+                    finish(img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait');
+                } else {
+                    finish('');
+                }
+            };
+            img.onerror = () => {
+                clearTimeout(timer);
+                finish('');
+            };
+            img.src = url;
+        });
+    }
 
     function loadJson(key, fallback) {
         try {
@@ -331,10 +361,10 @@
             background: rgba(236, 72, 153, 0.88);
             border-color: transparent;
         }
-        html[data-p91-orient="landscape"] .p91-grid-col:has(.p91-card[data-p91-orient="portrait"]),
-        html[data-p91-orient="portrait"] .p91-grid-col:has(.p91-card[data-p91-orient="landscape"]),
-        html[data-p91-orient="landscape"] .p91-card[data-p91-orient="portrait"],
-        html[data-p91-orient="portrait"] .p91-card[data-p91-orient="landscape"] {
+        html[data-p91-orient="landscape"] .p91-grid-col:has(.p91-card:not([data-p91-orient="landscape"])),
+        html[data-p91-orient="portrait"] .p91-grid-col:has(.p91-card:not([data-p91-orient="portrait"])),
+        html[data-p91-orient="landscape"] .p91-card:not([data-p91-orient="landscape"]),
+        html[data-p91-orient="portrait"] .p91-card:not([data-p91-orient="portrait"]) {
             display: none !important;
         }
 
@@ -1681,9 +1711,8 @@
                 img.style.removeProperty('height');
                 thumbBox.appendChild(img);
 
-                const detectOrient = () => {
-                    if (!img.naturalWidth || !img.naturalHeight) return;
-                    const orient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
+                const applyOrient = (orient) => {
+                    if (!orient) return;
                     card.dataset.p91Orient = orient;
                     let ob = thumbBox.querySelector('.p91-orient-badge');
                     if (!ob) {
@@ -1694,8 +1723,12 @@
                     ob.classList.toggle('portrait', orient === 'portrait');
                     ob.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
                 };
-                if (img.complete && img.naturalWidth > 0) detectOrient();
-                else img.addEventListener('load', detectOrient, { once: true });
+                if (img.complete && img.naturalWidth > 0) {
+                    applyOrient(img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait');
+                } else {
+                    img.loading = 'eager';
+                    detectImageOrient(data.poster || img.src).then(applyOrient);
+                }
 
                 if (data.addedTime) {
                     const timeBadge = document.createElement('span');
@@ -2218,7 +2251,14 @@
                 items.push(item);
             });
         } catch {}
-        return { items, nextUrl };
+            if (cfg.feedOrient !== 'all' && items.length > 0) {
+                await Promise.all(items.map(async (it) => {
+                    it.orient = await detectImageOrient(it.poster);
+                }));
+                const filtered = items.filter((it) => it.orient === cfg.feedOrient);
+                return { items: filtered, nextUrl };
+            }
+            return { items, nextUrl };
     }
 
     function ensureHlsLibrary() {
@@ -2704,7 +2744,15 @@
                     attempts++;
                     const hasMore = await loadNextPage(true);
                     if (!feedOpen) return false;
-                    const updated = collectFeedItemsFromPage().filter((it) => !it.vk || !existingVks.has(it.vk));
+                    const rawUpdated = collectFeedItemsFromPage().filter((it) => !it.vk || !existingVks.has(it.vk));
+                    if (cfg.feedOrient !== 'all' && rawUpdated.length > 0) {
+                        await Promise.all(rawUpdated.map(async (it) => {
+                            if (!it.orient) it.orient = await detectImageOrient(it.poster);
+                        }));
+                    }
+                    const updated = cfg.feedOrient === 'all'
+                        ? rawUpdated
+                        : rawUpdated.filter((it) => it.orient === cfg.feedOrient);
                     if (updated.length > 0) {
                         updated.forEach((it) => { if (it.vk) existingVks.add(it.vk); });
                         feedItems.push(...updated);
@@ -2865,8 +2913,7 @@
             orientBtn.textContent = orientLabels[cfg.feedOrient];
             orientBtn.classList.toggle('active', cfg.feedOrient !== 'all');
             showFeedHud(`已切換：${orientLabels[cfg.feedOrient]}`, 900);
-            const curVideo = getCurrentVideo();
-            if (curVideo) checkOrientAndSkipIfNeeded(feedIndex, curVideo);
+            switchFeedCategory(feedCurrentCat);
         });
 
         overlay.querySelector('#p91-fc-speed').addEventListener('click', (e) => {
