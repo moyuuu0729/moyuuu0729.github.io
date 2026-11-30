@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         91Porn 全能增強：去廣告 / 極簡列表 / 無限滾動 / 抖音模式 / 播放器強化
 // @namespace    https://91porn.com/
-// @version      1.7.3
-// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間)＋標題＋查看人數、滑到底部自動載入下一頁、抖音模式（頂部可橫滑、橫豎屏切換、站內分類直選、過濾已看過自動續頁、選集抽屜自動載入下一頁）與播放器強化。
+// @version      1.7.4
+// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間與橫豎屏偵測)、滑到底部自動載入下一頁、抖音模式（頂部可橫滑、橫豎屏篩選、站內 11 大分類直選、過濾已看過自動續頁、選集抽屜順暢滾動）與播放器強化。
 // @match        *://*.91porn.com/*
 // @match        *://91porn.com/*
 // @grant        GM_addStyle
@@ -114,6 +114,12 @@
 
     function saveCfg() {
         saveJson(CFG_KEY, cfg);
+    }
+
+    function getPanelOrientText() {
+        if (cfg.feedOrient === 'landscape') return '📺 只看橫屏';
+        if (cfg.feedOrient === 'portrait') return '📱 只看豎屏';
+        return '📐 全部方向';
     }
 
     // ==================== 1. 零閃爍樣式注入 ====================
@@ -306,6 +312,32 @@
             pointer-events: none;
         }
 
+        /* 網站列表頁：橫豎屏徽章與過濾 */
+        .p91-orient-badge {
+            position: absolute;
+            top: 6px;
+            right: 6px;
+            z-index: 13;
+            padding: 2px 6px;
+            border-radius: 5px;
+            background: rgba(15, 17, 23, 0.82);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: #f3f4f6;
+            font-size: 10.5px;
+            font-weight: 700;
+            pointer-events: none;
+        }
+        .p91-orient-badge.portrait {
+            background: rgba(236, 72, 153, 0.88);
+            border-color: transparent;
+        }
+        html[data-p91-orient="landscape"] .p91-grid-col:has(.p91-card[data-p91-orient="portrait"]),
+        html[data-p91-orient="portrait"] .p91-grid-col:has(.p91-card[data-p91-orient="landscape"]),
+        html[data-p91-orient="landscape"] .p91-card[data-p91-orient="portrait"],
+        html[data-p91-orient="portrait"] .p91-card[data-p91-orient="landscape"] {
+            display: none !important;
+        }
+
         .p91-card-title {
             display: -webkit-box !important;
             -webkit-line-clamp: 2 !important;
@@ -370,6 +402,7 @@
             opacity: 0.96 !important;
             filter: none;
         }
+        html[data-p91-watched="hide"] .p91-grid-col:has(.p91-card-watched),
         html[data-p91-watched="hide"] .p91-card-watched {
             display: none !important;
         }
@@ -502,7 +535,9 @@
 
         /* ==================== 抖音模式全螢幕沉浸視窗 ==================== */
         #p91-feed-overlay,
-        #p91-feed-overlay * {
+        #p91-feed-overlay *,
+        #p91-feed-drawer,
+        #p91-feed-drawer * {
             box-sizing: border-box !important;
         }
         #p91-feed-overlay {
@@ -528,7 +563,7 @@
             flex-direction: column;
             will-change: transform;
             transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-            touch-action: none; 
+            touch-action: none;
         }
         .p91-feed-track.dragging {
             transition: none;
@@ -832,33 +867,7 @@
             opacity: 1;
         }
 
-        /* 網站列表頁：橫豎屏徽章與過濾 */
-        .p91-orient-badge {
-            position: absolute;
-            top: 6px;
-            right: 6px;
-            z-index: 13;
-            padding: 2px 6px;
-            border-radius: 5px;
-            background: rgba(15, 17, 23, 0.82);
-            border: 1px solid rgba(255, 255, 255, 0.18);
-            color: #f3f4f6;
-            font-size: 10.5px;
-            font-weight: 700;
-            pointer-events: none;
-        }
-        .p91-orient-badge.portrait {
-            background: rgba(236, 72, 153, 0.85);
-            border-color: transparent;
-        }
-        html[data-p91-orient="landscape"] .p91-grid-col:has(.p91-card[data-p91-orient="portrait"]),
-        html[data-p91-orient="portrait"] .p91-grid-col:has(.p91-card[data-p91-orient="landscape"]),
-        html[data-p91-orient="landscape"] .p91-card[data-p91-orient="portrait"],
-        html[data-p91-orient="portrait"] .p91-card[data-p91-orient="landscape"] {
-            display: none !important;
-        }
-
-        /* 選集抽屜：獨立高度鎖定＋強制可滑動＋16:9 絕對不變形 */
+        /* 選集抽屜：獨立掛載於 body，強制可滑動＋16:9 封面零變形 */
         #p91-feed-drawer {
             position: fixed !important;
             inset: 0 !important;
@@ -866,6 +875,8 @@
             height: 100dvh !important;
             z-index: 2147483646 !important;
             background: rgba(5, 6, 8, 0.96) !important;
+            color: #f3f4f6 !important;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
             display: none !important;
             flex-direction: column !important;
             pointer-events: auto !important;
@@ -945,16 +956,41 @@
             margin: 0 !important;
             padding: 0 !important;
         }
+        .p91-drawer-idx {
+            position: absolute !important;
+            top: 4px !important;
+            left: 4px !important;
+            z-index: 2 !important;
+            padding: 1px 6px !important;
+            border-radius: 4px !important;
+            background: rgba(0, 0, 0, 0.78) !important;
+            color: #fff !important;
+            font-size: 10px !important;
+            font-weight: 800 !important;
+        }
+        .p91-drawer-caption {
+            padding: 5px 6px !important;
+            font-size: 11px !important;
+            line-height: 1.3 !important;
+            color: #e5e7eb !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+            word-break: break-word !important;
+        }
         .p91-drawer-footer {
             grid-column: 1 / -1 !important;
             text-align: center !important;
-            padding: 12px 8px !important;
-            font-size: 12px !important;
+            padding: 12px 10px !important;
+            font-size: 12.5px !important;
             font-weight: 700 !important;
-            color: #cbd5e1 !important;
-            background: rgba(255, 255, 255, 0.05) !important;
+            color: #f3f4f6 !important;
+            background: rgba(236, 72, 153, 0.18) !important;
+            border: 1px solid rgba(236, 72, 153, 0.5) !important;
             border-radius: 10px !important;
             margin-top: 4px !important;
+            cursor: pointer !important;
         }
 
         #p91-float-panel {
@@ -1004,7 +1040,6 @@
             display: grid;
             grid-template-columns: repeat(2, 1fr);
             gap: 6px;
-            <button type="button" id="p91-btn-orient" class="p91-toggle-btn ${cfg.feedOrient !== 'all' ? 'on' : ''}">${cfg.feedOrient === 'landscape' ? '📺 只看橫屏' : (cfg.feedOrient === 'portrait' ? '📱 只看豎屏' : '📐 全部方向')}</button>
         }
         .p91-toggle-btn {
             padding: 7px 8px;
@@ -1131,6 +1166,12 @@
             ? cfg.gridCols
             : (window.innerWidth <= 640 ? 2 : (window.innerWidth <= 960 ? 3 : 4));
         root.style.setProperty('--p91-cols', String(cols));
+
+        const panelOrientBtn = document.getElementById('p91-btn-orient');
+        if (panelOrientBtn) {
+            panelOrientBtn.textContent = getPanelOrientText();
+            panelOrientBtn.classList.toggle('on', cfg.feedOrient !== 'all');
+        }
     }
 
     function showToast(msg) {
@@ -1224,7 +1265,7 @@
             if (!cfg.blockAds || feedOpen) return;
             const target = e.target;
             if (!target || target.nodeType !== 1) return;
-            if (target.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-feed-overlay')) return;
+            if (target.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
 
             const playerBox = target.closest('#player_one, .video-js');
             if (playerBox) {
@@ -1301,7 +1342,7 @@
         cfg.customHiddenSelectors.forEach((sel) => {
             try {
                 document.querySelectorAll(sel).forEach((el) => {
-                    if (!el.classList.contains('p91-user-hidden') && !el.closest('#p91-float-panel, #p91-picker-bar, #p91-feed-overlay')) {
+                    if (!el.classList.contains('p91-user-hidden') && !el.closest('#p91-float-panel, #p91-picker-bar, #p91-feed-overlay, #p91-feed-drawer')) {
                         el.classList.add('p91-user-hidden');
                     }
                 });
@@ -1339,7 +1380,7 @@
 
             document.querySelectorAll('.well, .row > div, center, [align="center"]').forEach((box) => {
                 if (box.classList.contains('p91-ad-hidden')) return;
-                if (box.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-feed-overlay')) return;
+                if (box.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
                 if (box.querySelector('video, #player_one, a[href*="view_video.php"], a[href*="uprofile.php"], .pagination, .paging, .pagingnav')) return;
 
                 const links = Array.from(box.querySelectorAll('a[href]'));
@@ -1566,7 +1607,7 @@
         const processedRows = new Set();
 
         videoLinks.forEach((a) => {
-            if (a.closest('#p91-float-panel, #p91-picker-bar, #p91-feed-overlay')) return;
+            if (a.closest('#p91-float-panel, #p91-picker-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
             const img = a.querySelector('img');
             if (!img) return;
 
@@ -1589,7 +1630,6 @@
                     col.classList.add('p91-grid-col');
                 }
             }
-
 
             card.classList.add('p91-card');
 
@@ -1820,7 +1860,8 @@
 
     function setupInfiniteScroll() {
         if (location.pathname.includes('view_video.php')) return;
-        const rows = document.querySelectorAll('.p91-grid-row');
+        const rows = Array.from(document.querySelectorAll('.p91-grid-row'))
+            .filter((r) => !r.classList.contains('p91-grid-col') && !r.parentElement?.closest('.p91-grid-row'));
         if (rows.length === 0) return;
 
         if (!infVisitedUrls.has(location.href)) {
@@ -2096,7 +2137,8 @@
                 poster: curVideo?.poster || '',
                 addedTime: '本頁影片',
                 views: '',
-                duration: ''
+                duration: '',
+                orient: ''
             });
         }
 
@@ -2151,7 +2193,8 @@
                     poster: data.poster,
                     addedTime: data.addedTime,
                     views: data.views,
-                    duration: data.duration
+                    duration: data.duration,
+                    orient: ''
                 };
                 if (shouldFilterFeedItem(item)) return;
                 if (data.vk) existingVks.add(data.vk);
@@ -2384,15 +2427,21 @@
                 </div>
             </div>
             <div id="p91-feed-hud"></div>
-            <div id="p91-feed-drawer">
-                <div class="p91-drawer-head">
-                    <span id="p91-drawer-title">播放選集 (${feedItems.length})</span>
-                    <button type="button" id="p91-drawer-close" class="p91-fbtn">✕ 關閉</button>
-                </div>
-                <div id="p91-drawer-grid" class="p91-drawer-grid"></div>
-            </div>
         `;
         document.body.appendChild(overlay);
+
+        // 選集抽屜獨立掛載於 body，避免受任何外層觸控限制
+        document.getElementById('p91-feed-drawer')?.remove();
+        const drawerEl = document.createElement('div');
+        drawerEl.id = 'p91-feed-drawer';
+        drawerEl.innerHTML = `
+            <div class="p91-drawer-head">
+                <span id="p91-drawer-title">播放選集 (${feedItems.length})</span>
+                <button type="button" id="p91-drawer-close" class="p91-fbtn">✕ 關閉</button>
+            </div>
+            <div id="p91-drawer-grid" class="p91-drawer-grid"></div>
+        `;
+        document.body.appendChild(drawerEl);
 
         const topbar = overlay.querySelector('#p91-feed-topbar');
         const track = overlay.querySelector('#p91-feed-track');
@@ -2402,8 +2451,7 @@
         const titleEl = overlay.querySelector('#p91-feed-title');
         const rangeEl = overlay.querySelector('#p91-feed-range');
         const timeEl = overlay.querySelector('#p91-feed-time');
-        const drawerEl = overlay.querySelector('#p91-feed-drawer');
-        const drawerGrid = overlay.querySelector('#p91-drawer-grid');
+        const drawerGrid = drawerEl.querySelector('#p91-drawer-grid');
         const catPanel = overlay.querySelector('#p91-feed-cat-panel');
         const catBtn = overlay.querySelector('#p91-feed-cat-btn');
         const watchedBtn = overlay.querySelector('#p91-feed-watched-btn');
@@ -2414,7 +2462,6 @@
         let lastNavDir = 1;
         let drawerLoadingMore = false;
 
-        // 隔離頂部滑動列的觸控事件，避免左右滑動頂部時觸發影片快轉
         ['touchstart', 'touchmove', 'touchend'].forEach((evt) => {
             topbar.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
         });
@@ -2538,14 +2585,24 @@
             return Boolean(feedCatNextUrl && !feedCatVisited.has(feedCatNextUrl));
         };
 
-        const updateDrawerFooter = (text) => {
+        const updateDrawerFooter = (text, clickable = false) => {
             let footer = drawerGrid.querySelector('.p91-drawer-footer');
             if (!footer) {
-                footer = document.createElement('div');
+                footer = document.createElement('button');
+                footer.type = 'button';
                 footer.className = 'p91-drawer-footer';
+                footer.addEventListener('click', async () => {
+                    if (drawerLoadingMore || !canLoadMoreFromCurrentSource()) return;
+                    drawerLoadingMore = true;
+                    updateDrawerFooter('⏳ 正在載入下一頁影片...', false);
+                    await loadMoreForCurrentSource(4);
+                    drawerLoadingMore = false;
+                });
                 drawerGrid.appendChild(footer);
             }
             footer.textContent = text;
+            footer.disabled = !clickable;
+            footer.style.opacity = clickable ? '1' : '0.65';
         };
 
         const buildDrawerCell = (item, idx) => {
@@ -2580,7 +2637,7 @@
         };
 
         const renderDrawer = (appendOnly = false) => {
-            overlay.querySelector('#p91-drawer-title').textContent = `播放選集 · ${getCatLabel(feedCurrentCat)} (${feedItems.length})`;
+            drawerEl.querySelector('#p91-drawer-title').textContent = `播放選集 · ${getCatLabel(feedCurrentCat)} (${feedItems.length})`;
 
             if (!appendOnly) {
                 drawerGrid.innerHTML = '';
@@ -2604,14 +2661,15 @@
                 el.classList.toggle('active', i === feedIndex);
             });
 
+            const hasMore = canLoadMoreFromCurrentSource();
             updateDrawerFooter(
-                canLoadMoreFromCurrentSource()
-                    ? '👇 繼續往下滑自動載入下一頁'
-                    : `🏁 已載入全部選集（共 ${feedItems.length} 部）`
+                hasMore
+                    ? '📥 點此載入下一頁（或往下滑自動載入）'
+                    : `🏁 已載入全部選集（共 ${feedItems.length} 部）`,
+                hasMore
             );
         };
 
-        // 載入下一頁（若過濾後為空會自動續翻，最多 6 頁）
         const loadMoreForCurrentSource = async (maxPages = 6) => {
             if (feedCurrentCat === 'current') {
                 if (infDone) return false;
@@ -2673,7 +2731,7 @@
         const ensureFeedHasItemsAndPlay = async (labelForHud) => {
             if (feedItems.length === 0 && canLoadMoreFromCurrentSource()) {
                 counterEl.textContent = '載入中...';
-                showFeedHud(`⏳ 正在載入「${labelForHud}」未看過的影片...`, 0);
+                showFeedHud(`⏳ 正在載入「${labelForHud}」符合條件的影片...`, 0);
                 await loadMoreForCurrentSource(6);
                 hud.classList.remove('show');
             }
@@ -2713,19 +2771,11 @@
             await ensureFeedHasItemsAndPlay(catObj.label);
         };
 
-        // 抽屜內停止事件冒泡，確保順暢上下滑動
-        ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
-            drawerEl.addEventListener(evt, (e) => {
-                e.stopPropagation();
-            }, { passive: true });
-        });
-
-        // 選集抽屜滑到底部自動載入下一頁
         drawerGrid.addEventListener('scroll', async () => {
             if (drawerLoadingMore || !drawerEl.classList.contains('open') || !canLoadMoreFromCurrentSource()) return;
             if (drawerGrid.scrollTop + drawerGrid.clientHeight >= drawerGrid.scrollHeight - 280) {
                 drawerLoadingMore = true;
-                updateDrawerFooter('⏳ 正在載入下一頁影片...');
+                updateDrawerFooter('⏳ 正在載入下一頁影片...', false);
                 await loadMoreForCurrentSource(4);
                 drawerLoadingMore = false;
             }
@@ -2787,6 +2837,7 @@
             const seq = ['all', 'landscape', 'portrait'];
             cfg.feedOrient = seq[(seq.indexOf(cfg.feedOrient) + 1) % seq.length];
             saveCfg();
+            applyRootFlags();
             orientBtn.textContent = orientLabels[cfg.feedOrient];
             orientBtn.classList.toggle('active', cfg.feedOrient !== 'all');
             showFeedHud(`已切換：${orientLabels[cfg.feedOrient]}`, 900);
@@ -3152,7 +3203,7 @@
             renderDrawer(false);
             drawerEl.classList.add('open');
         });
-        overlay.querySelector('#p91-drawer-close').addEventListener('click', () => {
+        drawerEl.querySelector('#p91-drawer-close').addEventListener('click', () => {
             drawerEl.classList.remove('open');
         });
 
@@ -3192,6 +3243,7 @@
             });
             overlay.remove();
         }
+        document.getElementById('p91-feed-drawer')?.remove();
     }
 
     document.addEventListener('keydown', (e) => {
@@ -3412,12 +3464,13 @@
             <div class="p91-panel-body">
                 <button type="button" id="p91-btn-feed" class="p91-pbtn accent" style="width:100%;padding:8px;font-size:13px;">🎬 進入抖音上下滑動模式</button>
                 <div class="p91-panel-grid">
+                    <button type="button" id="p91-btn-orient" class="p91-toggle-btn ${cfg.feedOrient !== 'all' ? 'on' : ''}">${getPanelOrientText()}</button>
+                    <button type="button" id="p91-btn-watched" class="p91-toggle-btn on">${watchedLabels[cfg.watchedMode]}</button>
                     <button type="button" id="p91-btn-dark" class="p91-toggle-btn ${cfg.darkMode ? 'on' : ''}">🌙 深色主題</button>
                     <button type="button" id="p91-btn-ads" class="p91-toggle-btn ${cfg.blockAds ? 'on' : ''}">🛡️ 去廣告</button>
                     <button type="button" id="p91-btn-minimal" class="p91-toggle-btn ${cfg.minimalCard ? 'on' : ''}">🧹 精簡資訊</button>
                     <button type="button" id="p91-btn-infinite" class="p91-toggle-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
-                    <button type="button" id="p91-btn-cols" class="p91-toggle-btn">${colsLabel()}</button>
-                    <button type="button" id="p91-btn-watched" class="p91-toggle-btn on">${watchedLabels[cfg.watchedMode]}</button>
+                    <button type="button" id="p91-btn-cols" class="p91-toggle-btn" style="grid-column: 1 / -1;">${colsLabel()}</button>
                 </div>
                 <div class="p91-panel-row">
                     <button type="button" id="p91-btn-pick" class="p91-pbtn" style="flex:1;">🎯 點選隱藏元件</button>
@@ -3455,6 +3508,14 @@
             saveCfg();
             panel.classList.toggle('collapsed', cfg.panelCollapsed);
             panel.querySelector('#p91-panel-toggle').textContent = cfg.panelCollapsed ? '展開' : '收合';
+        });
+
+        panel.querySelector('#p91-btn-orient').addEventListener('click', () => {
+            const seq = ['all', 'landscape', 'portrait'];
+            cfg.feedOrient = seq[(seq.indexOf(cfg.feedOrient) + 1) % seq.length];
+            saveCfg();
+            applyRootFlags();
+            showToast(`已切換：${getPanelOrientText()}`);
         });
 
         panel.querySelector('#p91-btn-dark').addEventListener('click', (e) => {
@@ -3503,15 +3564,6 @@
             saveCfg();
             applyRootFlags();
             e.target.textContent = watchedLabels[cfg.watchedMode];
-        });
-
-        panel.querySelector('#p91-btn-orient').addEventListener('click', (e) => {
-            const seq = ['all', 'landscape', 'portrait'];
-            cfg.feedOrient = seq[(seq.indexOf(cfg.feedOrient) + 1) % seq.length];
-            saveCfg();
-            applyRootFlags();
-            e.target.classList.toggle('on', cfg.feedOrient !== 'all');
-            e.target.textContent = cfg.feedOrient === 'landscape' ? '📺 只看橫屏' : (cfg.feedOrient === 'portrait' ? '📱 只看豎屏' : '📐 全部方向');
         });
 
         panel.querySelector('#p91-btn-pick').addEventListener('click', startElementPicker);
@@ -3575,7 +3627,7 @@
         window.addEventListener('touchmove', onScrollOrTouch, { passive: true });
 
         let timer = null;
-        const ignoredMutSelector = '#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-player-clock, #p91-seek-hud, #p91-toast, #p91-feed-overlay, .vjs-control-bar, .vjs-loading-spinner, .vjs-text-track-display';
+        const ignoredMutSelector = '#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-player-clock, #p91-seek-hud, #p91-toast, #p91-feed-overlay, #p91-feed-drawer, .vjs-control-bar, .vjs-loading-spinner, .vjs-text-track-display';
         const obs = new MutationObserver((mutations) => {
             if (feedOpen) return;
             const relevant = mutations.some((m) => {
