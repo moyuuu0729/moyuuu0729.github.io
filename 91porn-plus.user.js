@@ -518,7 +518,6 @@
             overflow: hidden;
             user-select: none;
             -webkit-user-select: none;
-            touch-action: none;
         }
         .p91-feed-track {
             position: relative;
@@ -529,6 +528,7 @@
             flex-direction: column;
             will-change: transform;
             transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+            touch-action: none; 
         }
         .p91-feed-track.dragging {
             transition: none;
@@ -832,17 +832,40 @@
             opacity: 1;
         }
 
-        /* 選集抽屜：可順暢上下滾動＋滑到底部自動載入＋封面零變形 */
+        /* 網站列表頁：橫豎屏徽章與過濾 */
+        .p91-orient-badge {
+            position: absolute;
+            top: 6px;
+            right: 6px;
+            z-index: 13;
+            padding: 2px 6px;
+            border-radius: 5px;
+            background: rgba(15, 17, 23, 0.82);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: #f3f4f6;
+            font-size: 10.5px;
+            font-weight: 700;
+            pointer-events: none;
+        }
+        .p91-orient-badge.portrait {
+            background: rgba(236, 72, 153, 0.85);
+            border-color: transparent;
+        }
+        html[data-p91-orient="landscape"] .p91-grid-col:has(.p91-card[data-p91-orient="portrait"]),
+        html[data-p91-orient="portrait"] .p91-grid-col:has(.p91-card[data-p91-orient="landscape"]),
+        html[data-p91-orient="landscape"] .p91-card[data-p91-orient="portrait"],
+        html[data-p91-orient="portrait"] .p91-card[data-p91-orient="landscape"] {
+            display: none !important;
+        }
+
+        /* 選集抽屜：獨立高度鎖定＋強制可滑動＋16:9 絕對不變形 */
         #p91-feed-drawer {
             position: fixed !important;
             inset: 0 !important;
-            width: 100% !important;
-            height: 100% !important;
+            width: 100vw !important;
             height: 100dvh !important;
-            z-index: 40 !important;
-            background: rgba(5, 6, 8, 0.94) !important;
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
+            z-index: 2147483646 !important;
+            background: rgba(5, 6, 8, 0.96) !important;
             display: none !important;
             flex-direction: column !important;
             pointer-events: auto !important;
@@ -853,7 +876,7 @@
             display: flex !important;
         }
         .p91-drawer-head {
-            flex-shrink: 0 !important;
+            flex: 0 0 auto !important;
             display: flex !important;
             align-items: center !important;
             justify-content: space-between !important;
@@ -863,17 +886,24 @@
             font-weight: 800 !important;
         }
         .p91-drawer-grid {
-            flex: 1 1 auto !important;
+            flex: 1 1 0% !important;
             min-height: 0 !important;
-            overflow-y: auto !important;
+            height: calc(100dvh - 56px) !important;
+            overflow-y: scroll !important;
+            overflow-x: hidden !important;
             -webkit-overflow-scrolling: touch !important;
             overscroll-behavior: contain !important;
             touch-action: pan-y !important;
-            padding: 10px 10px calc(24px + env(safe-area-inset-bottom, 0px)) !important;
+            padding: 10px 10px calc(32px + env(safe-area-inset-bottom, 0px)) !important;
             display: grid !important;
-            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-            gap: 8px !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 10px !important;
             align-content: start !important;
+        }
+        @media (min-width: 641px) {
+            .p91-drawer-grid {
+                grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            }
         }
         .p91-drawer-item {
             position: relative !important;
@@ -893,16 +923,20 @@
         .p91-drawer-thumb {
             position: relative !important;
             width: 100% !important;
-            aspect-ratio: 16 / 9 !important;
+            height: 0 !important;
+            padding-bottom: 56.25% !important;
             background: #07080c !important;
             overflow: hidden !important;
             flex-shrink: 0 !important;
         }
         .p91-drawer-thumb img {
             position: absolute !important;
-            inset: 0 !important;
+            top: 0 !important;
+            left: 0 !important;
             width: 100% !important;
             height: 100% !important;
+            min-width: 0 !important;
+            min-height: 0 !important;
             max-width: 100% !important;
             max-height: 100% !important;
             object-fit: contain !important;
@@ -910,29 +944,6 @@
             display: block !important;
             margin: 0 !important;
             padding: 0 !important;
-        }
-        .p91-drawer-idx {
-            position: absolute !important;
-            top: 4px !important;
-            left: 4px !important;
-            z-index: 2 !important;
-            padding: 1px 6px !important;
-            border-radius: 4px !important;
-            background: rgba(0, 0, 0, 0.78) !important;
-            color: #fff !important;
-            font-size: 10px !important;
-            font-weight: 800 !important;
-        }
-        .p91-drawer-caption {
-            padding: 5px 6px !important;
-            font-size: 11px !important;
-            line-height: 1.3 !important;
-            color: #e5e7eb !important;
-            display: -webkit-box !important;
-            -webkit-line-clamp: 2 !important;
-            -webkit-box-orient: vertical !important;
-            overflow: hidden !important;
-            word-break: break-word !important;
         }
         .p91-drawer-footer {
             grid-column: 1 / -1 !important;
@@ -993,6 +1004,7 @@
             display: grid;
             grid-template-columns: repeat(2, 1fr);
             gap: 6px;
+            <button type="button" id="p91-btn-orient" class="p91-toggle-btn ${cfg.feedOrient !== 'all' ? 'on' : ''}">${cfg.feedOrient === 'landscape' ? '📺 只看橫屏' : (cfg.feedOrient === 'portrait' ? '📱 只看豎屏' : '📐 全部方向')}</button>
         }
         .p91-toggle-btn {
             padding: 7px 8px;
@@ -1113,6 +1125,7 @@
         root.dataset.p91Ads = cfg.blockAds ? 'true' : 'false';
         root.dataset.p91Wide = cfg.autoWidePlayer ? 'true' : 'false';
         root.dataset.p91Watched = cfg.watchedMode;
+        root.dataset.p91Orient = cfg.feedOrient || 'all';
 
         const cols = cfg.gridCols > 0
             ? cfg.gridCols
@@ -1611,6 +1624,22 @@
                 img.style.removeProperty('height');
                 thumbBox.appendChild(img);
 
+                const detectOrient = () => {
+                    if (!img.naturalWidth || !img.naturalHeight) return;
+                    const orient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
+                    card.dataset.p91Orient = orient;
+                    let ob = thumbBox.querySelector('.p91-orient-badge');
+                    if (!ob) {
+                        ob = document.createElement('span');
+                        ob.className = 'p91-orient-badge';
+                        thumbBox.appendChild(ob);
+                    }
+                    ob.classList.toggle('portrait', orient === 'portrait');
+                    ob.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
+                };
+                if (img.complete && img.naturalWidth > 0) detectOrient();
+                else img.addEventListener('load', detectOrient, { once: true });
+
                 if (data.addedTime) {
                     const timeBadge = document.createElement('span');
                     timeBadge.className = 'p91-cover-time';
@@ -2041,6 +2070,7 @@
     function shouldFilterFeedItem(item) {
         if (!item) return true;
         if (cfg.feedHideWatched && item.vk && watchedMap[item.vk]) return true;
+        if (cfg.feedOrient !== 'all' && item.orient && item.orient !== cfg.feedOrient) return true;
         const txt = (item.title || '').toLowerCase();
         if (cfg.blacklistWords.some((w) => w && txt.includes(w.toLowerCase()))) return true;
         return false;
@@ -2083,7 +2113,8 @@
                 poster: card.dataset.p91Poster || card.querySelector('img')?.src || '',
                 addedTime: card.dataset.p91AddedTime || '',
                 views: card.dataset.p91Views || '',
-                duration: card.dataset.p91Duration || ''
+                duration: card.dataset.p91Duration || '',
+                orient: card.dataset.p91Orient || ''
             };
             if (shouldFilterFeedItem(item)) return;
             if (vk) seen.add(vk);
@@ -3472,6 +3503,15 @@
             saveCfg();
             applyRootFlags();
             e.target.textContent = watchedLabels[cfg.watchedMode];
+        });
+
+        panel.querySelector('#p91-btn-orient').addEventListener('click', (e) => {
+            const seq = ['all', 'landscape', 'portrait'];
+            cfg.feedOrient = seq[(seq.indexOf(cfg.feedOrient) + 1) % seq.length];
+            saveCfg();
+            applyRootFlags();
+            e.target.classList.toggle('on', cfg.feedOrient !== 'all');
+            e.target.textContent = cfg.feedOrient === 'landscape' ? '📺 只看橫屏' : (cfg.feedOrient === 'portrait' ? '📱 只看豎屏' : '📐 全部方向');
         });
 
         panel.querySelector('#p91-btn-pick').addEventListener('click', startElementPicker);
