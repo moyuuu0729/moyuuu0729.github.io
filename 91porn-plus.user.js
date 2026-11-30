@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         91Porn 全能增強：去廣告 / 極簡列表 / 無限滾動 / 抖音模式 / 播放器強化
 // @namespace    https://91porn.com/
-// @version      1.6.5
-// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間)＋標題＋查看人數、滑到底部自動載入下一頁、抖音上下滑動連刷模式與播放器強化。
+// @version      1.7.0
+// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間)＋標題＋查看人數、滑到底部自動載入下一頁、抖音模式（支援橫豎屏切換、站內分類直選、過濾已看過與防自動靜音）與播放器強化。
 // @match        *://*.91porn.com/*
 // @match        *://91porn.com/*
 // @grant        GM_addStyle
@@ -32,10 +32,27 @@
         autoWidePlayer: true,
         playbackRate: 1.0,
         feedMuted: false,
+        feedOrient: 'all', // 'all' | 'landscape' | 'portrait'
+        feedHideWatched: false,
         blacklistWords: [],
         customHiddenSelectors: [],
         panelCollapsed: false
     };
+
+    const FEED_CATEGORIES = [
+        { id: 'current', label: '目前頁面', path: '' },
+        { id: 'ori', label: '91原創', path: 'v.php?category=ori&viewtype=basic' },
+        { id: 'hot', label: '当前最熱', path: 'v.php?category=hot&viewtype=basic' },
+        { id: 'top', label: '本月最熱', path: 'v.php?category=top&viewtype=basic' },
+        { id: 'long', label: '10分鐘以上', path: 'v.php?category=long&viewtype=basic' },
+        { id: 'longer', label: '20分鐘以上', path: 'v.php?category=longer&viewtype=basic' },
+        { id: 'tf', label: '本月收藏', path: 'v.php?category=tf&viewtype=basic' },
+        { id: 'rf', label: '最近加精', path: 'v.php?category=rf&viewtype=basic' },
+        { id: 'hd', label: '高清版', path: 'v.php?category=hd&viewtype=basic' },
+        { id: 'top_last', label: '上月最熱', path: 'v.php?category=top&m=-1&viewtype=basic' },
+        { id: 'md', label: '本月討論', path: 'v.php?category=md&viewtype=basic' },
+        { id: 'mf', label: '收藏最多', path: 'v.php?category=mf&viewtype=basic' }
+    ];
 
     const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication)/i;
 
@@ -64,6 +81,10 @@
     let feedProgressTimer = null;
     let feedGoToSlide = null;
     let feedClockShowSeconds = false;
+    let feedCurrentCat = 'current';
+    let feedCatNextUrl = '';
+    let feedCatLoading = false;
+    const feedCatVisited = new Set();
     const streamCache = new Map();
     const hlsInstances = new Map();
 
@@ -603,37 +624,86 @@
         #p91-feed-topbar {
             position: fixed;
             top: calc(10px + env(safe-area-inset-top, 0px));
-            left: 12px;
-            right: 12px;
+            left: 10px;
+            right: 10px;
             z-index: 30;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 8px;
+            gap: 6px;
             pointer-events: none;
         }
         .p91-feed-top-group {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
             pointer-events: auto;
+            flex-wrap: nowrap;
         }
         .p91-fbtn {
-            padding: 6px 10px;
+            padding: 6px 9px;
             border-radius: 999px;
-            background: rgba(15, 17, 23, 0.78);
+            background: rgba(15, 17, 23, 0.82);
             border: 1px solid rgba(255, 255, 255, 0.18);
             color: #f3f4f6;
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 700;
             cursor: pointer;
             backdrop-filter: blur(8px);
             -webkit-backdrop-filter: blur(8px);
             font-variant-numeric: tabular-nums;
             line-height: 1.2;
+            white-space: nowrap;
+        }
+        .p91-fbtn.active {
+            background: rgba(236, 72, 153, 0.35);
+            border-color: #ec4899;
+            color: #fff;
         }
         .p91-fbtn:active {
             transform: scale(0.95);
+        }
+
+        /* 分類選擇面板 */
+        #p91-feed-cat-panel {
+            position: fixed;
+            top: calc(50px + env(safe-area-inset-top, 0px));
+            left: 10px;
+            right: 10px;
+            z-index: 38;
+            background: rgba(16, 19, 28, 0.96);
+            border: 1px solid rgba(167, 139, 250, 0.45);
+            border-radius: 14px;
+            padding: 10px;
+            display: none;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            pointer-events: auto;
+        }
+        #p91-feed-cat-panel.open {
+            display: grid;
+        }
+        .p91-cat-pill {
+            padding: 8px 6px;
+            border-radius: 9px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.06);
+            color: #e5e7eb;
+            font-size: 12px;
+            font-weight: 700;
+            text-align: center;
+            cursor: pointer;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .p91-cat-pill.active {
+            background: linear-gradient(135deg, #8b5cf6, #ec4899);
+            border-color: transparent;
+            color: #fff;
         }
 
         #p91-feed-bottom-dock {
@@ -719,6 +789,11 @@
             line-height: 1.2;
             white-space: nowrap;
         }
+        .p91-fcbtn.active {
+            background: rgba(139, 92, 246, 0.35);
+            border-color: #a78bfa;
+            color: #fff;
+        }
         .p91-fcbtn:active {
             transform: scale(0.95);
         }
@@ -739,95 +814,120 @@
             background: rgba(15, 17, 23, 0.92);
             border: 1px solid rgba(236, 72, 153, 0.65);
             color: #fff;
-            font-size: 15px;
+            font-size: 14px;
             font-weight: 800;
             font-variant-numeric: tabular-nums;
             pointer-events: none;
             opacity: 0;
             transition: opacity 0.14s ease;
+            text-align: center;
+            max-width: 86vw;
         }
         #p91-feed-hud.show {
             opacity: 1;
         }
 
+        /* 修正選集抽屜：可順暢上下滾動＋封面零變形 */
         #p91-feed-drawer {
-            position: fixed;
-            inset: 0;
-            z-index: 40;
-            background: rgba(5, 6, 8, 0.88);
+            position: fixed !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            height: 100dvh !important;
+            z-index: 40 !important;
+            background: rgba(5, 6, 8, 0.94) !important;
             backdrop-filter: blur(8px);
             -webkit-backdrop-filter: blur(8px);
-            display: none;
-            flex-direction: column;
-            pointer-events: auto;
+            display: none !important;
+            flex-direction: column !important;
+            pointer-events: auto !important;
+            touch-action: pan-y !important;
+            overflow: hidden !important;
         }
         #p91-feed-drawer.open {
-            display: flex;
+            display: flex !important;
         }
         .p91-drawer-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 10px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-            font-size: 14px;
-            font-weight: 800;
+            flex-shrink: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 10px !important;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+            font-size: 14px !important;
+            font-weight: 800 !important;
         }
         .p91-drawer-grid {
-            flex: 1;
-            overflow-y: auto;
-            padding: 10px;
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 8px;
-            align-content: start;
-            touch-action: pan-y;
+            flex: 1 1 auto !important;
+            min-height: 0 !important;
+            overflow-y: auto !important;
+            -webkit-overflow-scrolling: touch !important;
+            overscroll-behavior: contain !important;
+            touch-action: pan-y !important;
+            padding: 10px 10px calc(24px + env(safe-area-inset-bottom, 0px)) !important;
+            display: grid !important;
+            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            gap: 8px !important;
+            align-content: start !important;
         }
         .p91-drawer-item {
-            position: relative;
-            border-radius: 8px;
-            overflow: hidden;
-            background: #141720;
-            border: 2px solid transparent;
-            cursor: pointer;
-            display: flex;
-            flex-direction: column;
+            position: relative !important;
+            min-width: 0 !important;
+            width: 100% !important;
+            border-radius: 8px !important;
+            overflow: hidden !important;
+            background: #141720 !important;
+            border: 2px solid transparent !important;
+            cursor: pointer !important;
+            display: flex !important;
+            flex-direction: column !important;
         }
         .p91-drawer-item.active {
-            border-color: #ec4899;
+            border-color: #ec4899 !important;
         }
         .p91-drawer-thumb {
-            position: relative;
-            width: 100%;
-            aspect-ratio: 16 / 9;
-            background: #07080c;
+            position: relative !important;
+            width: 100% !important;
+            aspect-ratio: 16 / 9 !important;
+            background: #07080c !important;
+            overflow: hidden !important;
+            flex-shrink: 0 !important;
         }
         .p91-drawer-thumb img {
-            width: 100%;
-            height: 100%;
-            object-fit: contain;
-            display: block;
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            max-width: 100% !important;
+            max-height: 100% !important;
+            object-fit: contain !important;
+            object-position: center center !important;
+            display: block !important;
+            margin: 0 !important;
+            padding: 0 !important;
         }
         .p91-drawer-idx {
-            position: absolute;
-            top: 4px;
-            left: 4px;
-            padding: 1px 6px;
-            border-radius: 4px;
-            background: rgba(0, 0, 0, 0.78);
-            color: #fff;
-            font-size: 10px;
-            font-weight: 800;
+            position: absolute !important;
+            top: 4px !important;
+            left: 4px !important;
+            z-index: 2 !important;
+            padding: 1px 6px !important;
+            border-radius: 4px !important;
+            background: rgba(0, 0, 0, 0.78) !important;
+            color: #fff !important;
+            font-size: 10px !important;
+            font-weight: 800 !important;
         }
         .p91-drawer-caption {
-            padding: 5px 6px;
-            font-size: 11px;
-            line-height: 1.3;
-            color: #e5e7eb;
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
+            padding: 5px 6px !important;
+            font-size: 11px !important;
+            line-height: 1.3 !important;
+            color: #e5e7eb !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
+            word-break: break-word !important;
         }
 
         #p91-float-panel {
@@ -1337,7 +1437,7 @@
         }
     }
 
-    function extractCardData(card, videoLink, img) {
+    function extractCardData(card, videoLink, img, baseUrl = location.href) {
         const fullText = (card.innerText || card.textContent || '').replace(/\s+/g, ' ').trim();
         let addedTime = '';
         let views = '';
@@ -1408,10 +1508,22 @@
             title = (img.getAttribute('alt') || img.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
         }
 
+        let absHref = '';
+        try {
+            absHref = new URL(videoLink.getAttribute('href') || videoLink.href || '', baseUrl).href;
+        } catch {
+            absHref = videoLink.href || '';
+        }
+
+        let poster = img.getAttribute('src') || img.dataset.src || img.getAttribute('data-src') || img.dataset.original || '';
+        if (poster) {
+            try { poster = new URL(poster, baseUrl).href; } catch {}
+        }
+
         return {
-            vk: extractViewKey(videoLink.href),
-            href: videoLink.href,
-            poster: img.getAttribute('src') || img.dataset.src || '',
+            vk: extractViewKey(absHref),
+            href: absHref,
+            poster,
             title: title || '未命名影片',
             addedTime,
             views,
@@ -1908,6 +2020,14 @@
     }
 
     // ==================== 7. 抖音模式 ====================
+    function shouldFilterFeedItem(item) {
+        if (!item) return true;
+        if (cfg.feedHideWatched && item.vk && watchedMap[item.vk]) return true;
+        const txt = (item.title || '').toLowerCase();
+        if (cfg.blacklistWords.some((w) => w && txt.includes(w.toLowerCase()))) return true;
+        return false;
+    }
+
     function collectFeedItemsFromPage() {
         const list = [];
         const seen = new Set();
@@ -1937,9 +2057,8 @@
             const url = card.dataset.p91Href || card.querySelector('a[href*="view_video.php"]')?.href || '';
             const vk = card.dataset.p91Vk || extractViewKey(url);
             if (!url || (vk && seen.has(vk))) return;
-            if (vk) seen.add(vk);
 
-            list.push({
+            const item = {
                 vk,
                 url,
                 title: card.dataset.p91Title || '未命名影片',
@@ -1947,10 +2066,50 @@
                 addedTime: card.dataset.p91AddedTime || '',
                 views: card.dataset.p91Views || '',
                 duration: card.dataset.p91Duration || ''
-            });
+            };
+            if (shouldFilterFeedItem(item)) return;
+            if (vk) seen.add(vk);
+            list.push(item);
         });
 
         return list;
+    }
+
+    async function fetchFeedCategoryPage(targetUrl, existingVks = new Set()) {
+        const items = [];
+        let nextUrl = '';
+        try {
+            const res = await fetch(targetUrl, { credentials: 'include' });
+            if (!res.ok) return { items, nextUrl };
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            nextUrl = findNextPageUrl(doc, targetUrl);
+
+            const seenCards = new Set();
+            doc.querySelectorAll('a[href*="view_video.php"]').forEach((a) => {
+                const img = a.querySelector('img');
+                if (!img) return;
+                const card = a.closest('.well') || a.parentElement;
+                if (!card || seenCards.has(card)) return;
+                seenCards.add(card);
+
+                const data = extractCardData(card, a, img, targetUrl);
+                if (!data.href || (data.vk && existingVks.has(data.vk))) return;
+                const item = {
+                    vk: data.vk,
+                    url: data.href,
+                    title: data.title,
+                    poster: data.poster,
+                    addedTime: data.addedTime,
+                    views: data.views,
+                    duration: data.duration
+                };
+                if (shouldFilterFeedItem(item)) return;
+                if (data.vk) existingVks.add(data.vk);
+                items.push(item);
+            });
+        } catch {}
+        return { items, nextUrl };
     }
 
     function ensureHlsLibrary() {
@@ -2121,10 +2280,12 @@
     function openFeedMode(startIdx = 0) {
         if (feedOpen) return;
         enhanceVideoCards();
+        feedCurrentCat = 'current';
+        feedCatNextUrl = '';
+        feedCatVisited.clear();
         feedItems = collectFeedItemsFromPage();
         if (feedItems.length === 0) {
-            showToast('⚠️ 目前頁面沒有可播放的影片清單');
-            return;
+            showToast(cfg.feedHideWatched ? '⚠️ 本頁影片都已看過，請在抖音模式切換其他分類' : '⚠️ 目前頁面沒有可播放的影片清單');
         }
 
         document.querySelectorAll('video').forEach((v) => {
@@ -2132,10 +2293,13 @@
         });
 
         feedOpen = true;
-        feedIndex = Math.max(0, Math.min(startIdx, feedItems.length - 1));
+        feedIndex = Math.max(0, Math.min(startIdx, Math.max(0, feedItems.length - 1)));
         document.documentElement.dataset.p91FeedActive = 'true';
         document.documentElement.style.overflow = 'hidden';
         document.getElementById('p91-seek-hud')?.classList.remove('show');
+
+        const orientLabels = { all: '📐 全部', landscape: '📐 橫屏', portrait: '📐 豎屏' };
+        const getCatLabel = (id) => FEED_CATEGORIES.find((c) => c.id === id)?.label || '分類';
 
         const overlay = document.createElement('div');
         overlay.id = 'p91-feed-overlay';
@@ -2143,12 +2307,17 @@
             <div id="p91-feed-topbar">
                 <div class="p91-feed-top-group">
                     <button type="button" id="p91-feed-close" class="p91-fbtn">✕ 退出</button>
-                    <span id="p91-feed-counter" class="p91-fbtn">1 / ${feedItems.length}</span>
+                    <button type="button" id="p91-feed-cat-btn" class="p91-fbtn">📂 ${getCatLabel(feedCurrentCat)}</button>
+                    <span id="p91-feed-counter" class="p91-fbtn">${feedItems.length ? `${feedIndex + 1} / ${feedItems.length}` : '0 / 0'}</span>
                 </div>
                 <div class="p91-feed-top-group">
+                    <button type="button" id="p91-feed-watched-btn" class="p91-fbtn ${cfg.feedHideWatched ? 'active' : ''}">${cfg.feedHideWatched ? '🙈 濾已看' : '👁️ 含已看'}</button>
                     <button type="button" id="p91-feed-drawer-btn" class="p91-fbtn">☰ 選集</button>
                     <button type="button" id="p91-feed-clock" class="p91-fbtn" title="點擊切換顯示秒數">00:00</button>
                 </div>
+            </div>
+            <div id="p91-feed-cat-panel">
+                ${FEED_CATEGORIES.map((c) => `<button type="button" class="p91-cat-pill ${c.id === feedCurrentCat ? 'active' : ''}" data-cat="${c.id}">${c.label}</button>`).join('')}
             </div>
             <div id="p91-feed-track" class="p91-feed-track"></div>
             <div id="p91-feed-bottom-dock">
@@ -2165,6 +2334,7 @@
                         <button type="button" class="p91-fcbtn" data-fseek="10">+10s ⏩</button>
                     </div>
                     <div class="p91-feed-ctrl-group">
+                        <button type="button" class="p91-fcbtn ${cfg.feedOrient !== 'all' ? 'active' : ''}" id="p91-fc-orient">${orientLabels[cfg.feedOrient] || '📐 全部'}</button>
                         <button type="button" class="p91-fcbtn" id="p91-fc-speed">${cfg.playbackRate}x</button>
                         <button type="button" class="p91-fcbtn" id="p91-fc-mute">${cfg.feedMuted ? '🔇 靜音' : '🔊 有聲'}</button>
                         <button type="button" class="p91-fcbtn" id="p91-fc-fs">⛶ 全螢幕</button>
@@ -2191,9 +2361,14 @@
         const timeEl = overlay.querySelector('#p91-feed-time');
         const drawerEl = overlay.querySelector('#p91-feed-drawer');
         const drawerGrid = overlay.querySelector('#p91-drawer-grid');
+        const catPanel = overlay.querySelector('#p91-feed-cat-panel');
+        const catBtn = overlay.querySelector('#p91-feed-cat-btn');
+        const watchedBtn = overlay.querySelector('#p91-feed-watched-btn');
+        const orientBtn = overlay.querySelector('#p91-fc-orient');
 
         let scrubbing = false;
         let hudHideTimer = null;
+        let lastNavDir = 1; // 1 = 往下滑, -1 = 往上滑
 
         const getSlides = () => Array.from(track.querySelectorAll(':scope > .p91-feed-slide'));
         const getSlide = (i) => getSlides()[i] || null;
@@ -2208,22 +2383,43 @@
             }
         };
 
+        // 修正：絕不因為單次自動播放受限而覆寫 cfg.feedMuted
         const tryPlayVideo = (v) => {
             if (!v || !feedOpen) return;
-            v.muted = Boolean(cfg.feedMuted);
+            const wantMuted = Boolean(cfg.feedMuted);
+            v.muted = wantMuted;
             v.playbackRate = Number(cfg.playbackRate) || 1.0;
-            v.play().catch(() => {
-                v.muted = true;
-                cfg.feedMuted = true;
-                const muteBtn = overlay.querySelector('#p91-fc-mute');
-                if (muteBtn) muteBtn.textContent = '🔇 靜音';
-                v.play().catch(() => {});
-            });
+            delete v.dataset.p91TempMuted;
+
+            const p = v.play();
+            if (p && typeof p.catch === 'function') {
+                p.catch((err) => {
+                    if (!feedOpen) return;
+                    // 快速滑動或載入中斷屬正常現象，不靜音
+                    if (err && err.name === 'AbortError') return;
+                    // 若是瀏覽器自動播放政策限制，僅暫時靜音當前這一部，不改動全域設定
+                    if (!wantMuted) {
+                        v.muted = true;
+                        v.dataset.p91TempMuted = '1';
+                        v.play().then(() => {
+                            showFeedHud('🔇 瀏覽器限制自動發聲，輕點畫面恢復聲音', 1600);
+                        }).catch(() => {});
+                    }
+                });
+            }
         };
 
         const syncBottomDockToItem = (item) => {
-            if (!item) return;
+            if (!item) {
+                metaEl.textContent = '';
+                titleEl.textContent = '目前沒有可播放的影片';
+                rangeEl.value = '0';
+                timeEl.textContent = '00:00 / 00:00';
+                return;
+            }
             const metaParts = [];
+            if (item.orient === 'landscape') metaParts.push('📺 橫屏');
+            else if (item.orient === 'portrait') metaParts.push('📱 豎屏');
             if (item.addedTime) metaParts.push(`🕒 ${item.addedTime}`);
             if (item.views) metaParts.push(`👁️ ${item.views}`);
             if (item.duration) metaParts.push(`⏱ ${item.duration}`);
@@ -2248,6 +2444,144 @@
                 }
             }, 250);
         };
+
+        const checkOrientAndSkipIfNeeded = (idx, video) => {
+            if (!feedOpen || idx !== feedIndex || cfg.feedOrient === 'all') return false;
+            const w = video.videoWidth || 0;
+            const h = video.videoHeight || 0;
+            if (!w || !h) return false;
+
+            const orient = w >= h ? 'landscape' : 'portrait';
+            if (feedItems[idx]) {
+                feedItems[idx].orient = orient;
+                syncBottomDockToItem(feedItems[idx]);
+            }
+
+            if (orient !== cfg.feedOrient) {
+                const nextIdx = idx + (lastNavDir >= 0 ? 1 : -1);
+                if (nextIdx >= 0 && nextIdx < feedItems.length) {
+                    showFeedHud(`⏭️ 自動跳過${orient === 'landscape' ? '橫屏' : '豎屏'}影片`, 900);
+                    goToSlide(nextIdx);
+                    return true;
+                } else {
+                    showFeedHud(`⚠️ 已無更多${cfg.feedOrient === 'landscape' ? '橫屏' : '豎屏'}影片`, 1200);
+                }
+            }
+            return false;
+        };
+
+        const resetFeedTrack = () => {
+            hlsInstances.forEach((hls) => {
+                try { hls.destroy(); } catch {}
+            });
+            hlsInstances.clear();
+            track.querySelectorAll('video').forEach((v) => {
+                try {
+                    v.pause();
+                    v.removeAttribute('src');
+                    v.load();
+                } catch {}
+            });
+            track.innerHTML = '';
+        };
+
+        const loadMoreForCurrentSource = async () => {
+            if (feedCurrentCat === 'current') {
+                if (!cfg.infiniteScroll || infDone) return false;
+                const hasMore = await loadNextPage();
+                if (hasMore && feedOpen) {
+                    const existingVks = new Set(feedItems.map((it) => it.vk).filter(Boolean));
+                    const updated = collectFeedItemsFromPage().filter((it) => !it.vk || !existingVks.has(it.vk));
+                    if (updated.length > 0) {
+                        feedItems.push(...updated);
+                        syncSlidesDOM();
+                        if (drawerEl.classList.contains('open')) renderDrawer();
+                        return true;
+                    }
+                }
+                return false;
+            } else {
+                if (feedCatLoading || !feedCatNextUrl || feedCatVisited.has(feedCatNextUrl)) return false;
+                feedCatLoading = true;
+                try {
+                    const existingVks = new Set(feedItems.map((it) => it.vk).filter(Boolean));
+                    let added = 0;
+                    let attempts = 0;
+                    while (feedCatNextUrl && !feedCatVisited.has(feedCatNextUrl) && attempts < 4) {
+                        attempts++;
+                        const urlToFetch = feedCatNextUrl;
+                        feedCatVisited.add(urlToFetch);
+                        const { items, nextUrl } = await fetchFeedCategoryPage(urlToFetch, existingVks);
+                        feedCatNextUrl = nextUrl;
+                        if (items.length > 0) {
+                            feedItems.push(...items);
+                            added += items.length;
+                            break;
+                        }
+                    }
+                    if (added > 0 && feedOpen) {
+                        syncSlidesDOM();
+                        if (drawerEl.classList.contains('open')) renderDrawer();
+                        return true;
+                    }
+                } finally {
+                    feedCatLoading = false;
+                }
+                return false;
+            }
+        };
+
+        const switchFeedCategory = async (catId) => {
+            catPanel.classList.remove('open');
+            feedCurrentCat = catId;
+            catBtn.textContent = `📂 ${getCatLabel(catId)}`;
+            catPanel.querySelectorAll('.p91-cat-pill').forEach((b) => b.classList.toggle('active', b.dataset.cat === catId));
+
+            resetFeedTrack();
+            feedIndex = 0;
+
+            if (catId === 'current') {
+                feedCatNextUrl = '';
+                feedCatVisited.clear();
+                feedItems = collectFeedItemsFromPage();
+                if (feedItems.length === 0) {
+                    counterEl.textContent = '0 / 0';
+                    syncBottomDockToItem(null);
+                    showFeedHud('⚠️ 目前頁面無符合條件的影片', 1500);
+                    return;
+                }
+                goToSlide(0);
+                return;
+            }
+
+            const catObj = FEED_CATEGORIES.find((c) => c.id === catId);
+            if (!catObj) return;
+            const startUrl = new URL(catObj.path, location.origin).href;
+            feedCatNextUrl = startUrl;
+            feedCatVisited.clear();
+            feedItems = [];
+            counterEl.textContent = '載入中...';
+            showFeedHud(`⏳ 正在載入「${catObj.label}」...`, 0);
+
+            await loadMoreForCurrentSource();
+            hud.classList.remove('show');
+
+            if (!feedOpen) return;
+            if (feedItems.length === 0) {
+                counterEl.textContent = '0 / 0';
+                syncBottomDockToItem(null);
+                showFeedHud(`⚠️「${catObj.label}」目前沒有符合條件的影片`, 1800);
+                return;
+            }
+            goToSlide(0);
+        };
+
+        // 抽屜內停止事件冒泡，確保可以順暢上下滑動
+        ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
+            drawerEl.addEventListener(evt, (e) => {
+                e.stopPropagation();
+            }, { passive: true });
+        });
 
         rangeEl.addEventListener('pointerdown', (e) => {
             e.stopPropagation();
@@ -2300,6 +2634,18 @@
             else curVideo.pause();
         });
 
+        orientBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const seq = ['all', 'landscape', 'portrait'];
+            cfg.feedOrient = seq[(seq.indexOf(cfg.feedOrient) + 1) % seq.length];
+            saveCfg();
+            orientBtn.textContent = orientLabels[cfg.feedOrient];
+            orientBtn.classList.toggle('active', cfg.feedOrient !== 'all');
+            showFeedHud(`已切換：${orientLabels[cfg.feedOrient]}`, 900);
+            const curVideo = getCurrentVideo();
+            if (curVideo) checkOrientAndSkipIfNeeded(feedIndex, curVideo);
+        });
+
         overlay.querySelector('#p91-fc-speed').addEventListener('click', (e) => {
             e.stopPropagation();
             const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
@@ -2316,7 +2662,10 @@
             saveCfg();
             e.target.textContent = cfg.feedMuted ? '🔇 靜音' : '🔊 有聲';
             const curVideo = getCurrentVideo();
-            if (curVideo) curVideo.muted = cfg.feedMuted;
+            if (curVideo) {
+                curVideo.muted = cfg.feedMuted;
+                delete curVideo.dataset.p91TempMuted;
+            }
         });
 
         overlay.querySelector('#p91-fc-fs').addEventListener('click', (e) => {
@@ -2329,6 +2678,28 @@
             } else if (curVideo?.webkitEnterFullscreen) {
                 curVideo.webkitEnterFullscreen();
             }
+        });
+
+        catBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            catPanel.classList.toggle('open');
+        });
+
+        catPanel.querySelectorAll('.p91-cat-pill').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                switchFeedCategory(btn.dataset.cat);
+            });
+        });
+
+        watchedBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cfg.feedHideWatched = !cfg.feedHideWatched;
+            saveCfg();
+            watchedBtn.textContent = cfg.feedHideWatched ? '🙈 濾已看' : '👁️ 含已看';
+            watchedBtn.classList.toggle('active', cfg.feedHideWatched);
+            showFeedHud(cfg.feedHideWatched ? '🙈 已開啟：過濾已看過影片' : '👁️ 已關閉：顯示全部影片', 1000);
+            switchFeedCategory(feedCurrentCat);
         });
 
         const buildSlide = (item, idx) => {
@@ -2356,6 +2727,10 @@
                 video.addEventListener('loadedmetadata', () => {
                     video.controls = false;
                     video.removeAttribute('controls');
+                    if (video.videoWidth && video.videoHeight && feedItems[idx]) {
+                        feedItems[idx].orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
+                    }
+                    checkOrientAndSkipIfNeeded(idx, video);
                 });
                 video.addEventListener('playing', () => {
                     video.controls = false;
@@ -2386,11 +2761,11 @@
                 track.appendChild(buildSlide(feedItems[count], count));
                 count++;
             }
-            counterEl.textContent = `${feedIndex + 1} / ${feedItems.length}`;
+            counterEl.textContent = feedItems.length ? `${feedIndex + 1} / ${feedItems.length}` : '0 / 0';
         };
 
         const renderDrawer = () => {
-            overlay.querySelector('#p91-drawer-title').textContent = `播放選集 (${feedItems.length})`;
+            overlay.querySelector('#p91-drawer-title').textContent = `播放選集 · ${getCatLabel(feedCurrentCat)} (${feedItems.length})`;
             drawerGrid.innerHTML = '';
             const frag = document.createDocumentFragment();
             feedItems.forEach((item, idx) => {
@@ -2502,30 +2877,28 @@
                     tryPlayVideo(latestVideo);
                 }
             } else {
-                tryPlayVideo(video);
+                if (!checkOrientAndSkipIfNeeded(idx, video)) {
+                    tryPlayVideo(video);
+                }
             }
 
             if (idx + 1 < feedItems.length) {
                 resolveVideoStreamUrl(feedItems[idx + 1]).catch(() => {});
             }
 
-            if (idx >= feedItems.length - 2 && cfg.infiniteScroll && !infDone) {
-                loadNextPage().then((hasMore) => {
-                    if (hasMore && feedOpen) {
-                        const updated = collectFeedItemsFromPage();
-                        if (updated.length > feedItems.length) {
-                            feedItems = updated;
-                            syncSlidesDOM();
-                            if (drawerEl.classList.contains('open')) renderDrawer();
-                        }
-                    }
-                });
+            if (idx >= feedItems.length - 3) {
+                loadMoreForCurrentSource();
             }
         };
 
         const goToSlide = (targetIdx) => {
             syncSlidesDOM();
-            feedIndex = Math.max(0, Math.min(targetIdx, feedItems.length - 1));
+            if (feedItems.length === 0) return;
+            const clamped = Math.max(0, Math.min(targetIdx, feedItems.length - 1));
+            if (clamped !== feedIndex) {
+                lastNavDir = clamped > feedIndex ? 1 : -1;
+            }
+            feedIndex = clamped;
             track.classList.remove('dragging');
             track.style.transform = `translate3d(0, -${feedIndex * 100}%, 0)`;
             counterEl.textContent = `${feedIndex + 1} / ${feedItems.length}`;
@@ -2542,6 +2915,7 @@
 
         track.addEventListener('touchstart', (e) => {
             if (e.touches.length !== 1) return;
+            catPanel.classList.remove('open');
             tStartX = e.touches[0].clientX;
             tStartY = e.touches[0].clientY;
             gestureMode = null;
@@ -2609,6 +2983,15 @@
                 const curVideo = curSlide?.querySelector('video');
                 const iconEl = curSlide?.querySelector('.p91-feed-center-icon');
                 if (curVideo) {
+                    // 若該部影片因瀏覽器限制暫時靜音，輕點一次直接恢復聲音
+                    if (curVideo.dataset.p91TempMuted === '1') {
+                        curVideo.muted = Boolean(cfg.feedMuted);
+                        delete curVideo.dataset.p91TempMuted;
+                        showFeedHud('🔊 已恢復聲音', 700);
+                        lastTapTs = now;
+                        gestureMode = null;
+                        return;
+                    }
                     if (now - lastTapTs < 260) {
                         const skip = endX > window.innerWidth * 0.5 ? 10 : -10;
                         if (Number.isFinite(curVideo.duration)) {
@@ -2654,6 +3037,7 @@
         });
 
         overlay.querySelector('#p91-feed-drawer-btn').addEventListener('click', () => {
+            catPanel.classList.remove('open');
             renderDrawer();
             drawerEl.classList.add('open');
         });
@@ -2662,7 +3046,11 @@
         });
 
         startFeedClock();
-        goToSlide(feedIndex);
+        if (feedItems.length > 0) {
+            goToSlide(feedIndex);
+        } else {
+            syncBottomDockToItem(null);
+        }
     }
 
     function closeFeedMode() {
