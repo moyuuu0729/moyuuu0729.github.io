@@ -25,7 +25,8 @@
         playbackRate: 1.0,
         customListSelector: '',
         listMode: 'page', // 'page' | 'deep'
-        drawerTopTab: 'player' // 'player' | 'library'
+        drawerTopTab: 'player', // 'player' | 'library'
+        quickTags: ['耳語', '舔耳', '掏耳', '哄睡', '中文', '日文', '劇本', '催眠', '心跳', '雙人', '按摩', '雨聲', '角色扮演']
     };
 
     const AUDIO_EXT_RE = /\.(mp3|wav|flac|m4a|ogg|aac|opus|webm)(\?.*)?$/i;
@@ -1539,8 +1540,230 @@
         updateTabBadges();
     }
 
+    let autoTagsCache = { key: '', pool: [], shown: [] };
+
+    function shuffleArray(arr) {
+        const copy = arr.slice();
+        for (let i = copy.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        return copy;
+    }
+
+    function extractAutoTagsFromList(list, forceShuffle = false) {
+        const cacheKey = `${listMode}:${list.length}:${list[0]?.id || ''}:${list[list.length - 1]?.id || ''}`;
+        const SHOW_COUNT = 18;
+
+        if (autoTagsCache.key !== cacheKey) {
+            const freq = new Map();
+            const STOP_RE = /^(?:mp3|wav|flac|m4a|ogg|aac|opus|webm|asmr|audio|track|part|vol|cd|disc|ver|full|fix|new|目前資料夾|未分類|音檔|合集|音声|音頻|中文音声|\d+)$/i;
+
+            const addTerm = (raw, weight = 1) => {
+                const term = (raw || '').replace(/^[\s\-_—–·•|｜/\\.,!?！？:：]+|[\s\-_—–·•|｜/\\.,!?！？:：]+$/g, '').trim();
+                if (!term || term.length < 2 || term.length > 10) return;
+                if (/^\d+$/.test(term) || STOP_RE.test(term)) return;
+                freq.set(term, (freq.get(term) || 0) + weight);
+            };
+
+            for (const item of list) {
+                const title = (item.title || '').replace(AUDIO_EXT_RE, '');
+                const folder = item.folder || '';
+                const seenInItem = new Set();
+
+                const record = (raw, weight) => {
+                    const t = (raw || '').trim();
+                    const lower = t.toLowerCase();
+                    if (!t || seenInItem.has(lower)) return;
+                    seenInItem.add(lower);
+                    addTerm(t, weight);
+                };
+
+                // 1. 優先擷取括號內的標籤
+                const bracketRe = /[【\[「『（(]([^】\]」』）)]{2,10})[】\]」』）)]/g;
+                let m;
+                while ((m = bracketRe.exec(title)) !== null) {
+                    m[1].split(/[\s、,，/｜|・]+/).forEach(part => record(part, 3));
+                }
+
+                // 2. 擷取資料夾名稱
+                if (folder && folder !== '目前資料夾') {
+                    folder.split('/').forEach(seg => {
+                        const cleanSeg = seg.replace(/[【\[「『（(].*?[】\]」』）)]/g, '').trim();
+                        record(cleanSeg || seg, 2);
+                    });
+                }
+
+                // 3. 依分隔符號拆分標題片段
+                title.split(/[\s_\-—–·•/｜|、,，!！?？【】\[\]「」『』（）()]+/).forEach(tok => {
+                    if (tok.length >= 2 && tok.length <= 6) record(tok, 1);
+                });
+            }
+
+            const minScore = list.length >= 10 ? 2 : 1;
+            const candidates = Array.from(freq.entries())
+                .filter(([, score]) => score >= minScore)
+                .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
+                .slice(0, 120)
+                .map(([term]) => term);
+
+            const pool = candidates.map(term => {
+                const lower = term.toLowerCase();
+                let count = 0;
+                for (const item of list) {
+                    if ((item.title || '').toLowerCase().includes(lower) || (item.folder || '').toLowerCase().includes(lower)) {
+                        count++;
+                    }
+                }
+                return { term, count };
+            }).filter(x => x.count > 0);
+
+            autoTagsCache = {
+                key: cacheKey,
+                pool,
+                shown: pool.slice(0, SHOW_COUNT)
+            };
+        }
+
+        if (forceShuffle && autoTagsCache.pool.length > 0) {
+            const prevSet = new Set(autoTagsCache.shown.map(x => x.term));
+            const fresh = autoTagsCache.pool.filter(x => !prevSet.has(x.term));
+            if (fresh.length >= SHOW_COUNT) {
+                autoTagsCache.shown = shuffleArray(fresh).slice(0, SHOW_COUNT);
+            } else {
+                const rest = shuffleArray(autoTagsCache.pool.filter(x => prevSet.has(x.term)));
+                autoTagsCache.shown = shuffleArray(fresh).concat(rest).slice(0, SHOW_COUNT);
+            }
+        }
+
+        return autoTagsCache.shown;
+    }
+
+    function renderTagBar(forceShuffle = false) {
+        if (!ui.tagBar) return;
+        const activeList = getActiveList();
+        const currentKw = getLiveSearchKeyword();
+        const autoTags = extractAutoTagsFromList(activeList, forceShuffle);
+
+        ui.tagBar.innerHTML = '';
+        const frag = document.createDocumentFragment();
+
+        // 1. 隨機抽一首直接播放
+        const randBtn = document.createElement('button');
+        randBtn.type = 'button';
+        randBtn.className = 'tag-pill random';
+        randBtn.textContent = '🎲 隨機聽';
+        randBtn.addEventListener('click', () => {
+            if (!activeList.length) {
+                showToast('目前清單沒有可播放的音檔');
+                return;
+            }
+            const pick = activeList[Math.floor(Math.random() * activeList.length)];
+            playTrack(pick, listMode, null);
+            showToast(`🎲 隨機播放：${pick.title}`, 2400);
+        });
+        frag.appendChild(randBtn);
+
+        // 2. 重新生成一批新的推薦關鍵字
+        const refreshBtn = document.createElement('button');
+        refreshBtn.type = 'button';
+        refreshBtn.className = 'tag-pill';
+        refreshBtn.style.cssText = 'background:rgba(14,165,233,0.18);border-color:rgba(56,189,248,0.45);color:#bae6fd;';
+        refreshBtn.textContent = '🔄 換一批';
+        refreshBtn.addEventListener('click', () => {
+            if (!activeList.length) {
+                showToast('目前清單為空，無法生成關鍵字');
+                return;
+            }
+            renderTagBar(true);
+            ui.tagBar.scrollLeft = 0;
+        });
+        frag.appendChild(refreshBtn);
+
+        // 3. 自動從目前列表生成的關鍵字（再點一次可取消）
+        if (autoTags.length === 0) {
+            const hint = document.createElement('span');
+            hint.style.cssText = 'font-size:12px;color:#94a3b8;padding:0 4px;white-space:nowrap;';
+            hint.textContent = '掃描清單後將自動生成推薦關鍵字';
+            frag.appendChild(hint);
+        } else {
+            autoTags.forEach(({ term, count }) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `tag-pill${currentKw === term ? ' active' : ''}`;
+                btn.textContent = `#${term} (${count})`;
+                btn.addEventListener('click', () => {
+                    if (getLiveSearchKeyword() === term) {
+                        ui.searchInput.value = '';
+                        clearSearchPlayQueue();
+                    } else {
+                        ui.searchInput.value = term;
+                    }
+                    renderPlaylistUI();
+                });
+                frag.appendChild(btn);
+            });
+        }
+
+        ui.tagBar.appendChild(frag);
+    }
+
+    function renderTagBar() {
+        if (!ui.tagBar) return;
+        const activeList = getActiveList();
+        const currentKw = getLiveSearchKeyword();
+        const autoTags = extractAutoTagsFromList(activeList);
+
+        ui.tagBar.innerHTML = '';
+        const frag = document.createDocumentFragment();
+
+        // 1. 隨機抽一首直接播放
+        const randBtn = document.createElement('button');
+        randBtn.type = 'button';
+        randBtn.className = 'tag-pill random';
+        randBtn.textContent = '🎲 隨機聽';
+        randBtn.addEventListener('click', () => {
+            if (!activeList.length) {
+                showToast('目前清單沒有可播放的音檔');
+                return;
+            }
+            const pick = activeList[Math.floor(Math.random() * activeList.length)];
+            playTrack(pick, listMode, null);
+            showToast(`🎲 隨機播放：${pick.title}`, 2400);
+        });
+        frag.appendChild(randBtn);
+
+        // 2. 自動從目前列表生成的熱門關鍵字（再點一次可取消）
+        if (autoTags.length === 0) {
+            const hint = document.createElement('span');
+            hint.style.cssText = 'font-size:12px;color:#94a3b8;padding:0 4px;white-space:nowrap;';
+            hint.textContent = '掃描清單後將自動生成推薦關鍵字';
+            frag.appendChild(hint);
+        } else {
+            autoTags.forEach(({ term, count }) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `tag-pill${currentKw === term ? ' active' : ''}`;
+                btn.textContent = `#${term} (${count})`;
+                btn.addEventListener('click', () => {
+                    if (getLiveSearchKeyword() === term) {
+                        ui.searchInput.value = '';
+                        clearSearchPlayQueue();
+                    } else {
+                        ui.searchInput.value = term;
+                    }
+                    renderPlaylistUI();
+                });
+                frag.appendChild(btn);
+            });
+        }
+
+        ui.tagBar.appendChild(frag);
+    }
+
     function renderPlaylistUI() {
         if (!ui.listContainer) return;
+        renderTagBar();
         const activeList = getActiveList();
         const keyword = getLiveSearchKeyword();
         const entries = getFilteredSortedEntries(activeList, keyword);
@@ -2127,6 +2350,42 @@
         padding: 0 2px;
     }
 
+    .tag-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        padding: 2px 0;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    .tag-bar::-webkit-scrollbar { display: none; }
+    .tag-pill {
+        flex-shrink: 0;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(15, 23, 42, 0.72);
+        color: #cbd5e1;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.15s;
+    }
+    .tag-pill:hover { background: rgba(71, 85, 105, 0.9); color: #fff; }
+    .tag-pill.active {
+        background: linear-gradient(135deg, #ec4899, #8b5cf6);
+        border-color: transparent;
+        color: #fff;
+    }
+    .tag-pill.random {
+        background: rgba(245, 158, 11, 0.18);
+        border-color: rgba(251, 191, 36, 0.45);
+        color: #fde68a;
+    }
+
     .list-container {
         flex: 1;
         overflow-y: auto;
@@ -2323,6 +2582,7 @@
                 <input type="text" class="search-input" id="searchInput" placeholder="搜尋曲目標題或資料夾（支援空白多關鍵字，依相關度連播）...">
                 <button class="clear-search-btn hidden" id="clearSearchBtn" title="清除搜尋">✕</button>
             </div>
+            <div class="tag-bar" id="tagBar"></div>
             <div class="search-hint hidden" id="searchHint"></div>
         </div>
         <div class="list-container" id="listContainer"></div>
@@ -2388,7 +2648,8 @@
             searchInput: $('searchInput'),
             clearSearchBtn: $('clearSearchBtn'),
             searchHint: $('searchHint'),
-            listContainer: $('listContainer')
+            listContainer: $('listContainer'),
+            tagBar: $('tagBar')
         };
 
         const loopLabels = { list: '🔁 列表', single: '🔂 單曲', none: '➡️ 單次' };
