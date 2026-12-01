@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Asmrgay 自訂強化播放器 (進退5秒 + 大標題列表 + 子資料夾斷點續掃 + 自動標題分類)
+// @name         Asmrgay 自訂強化播放器 (進退5秒 + 大標題列表 + 子資料夾斷點續掃 + 自動分類與管理後台)
 // @namespace    https://www.asmrgay.com/
-// @version      2.5.0
-// @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援列表抽屜內建雙分頁（播放器／清單與掃描）、標題自動偵測五大分類下拉選單、子資料夾斷點續掃與獨立儲存、搜尋相關度排序連播、進退5秒、倍速與睡眠定時。
+// @version      2.6.0
+// @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援列表抽屜雙分頁、標題自動偵測五大分類、小分類管理後台（改名/合併/搬移/置頂/多選刪除/回收桶/備份）、子資料夾斷點續掃與搜尋相關度連播。
 // @match        https://www.asmrgay.com/*
 // @match        https://asmrgay.com/*
 // @run-at       document-start
@@ -17,6 +17,7 @@
     const STORAGE_KEY = 'asmrgay_custom_player_cfg_v2';
     const DEEP_LIST_STORAGE_KEY = 'asmrgay_deep_playlist_v1';
     const SCAN_STATE_STORAGE_KEY = 'asmrgay_scan_checkpoint_v1';
+    const CAT_CUSTOM_STORAGE_KEY = 'asmrgay_cat_custom_v1';
 
     const DEFAULT_CFG = {
         minimized: false,
@@ -28,6 +29,14 @@
         drawerTopTab: 'player' // 'player' | 'library'
     };
 
+    const DEFAULT_CAT_CUSTOM = {
+        deleted: [],     // [{ key, term, displayLabel, groupId, deletedAt, isCustom?, customData? }]
+        moves: {},       // { [termLower]: targetGroupId }
+        renames: {},     // { [sourceTermLower]: targetDisplayLabel }
+        pinned: [],      // ['groupId::displayLabelLower']
+        customItems: []  // [{ id, groupId, label, keywords: string[] }]
+    };
+
     const AUDIO_EXT_RE = /\.(mp3|wav|flac|m4a|ogg|aac|opus|webm)(\?.*)?$/i;
     const SKIP_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp|svg|ico|txt|lrc|vtt|srt|pdf|zip|rar|7z|tar|gz|css|js|json|xml|mp4|mkv|avi|mov)(\?.*)?$/i;
 
@@ -35,6 +44,8 @@
     const SCAN_BATCH_FOLDERS = 300;
 
     let cfg = loadConfig();
+    let catCustom = loadCatCustom();
+    let catCustomRevision = 0;
     let currentMedia = null;
 
     let pagePlaylist = [];
@@ -53,6 +64,12 @@
     let selectedCatGroup = '';
     let selectedCatSub = '';
     let autoCatCache = { key: '', groups: [] };
+
+    // 管理後台狀態
+    let mgrTab = 'list'; // 'list' | 'add' | 'trash' | 'backup'
+    let mgrGroupFilter = '';
+    let mgrSearchKw = '';
+    let mgrSelectedKeys = new Set(); // Set of `${groupId}::${mergeKey}`
 
     let isSeeking = false;
     let isPickingMode = false;
@@ -76,6 +93,41 @@
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
         } catch {}
+    }
+
+    function normalizeCatCustom(raw) {
+        const obj = raw && typeof raw === 'object' ? raw : {};
+        return {
+            deleted: Array.isArray(obj.deleted) ? obj.deleted.filter(d => d && d.key) : [],
+            moves: obj.moves && typeof obj.moves === 'object' && !Array.isArray(obj.moves) ? Object.assign({}, obj.moves) : {},
+            renames: obj.renames && typeof obj.renames === 'object' && !Array.isArray(obj.renames) ? Object.assign({}, obj.renames) : {},
+            pinned: Array.isArray(obj.pinned) ? obj.pinned.filter(p => typeof p === 'string') : [],
+            customItems: Array.isArray(obj.customItems)
+                ? obj.customItems.filter(c => c && c.id && c.groupId && c.label).map(c => ({
+                    id: String(c.id),
+                    groupId: String(c.groupId),
+                    label: String(c.label),
+                    keywords: Array.isArray(c.keywords) && c.keywords.length ? c.keywords.map(String) : [String(c.label)]
+                }))
+                : []
+        };
+    }
+
+    function loadCatCustom() {
+        try {
+            return normalizeCatCustom(JSON.parse(localStorage.getItem(CAT_CUSTOM_STORAGE_KEY) || 'null'));
+        } catch {
+            return normalizeCatCustom(null);
+        }
+    }
+
+    function saveCatCustom() {
+        catCustomRevision++;
+        try {
+            localStorage.setItem(CAT_CUSTOM_STORAGE_KEY, JSON.stringify(catCustom));
+        } catch {
+            showToast('⚠️ 分類設定儲存失敗（瀏覽器空間不足）');
+        }
     }
 
     function makeTrackId(item, fallbackIdx = 0) {
@@ -293,7 +345,7 @@
     }
 
     // ==========================================
-    // 2. 搜尋相關度排序 & 標題自動分類引擎
+    // 2. 搜尋相關度排序 & 標題自動分類引擎（含後台自訂規則）
     // ==========================================
     const GRAMMAR_STOP_RE = /^(?:的|了|是|在|我|你|他|她|它|和|與|与|之|也|都|就|很|會|会|被|把|讓|让|給|给|到|從|从|對|对|為|为|一個|一个|這個|这个|那個|那个|什麼|什么|怎麼|怎么|自己|我們|我们|你們|你们|他們|他们|mp3|wav|flac|m4a|ogg|aac|opus|webm|asmr|audio|track|part|vol|cd|disc|ver|full|fix|new|cv|up|by|聲優|声优|作者|出品|漢化|汉化|翻譯|翻译|字幕|無損|无损|完整版|合集|音声|音頻|音频|rj\d+|bj\d+|vj\d+|\d+)$/i;
 
@@ -341,7 +393,7 @@
     }
 
     function buildAutoCategorizedIndex(list) {
-        const cacheKey = `${listMode}:${list.length}:${list[0]?.id || ''}:${list[list.length - 1]?.id || ''}`;
+        const cacheKey = `${listMode}:${catCustomRevision}:${list.length}:${list[0]?.id || ''}:${list[list.length - 1]?.id || ''}`;
         if (autoCatCache.key === cacheKey) return autoCatCache.groups;
 
         const folderExclude = new Set();
@@ -354,13 +406,21 @@
             }
         }
 
-        const buckets = CATEGORY_RULES.map((rule) => ({
-            id: rule.id,
-            label: rule.label,
-            matchRe: rule.matchRe,
-            trackSet: new Set(),
-            subMap: new Map()
-        }));
+        const deletedSet = new Set(catCustom.deleted.map(d => d.key.toLowerCase()));
+        const pinnedSet = new Set(catCustom.pinned.map(p => p.toLowerCase()));
+
+        const bucketMap = new Map();
+        const buckets = CATEGORY_RULES.map((rule) => {
+            const b = {
+                id: rule.id,
+                label: rule.label,
+                matchRe: rule.matchRe,
+                trackSet: new Set(),
+                subMap: new Map() // mergeKeyLower -> { term, mergeKey, set: Set, sourceTerms: Set, customIds: Set, isPinned }
+            };
+            bucketMap.set(rule.id, b);
+            return b;
+        });
 
         const cleanWord = (raw) => {
             const w = (raw || '').replace(/^[\s\-_—–·•|｜/\\.,!?！？:：]+|[\s\-_—–·•|｜/\\.,!?！？:：]+$/g, '').trim();
@@ -371,15 +431,50 @@
             return w;
         };
 
-        const addToBucket = (bucket, term, trackIdx) => {
-            const lower = term.toLowerCase();
-            bucket.trackSet.add(trackIdx);
-            if (!bucket.subMap.has(lower)) {
-                bucket.subMap.set(lower, { term, set: new Set() });
+        const addToBucket = (bucket, rawTerm, trackIdx, customId = '') => {
+            const rawLower = rawTerm.toLowerCase();
+            if (!customId && deletedSet.has(rawLower)) return;
+
+            const displayLabel = catCustom.renames[rawLower] || rawTerm;
+            const mergeKey = displayLabel.toLowerCase();
+            if (!customId && deletedSet.has(mergeKey)) return;
+
+            if (typeof trackIdx === 'number') {
+                bucket.trackSet.add(trackIdx);
             }
-            bucket.subMap.get(lower).set.add(trackIdx);
+
+            if (!bucket.subMap.has(mergeKey)) {
+                bucket.subMap.set(mergeKey, {
+                    term: displayLabel,
+                    mergeKey,
+                    set: new Set(),
+                    sourceTerms: new Set(),
+                    customIds: new Set(),
+                    isPinned: pinnedSet.has(`${bucket.id}::${mergeKey}`)
+                });
+            }
+            const entry = bucket.subMap.get(mergeKey);
+            if (typeof trackIdx === 'number') entry.set.add(trackIdx);
+            entry.sourceTerms.add(rawTerm);
+            if (customId) entry.customIds.add(customId);
         };
 
+        const assignCandidateToBuckets = (word, defaultRuleIds, trackIdx) => {
+            const wLower = word.toLowerCase();
+            if (deletedSet.has(wLower)) return;
+
+            const movedGroup = catCustom.moves[wLower];
+            if (movedGroup && bucketMap.has(movedGroup)) {
+                addToBucket(bucketMap.get(movedGroup), word, trackIdx);
+                return;
+            }
+            for (const gid of defaultRuleIds) {
+                const b = bucketMap.get(gid);
+                if (b) addToBucket(b, word, trackIdx);
+            }
+        };
+
+        // 1. 掃描全部音檔標題
         for (let i = 0; i < list.length; i++) {
             const rawTitle = (list[i].title || '')
                 .replace(AUDIO_EXT_RE, '')
@@ -404,10 +499,14 @@
             }
 
             for (const word of candidates) {
+                const matchedRuleIds = [];
                 for (const bucket of buckets) {
                     if (bucket.matchRe.test(word)) {
-                        addToBucket(bucket, word, i);
+                        matchedRuleIds.push(bucket.id);
                     }
+                }
+                if (matchedRuleIds.length > 0 || catCustom.moves[word.toLowerCase()]) {
+                    assignCandidateToBuckets(word, matchedRuleIds, i);
                 }
             }
 
@@ -416,23 +515,67 @@
                 let hit;
                 while ((hit = globalRe.exec(cleanTitle)) !== null) {
                     const w = cleanWord(hit[0]);
-                    if (w) addToBucket(bucket, w, i);
+                    if (w) assignCandidateToBuckets(w, [bucket.id], i);
                 }
             }
         }
 
+        // 2. 加入手動新增的自訂小分類
+        for (const cItem of catCustom.customItems) {
+            const targetGroup = catCustom.moves[cItem.label.toLowerCase()] || cItem.groupId;
+            const bucket = bucketMap.get(targetGroup);
+            if (!bucket) continue;
+
+            const kws = (cItem.keywords && cItem.keywords.length ? cItem.keywords : [cItem.label])
+                .map(k => k.trim().toLowerCase())
+                .filter(Boolean);
+
+            let matchedAny = false;
+            for (let i = 0; i < list.length; i++) {
+                const tLower = (list[i].title || '').toLowerCase();
+                if (kws.some(k => tLower.includes(k))) {
+                    addToBucket(bucket, cItem.label, i, cItem.id);
+                    matchedAny = true;
+                }
+            }
+            // 即使目前列表尚未命中，也保留自訂小分類讓使用者看得到與可管理
+            if (!matchedAny) {
+                addToBucket(bucket, cItem.label, null, cItem.id);
+            }
+        }
+
         const groups = buckets
-            .map((b) => ({
-                id: b.id,
-                label: b.label,
-                count: b.trackSet.size,
-                trackSet: b.trackSet,
-                subs: Array.from(b.subMap.values())
-                    .map((s) => ({ term: s.term, count: s.set.size, set: s.set }))
-                    .filter((s) => s.count >= 1)
-                    .sort((a, b2) => b2.count - a.count || a.term.localeCompare(b2.term, 'zh-Hant'))
-            }))
-            .filter((g) => g.count >= 1);
+            .map((b) => {
+                const subs = Array.from(b.subMap.values())
+                    .map((s) => ({
+                        groupId: b.id,
+                        groupLabel: b.label,
+                        term: s.term,
+                        mergeKey: s.mergeKey,
+                        compositeKey: `${b.id}::${s.mergeKey}`,
+                        count: s.set.size,
+                        set: s.set,
+                        sourceTerms: Array.from(s.sourceTerms),
+                        customIds: Array.from(s.customIds),
+                        isCustom: s.customIds.size > 0,
+                        isPinned: s.isPinned
+                    }))
+                    .filter((s) => s.count >= 1 || s.isCustom)
+                    .sort((a, b2) => {
+                        if (a.isPinned !== b2.isPinned) return a.isPinned ? -1 : 1;
+                        if (b2.count !== a.count) return b2.count - a.count;
+                        return a.term.localeCompare(b2.term, 'zh-Hant');
+                    });
+
+                return {
+                    id: b.id,
+                    label: b.label,
+                    count: b.trackSet.size,
+                    trackSet: b.trackSet,
+                    subs
+                };
+            })
+            .filter((g) => g.count >= 1 || g.subs.length > 0);
 
         autoCatCache = { key: cacheKey, groups };
         return groups;
@@ -481,14 +624,627 @@
         }
 
         if (selectedCatSub && !curGroup.subs.some((s) => s.term === selectedCatSub)) {
-            selectedCatSub = '';
+            const renamed = catCustom.renames[selectedCatSub.toLowerCase()];
+            if (renamed && curGroup.subs.some((s) => s.term === renamed)) {
+                selectedCatSub = renamed;
+            } else {
+                selectedCatSub = '';
+            }
         }
 
         ui.catSubSelect.disabled = false;
         ui.catSubSelect.innerHTML =
             `<option value="">全部 ${esc(curGroup.label)} (${curGroup.count})</option>` +
-            curGroup.subs.map((s) => `<option value="${esc(s.term)}">${esc(s.term)} (${s.count})</option>`).join('');
+            curGroup.subs.map((s) => {
+                const pinMark = s.isPinned ? '📌 ' : '';
+                return `<option value="${esc(s.term)}">${pinMark}${esc(s.term)} (${s.count})</option>`;
+            }).join('');
         ui.catSubSelect.value = selectedCatSub;
+    }
+
+    // ==========================================
+    // 2.5 小分類管理後台（改名 / 合併 / 搬移 / 置頂 / 多選刪除 / 回收桶 / 備份）
+    // ==========================================
+    function getAllFlatSubEntries() {
+        const groups = buildAutoCategorizedIndex(getActiveList());
+        const flat = [];
+        for (const g of groups) {
+            for (const s of g.subs) {
+                flat.push(s);
+            }
+        }
+        return flat;
+    }
+
+    function openCategoryManager(initialTab = 'list') {
+        if (!ui.catMgrBackdrop) return;
+        mgrTab = initialTab;
+        if (selectedCatGroup && !mgrGroupFilter) {
+            mgrGroupFilter = selectedCatGroup;
+        }
+        ui.catMgrBackdrop.classList.add('open');
+        renderCategoryManager();
+    }
+
+    function closeCategoryManager() {
+        if (!ui.catMgrBackdrop) return;
+        ui.catMgrBackdrop.classList.remove('open');
+        renderPlaylistUI();
+    }
+
+    function togglePinSub(subEntry) {
+        const key = `${subEntry.groupId}::${subEntry.mergeKey}`;
+        const idx = catCustom.pinned.findIndex(p => p.toLowerCase() === key.toLowerCase());
+        if (idx >= 0) {
+            catCustom.pinned.splice(idx, 1);
+            showToast(`已取消置頂「${subEntry.term}」`);
+        } else {
+            catCustom.pinned.push(key);
+            showToast(`📌 已置頂「${subEntry.term}」`);
+        }
+        saveCatCustom();
+        renderCategoryManager();
+    }
+
+    function renameSubEntry(subEntry) {
+        const nextRaw = prompt(`修改小分類名稱（輸入已存在的名稱可自動合併）：`, subEntry.term);
+        if (nextRaw === null) return;
+        const nextName = nextRaw.trim();
+        if (!nextName || nextName === subEntry.term) return;
+
+        // 從回收桶移除新名稱（避免改名後被舊刪除規則擋住）
+        catCustom.deleted = catCustom.deleted.filter(d => d.key.toLowerCase() !== nextName.toLowerCase());
+
+        // 更新自訂項目標籤
+        if (subEntry.customIds && subEntry.customIds.length > 0) {
+            for (const cid of subEntry.customIds) {
+                const cObj = catCustom.customItems.find(c => c.id === cid);
+                if (cObj) {
+                    if (!cObj.keywords.some(k => k.toLowerCase() === cObj.label.toLowerCase())) {
+                        cObj.keywords.push(cObj.label);
+                    }
+                    cObj.label = nextName;
+                }
+            }
+        }
+
+        // 更新自動偵測詞的改名對照
+        const allKeys = new Set([subEntry.term, ...subEntry.sourceTerms].map(s => s.toLowerCase()));
+        for (const k of allKeys) {
+            catCustom.renames[k] = nextName;
+        }
+        // 也更新過去已經指向舊名稱的別名鏈
+        for (const [k, v] of Object.entries(catCustom.renames)) {
+            if (v.toLowerCase() === subEntry.mergeKey) {
+                catCustom.renames[k] = nextName;
+            }
+        }
+
+        // 若原本有置頂，同步遷移置頂鍵值
+        const oldPinKey = `${subEntry.groupId}::${subEntry.mergeKey}`;
+        const newPinKey = `${subEntry.groupId}::${nextName.toLowerCase()}`;
+        const pinIdx = catCustom.pinned.findIndex(p => p.toLowerCase() === oldPinKey);
+        if (pinIdx >= 0) {
+            catCustom.pinned[pinIdx] = newPinKey;
+        }
+
+        if (selectedCatSub === subEntry.term) {
+            selectedCatSub = nextName;
+        }
+
+        mgrSelectedKeys.delete(subEntry.compositeKey);
+        saveCatCustom();
+        renderCategoryManager();
+        showToast(`✅ 已改名為「${nextName}」`);
+    }
+
+    function moveSubEntries(entries, targetGroupId) {
+        if (!entries.length || !targetGroupId) return;
+        const targetRule = CATEGORY_RULES.find(r => r.id === targetGroupId);
+        if (!targetRule) return;
+
+        for (const sub of entries) {
+            if (sub.groupId === targetGroupId) continue;
+
+            if (sub.customIds && sub.customIds.length > 0) {
+                for (const cid of sub.customIds) {
+                    const cObj = catCustom.customItems.find(c => c.id === cid);
+                    if (cObj) cObj.groupId = targetGroupId;
+                }
+            }
+
+            const allKeys = new Set([sub.term, ...sub.sourceTerms].map(s => s.toLowerCase()));
+            for (const k of allKeys) {
+                catCustom.moves[k] = targetGroupId;
+            }
+
+            const oldPin = `${sub.groupId}::${sub.mergeKey}`;
+            const pinIdx = catCustom.pinned.findIndex(p => p.toLowerCase() === oldPin);
+            if (pinIdx >= 0) {
+                catCustom.pinned[pinIdx] = `${targetGroupId}::${sub.mergeKey}`;
+            }
+        }
+
+        mgrSelectedKeys.clear();
+        saveCatCustom();
+        renderCategoryManager();
+        showToast(`↪️ 已移動至「${targetRule.label}」`);
+    }
+
+    function deleteSubEntries(entries) {
+        if (!entries.length) return;
+        const now = Date.now();
+        const existingDelKeys = new Set(catCustom.deleted.map(d => d.key.toLowerCase()));
+
+        for (const sub of entries) {
+            // 處理手動自訂項目
+            if (sub.customIds && sub.customIds.length > 0) {
+                for (const cid of sub.customIds) {
+                    const idx = catCustom.customItems.findIndex(c => c.id === cid);
+                    if (idx >= 0) {
+                        const [removedCustom] = catCustom.customItems.splice(idx, 1);
+                        const delKey = `custom:${removedCustom.id}`;
+                        if (!existingDelKeys.has(delKey)) {
+                            existingDelKeys.add(delKey);
+                            catCustom.deleted.unshift({
+                                key: delKey,
+                                term: removedCustom.label,
+                                displayLabel: removedCustom.label,
+                                groupId: removedCustom.groupId,
+                                deletedAt: now,
+                                isCustom: true,
+                                customData: removedCustom
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 處理自動偵測詞（包含合併後的來源詞）
+            const rawTerms = sub.sourceTerms && sub.sourceTerms.length ? sub.sourceTerms : [sub.term];
+            for (const raw of rawTerms) {
+                const k = raw.toLowerCase();
+                if (sub.isCustom && k === sub.mergeKey && sub.sourceTerms.length === 1) continue;
+                if (!existingDelKeys.has(k)) {
+                    existingDelKeys.add(k);
+                    catCustom.deleted.unshift({
+                        key: k,
+                        term: raw,
+                        displayLabel: sub.term,
+                        groupId: sub.groupId,
+                        deletedAt: now
+                    });
+                }
+            }
+
+            // 清除置頂狀態
+            const pinKey = `${sub.groupId}::${sub.mergeKey}`;
+            catCustom.pinned = catCustom.pinned.filter(p => p.toLowerCase() !== pinKey);
+
+            if (selectedCatSub === sub.term) {
+                selectedCatSub = '';
+            }
+        }
+
+        mgrSelectedKeys.clear();
+        saveCatCustom();
+        renderCategoryManager();
+        showToast(`🗑 已刪除 ${entries.length} 個小分類（可至回收桶還原）`);
+    }
+
+    function mergeSelectedSubEntries(entries) {
+        if (entries.length < 2) {
+            showToast('請至少勾選 2 個小分類再合併');
+            return;
+        }
+        const defaultName = entries[0].term;
+        const targetGroupId = entries[0].groupId;
+        const input = prompt(`將已勾選的 ${entries.length} 個小分類合併為同一個名稱：`, defaultName);
+        if (input === null) return;
+        const mergedName = input.trim();
+        if (!mergedName) return;
+
+        catCustom.deleted = catCustom.deleted.filter(d => d.key.toLowerCase() !== mergedName.toLowerCase());
+
+        const collectedCustomKeywords = new Set();
+        const customIdsToRemove = new Set();
+
+        for (const sub of entries) {
+            if (sub.customIds && sub.customIds.length > 0) {
+                for (const cid of sub.customIds) {
+                    const cObj = catCustom.customItems.find(c => c.id === cid);
+                    if (cObj) {
+                        cObj.keywords.forEach(k => collectedCustomKeywords.add(k));
+                        collectedCustomKeywords.add(cObj.label);
+                        customIdsToRemove.add(cid);
+                    }
+                }
+            }
+
+            const allTerms = new Set([sub.term, ...sub.sourceTerms]);
+            for (const raw of allTerms) {
+                const k = raw.toLowerCase();
+                catCustom.renames[k] = mergedName;
+                if (sub.groupId !== targetGroupId) {
+                    catCustom.moves[k] = targetGroupId;
+                }
+            }
+        }
+
+        if (customIdsToRemove.size > 0) {
+            catCustom.customItems = catCustom.customItems.filter(c => !customIdsToRemove.has(c.id));
+            catCustom.customItems.push({
+                id: `c_${Date.now().toString(36)}`,
+                groupId: targetGroupId,
+                label: mergedName,
+                keywords: Array.from(collectedCustomKeywords)
+            });
+        }
+
+        mgrSelectedKeys.clear();
+        saveCatCustom();
+        renderCategoryManager();
+        showToast(`🔗 已合併為「${mergedName}」`);
+    }
+
+    function renderCategoryManager() {
+        if (!ui.catMgrBody) return;
+
+        const allEntries = getAllFlatSubEntries();
+        const validCompositeSet = new Set(allEntries.map(e => e.compositeKey));
+        for (const k of Array.from(mgrSelectedKeys)) {
+            if (!validCompositeSet.has(k)) mgrSelectedKeys.delete(k);
+        }
+
+        if (ui.mgrTabListBtn) ui.mgrTabListBtn.textContent = `📋 分類列表 (${allEntries.length})`;
+        if (ui.mgrTabTrashBtn) ui.mgrTabTrashBtn.textContent = `🗑️ 回收桶 (${catCustom.deleted.length})`;
+
+        [ui.mgrTabListBtn, ui.mgrTabAddBtn, ui.mgrTabTrashBtn, ui.mgrTabBackupBtn].forEach(btn => {
+            if (btn) btn.classList.toggle('active', btn.dataset.mgrTab === mgrTab);
+        });
+
+        const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+
+        // === 分頁 1：分類列表（單選/多選/改名/合併/搬移/置頂/刪除） ===
+        if (mgrTab === 'list') {
+            const kwLower = mgrSearchKw.trim().toLowerCase();
+            const filtered = allEntries.filter(e => {
+                if (mgrGroupFilter && e.groupId !== mgrGroupFilter) return false;
+                if (kwLower && !e.term.toLowerCase().includes(kwLower) && !e.sourceTerms.some(s => s.toLowerCase().includes(kwLower))) {
+                    return false;
+                }
+                return true;
+            });
+
+            const selectedEntries = allEntries.filter(e => mgrSelectedKeys.has(e.compositeKey));
+            const allFilteredSelected = filtered.length > 0 && filtered.every(e => mgrSelectedKeys.has(e.compositeKey));
+
+            ui.catMgrBody.innerHTML = `
+                <div class="mgr-filter-bar">
+                    <select class="cat-select" id="mgrGroupSelect">
+                        <option value="">📂 全部大分類 (${allEntries.length})</option>
+                        ${CATEGORY_RULES.map(r => `<option value="${r.id}">${r.label}</option>`).join('')}
+                    </select>
+                    <input type="text" class="search-input" id="mgrSearchInput" placeholder="搜尋小分類名稱..." value="${esc(mgrSearchKw)}">
+                </div>
+
+                <div class="mgr-batch-bar">
+                    <button type="button" class="chip-btn" id="mgrSelectAllBtn">${allFilteredSelected ? '☑️ 取消全選' : '⬜ 全選目前'}</button>
+                    <button type="button" class="chip-btn" id="mgrMergeBtn" ${selectedEntries.length < 2 ? 'disabled' : ''}>🔗 合併 (${selectedEntries.length})</button>
+                    <select class="cat-select mgr-move-select" id="mgrBatchMoveSelect" ${selectedEntries.length === 0 ? 'disabled' : ''}>
+                        <option value="">↪️ 批量搬移 (${selectedEntries.length})</option>
+                        ${CATEGORY_RULES.map(r => `<option value="${r.id}">移至 ${r.label}</option>`).join('')}
+                    </select>
+                    <button type="button" class="chip-btn danger-btn" id="mgrBatchDelBtn" ${selectedEntries.length === 0 ? 'disabled' : ''}>🗑 刪除 (${selectedEntries.length})</button>
+                </div>
+
+                <div class="mgr-list" id="mgrItemList"></div>
+            `;
+
+            const groupSel = ui.catMgrBody.querySelector('#mgrGroupSelect');
+            groupSel.value = mgrGroupFilter;
+            groupSel.addEventListener('change', () => {
+                mgrGroupFilter = groupSel.value;
+                renderCategoryManager();
+            });
+
+            const searchInp = ui.catMgrBody.querySelector('#mgrSearchInput');
+            searchInp.addEventListener('input', () => {
+                mgrSearchKw = searchInp.value;
+                renderCategoryManager();
+                const newInp = ui.catMgrBody.querySelector('#mgrSearchInput');
+                if (newInp) {
+                    newInp.focus();
+                    newInp.setSelectionRange(newInp.value.length, newInp.value.length);
+                }
+            });
+
+            ui.catMgrBody.querySelector('#mgrSelectAllBtn').addEventListener('click', () => {
+                if (allFilteredSelected) {
+                    filtered.forEach(e => mgrSelectedKeys.delete(e.compositeKey));
+                } else {
+                    filtered.forEach(e => mgrSelectedKeys.add(e.compositeKey));
+                }
+                renderCategoryManager();
+            });
+
+            ui.catMgrBody.querySelector('#mgrMergeBtn').addEventListener('click', () => {
+                mergeSelectedSubEntries(selectedEntries);
+            });
+
+            const batchMoveSel = ui.catMgrBody.querySelector('#mgrBatchMoveSelect');
+            batchMoveSel.addEventListener('change', () => {
+                if (batchMoveSel.value) {
+                    moveSubEntries(selectedEntries, batchMoveSel.value);
+                }
+            });
+
+            ui.catMgrBody.querySelector('#mgrBatchDelBtn').addEventListener('click', () => {
+                deleteSubEntries(selectedEntries);
+            });
+
+            const listEl = ui.catMgrBody.querySelector('#mgrItemList');
+            if (filtered.length === 0) {
+                listEl.innerHTML = '<div class="empty-tip">目前沒有符合條件的小分類</div>';
+                return;
+            }
+
+            const frag = document.createDocumentFragment();
+            filtered.forEach((sub) => {
+                const row = document.createElement('div');
+                const checked = mgrSelectedKeys.has(sub.compositeKey);
+                row.className = `mgr-row${checked ? ' selected' : ''}`;
+
+                const aliasInfo = sub.sourceTerms.filter(s => s !== sub.term);
+                const subTagHtml = sub.isCustom
+                    ? '<span class="mgr-tag custom">自訂</span>'
+                    : (aliasInfo.length > 0 ? `<span class="mgr-tag alias" title="包含原詞：${esc(aliasInfo.join(', '))}">含 ${aliasInfo.length} 詞</span>` : '');
+
+                row.innerHTML = `
+                    <input type="checkbox" class="mgr-chk" ${checked ? 'checked' : ''}>
+                    <button type="button" class="mgr-icon-btn pin${sub.isPinned ? ' active' : ''}" title="${sub.isPinned ? '取消置頂' : '置頂到最上方'}">📌</button>
+                    <div class="mgr-info">
+                        <div class="mgr-title-line">
+                            <span class="mgr-grp-badge">${esc(sub.groupLabel)}</span>
+                            <span class="mgr-term">${esc(sub.term)}</span>
+                            <span class="mgr-cnt">(${sub.count})</span>
+                            ${subTagHtml}
+                        </div>
+                    </div>
+                    <div class="mgr-row-actions">
+                        <button type="button" class="chip-btn mgr-act-rename">✏️ 改名</button>
+                        <select class="cat-select mgr-row-move" title="移動到其他大分類">
+                            <option value="">↪️ 移動</option>
+                            ${CATEGORY_RULES.filter(r => r.id !== sub.groupId).map(r => `<option value="${r.id}">${r.label}</option>`).join('')}
+                        </select>
+                        <button type="button" class="chip-btn danger-btn mgr-act-del" title="刪除此小分類">🗑</button>
+                    </div>
+                `;
+
+                const chk = row.querySelector('.mgr-chk');
+                chk.addEventListener('change', () => {
+                    if (chk.checked) mgrSelectedKeys.add(sub.compositeKey);
+                    else mgrSelectedKeys.delete(sub.compositeKey);
+                    renderCategoryManager();
+                });
+
+                row.querySelector('.mgr-info').addEventListener('click', () => {
+                    if (mgrSelectedKeys.has(sub.compositeKey)) mgrSelectedKeys.delete(sub.compositeKey);
+                    else mgrSelectedKeys.add(sub.compositeKey);
+                    renderCategoryManager();
+                });
+
+                row.querySelector('.pin').addEventListener('click', () => togglePinSub(sub));
+                row.querySelector('.mgr-act-rename').addEventListener('click', () => renameSubEntry(sub));
+                row.querySelector('.mgr-row-move').addEventListener('change', (e) => {
+                    if (e.target.value) moveSubEntries([sub], e.target.value);
+                });
+                row.querySelector('.mgr-act-del').addEventListener('click', () => deleteSubEntries([sub]));
+
+                frag.appendChild(row);
+            });
+            listEl.appendChild(frag);
+            return;
+        }
+
+        // === 分頁 2：手動新增小分類 ===
+        if (mgrTab === 'add') {
+            ui.catMgrBody.innerHTML = `
+                <div class="mgr-card">
+                    <div class="mgr-field">
+                        <label>1. 選擇所屬大分類</label>
+                        <select class="cat-select" id="mgrAddGroup">
+                            ${CATEGORY_RULES.map(r => `<option value="${r.id}">${r.label}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="mgr-field">
+                        <label>2. 小分類名稱（顯示在下拉選單的名稱）</label>
+                        <input type="text" class="search-input" id="mgrAddLabel" placeholder="例如：健身房、催眠指導、年下攻...">
+                    </div>
+                    <div class="mgr-field">
+                        <label>3. 標題匹配關鍵字（選填，多個請用逗號分隔；留空則自動匹配上方名稱）</label>
+                        <input type="text" class="search-input" id="mgrAddKeywords" placeholder="例如：健身房, 重訓, 教練">
+                    </div>
+                    <button type="button" class="chip-btn active" id="mgrAddSubmitBtn" style="padding:10px 14px;font-size:13.5px;font-weight:700;">➕ 新增小分類並立即套用</button>
+                </div>
+
+                <div class="mgr-section-title">目前已手動新增的自訂分類 (${catCustom.customItems.length})</div>
+                <div class="mgr-list" id="mgrCustomList"></div>
+            `;
+
+            if (mgrGroupFilter) {
+                ui.catMgrBody.querySelector('#mgrAddGroup').value = mgrGroupFilter;
+            }
+
+            ui.catMgrBody.querySelector('#mgrAddSubmitBtn').addEventListener('click', () => {
+                const groupId = ui.catMgrBody.querySelector('#mgrAddGroup').value;
+                const label = ui.catMgrBody.querySelector('#mgrAddLabel').value.trim();
+                const kwRaw = ui.catMgrBody.querySelector('#mgrAddKeywords').value.trim();
+
+                if (!label) {
+                    showToast('請輸入小分類名稱');
+                    return;
+                }
+
+                const keywords = kwRaw
+                    ? kwRaw.split(/[,，/｜|]+/).map(s => s.trim()).filter(Boolean)
+                    : [label];
+
+                catCustom.deleted = catCustom.deleted.filter(d => d.key.toLowerCase() !== label.toLowerCase());
+                catCustom.customItems.unshift({
+                    id: `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                    groupId,
+                    label,
+                    keywords
+                });
+
+                saveCatCustom();
+                showToast(`✅ 已新增小分類「${label}」`);
+                mgrTab = 'list';
+                mgrGroupFilter = groupId;
+                renderCategoryManager();
+            });
+
+            const cList = ui.catMgrBody.querySelector('#mgrCustomList');
+            if (catCustom.customItems.length === 0) {
+                cList.innerHTML = '<div class="empty-tip">尚未手動新增任何自訂小分類</div>';
+            } else {
+                catCustom.customItems.forEach((cItem) => {
+                    const rule = CATEGORY_RULES.find(r => r.id === cItem.groupId);
+                    const row = document.createElement('div');
+                    row.className = 'mgr-row';
+                    row.innerHTML = `
+                        <div class="mgr-info">
+                            <div class="mgr-title-line">
+                                <span class="mgr-grp-badge">${esc(rule ? rule.label : cItem.groupId)}</span>
+                                <span class="mgr-term">${esc(cItem.label)}</span>
+                            </div>
+                            <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">匹配詞：${esc(cItem.keywords.join('、'))}</div>
+                        </div>
+                        <button type="button" class="chip-btn danger-btn">🗑 移除</button>
+                    `;
+                    row.querySelector('button').addEventListener('click', () => {
+                        catCustom.customItems = catCustom.customItems.filter(x => x.id !== cItem.id);
+                        saveCatCustom();
+                        renderCategoryManager();
+                        showToast(`已移除「${cItem.label}」`);
+                    });
+                    cList.appendChild(row);
+                });
+            }
+            return;
+        }
+
+        // === 分頁 3：回收桶（還原已刪除小分類） ===
+        if (mgrTab === 'trash') {
+            ui.catMgrBody.innerHTML = `
+                <div class="mgr-batch-bar" style="justify-content:space-between;">
+                    <span style="font-size:12.5px;color:#cbd5e1;">已隱藏/刪除 ${catCustom.deleted.length} 個小分類</span>
+                    <button type="button" class="chip-btn scan-btn" id="mgrRestoreAllBtn" ${catCustom.deleted.length === 0 ? 'disabled' : ''}>↩️ 全部還原</button>
+                </div>
+                <div class="mgr-list" id="mgrTrashList"></div>
+            `;
+
+            ui.catMgrBody.querySelector('#mgrRestoreAllBtn').addEventListener('click', () => {
+                for (const d of catCustom.deleted) {
+                    if (d.isCustom && d.customData) {
+                        catCustom.customItems.push(d.customData);
+                    }
+                }
+                catCustom.deleted = [];
+                saveCatCustom();
+                renderCategoryManager();
+                showToast('↩️ 已還原所有已刪除的小分類');
+            });
+
+            const tList = ui.catMgrBody.querySelector('#mgrTrashList');
+            if (catCustom.deleted.length === 0) {
+                tList.innerHTML = '<div class="empty-tip">回收桶目前是空的</div>';
+                return;
+            }
+
+            catCustom.deleted.forEach((delItem, idx) => {
+                const rule = CATEGORY_RULES.find(r => r.id === delItem.groupId);
+                const row = document.createElement('div');
+                row.className = 'mgr-row';
+                row.innerHTML = `
+                    <div class="mgr-info">
+                        <div class="mgr-title-line">
+                            <span class="mgr-grp-badge">${esc(rule ? rule.label : '')}</span>
+                            <span class="mgr-term">${esc(delItem.term)}</span>
+                            ${delItem.isCustom ? '<span class="mgr-tag custom">自訂</span>' : ''}
+                        </div>
+                    </div>
+                    <button type="button" class="chip-btn scan-btn">↩️ 還原</button>
+                `;
+                row.querySelector('button').addEventListener('click', () => {
+                    const [restored] = catCustom.deleted.splice(idx, 1);
+                    if (restored && restored.isCustom && restored.customData) {
+                        catCustom.customItems.push(restored.customData);
+                    }
+                    saveCatCustom();
+                    renderCategoryManager();
+                    showToast(`↩️ 已還原「${delItem.term}」`);
+                });
+                tList.appendChild(row);
+            });
+            return;
+        }
+
+        // === 分頁 4：備份與匯入 ===
+        if (mgrTab === 'backup') {
+            const exportedJson = JSON.stringify(catCustom, null, 2);
+            ui.catMgrBody.innerHTML = `
+                <div class="mgr-card">
+                    <div style="font-size:13px;color:#cbd5e1;line-height:1.6;">
+                        可將你整理好的改名、合併、搬移、置頂、自訂與刪除紀錄匯出備份，或貼上備份碼還原。
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" class="chip-btn scan-btn" id="mgrCopyBackupBtn">📋 複製備份碼</button>
+                        <button type="button" class="chip-btn active" id="mgrImportBackupBtn">📥 匯入並覆蓋設定</button>
+                        <button type="button" class="chip-btn danger-btn" id="mgrResetAllBtn">⚠️ 重設所有分類編輯</button>
+                    </div>
+                    <textarea class="mgr-textarea" id="mgrBackupArea">${esc(exportedJson)}</textarea>
+                </div>
+            `;
+
+            const area = ui.catMgrBody.querySelector('#mgrBackupArea');
+
+            ui.catMgrBody.querySelector('#mgrCopyBackupBtn').addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(area.value);
+                    showToast('📋 已複製分類設定備份碼');
+                } catch {
+                    area.select();
+                    document.execCommand('copy');
+                    showToast('📋 已複製分類設定備份碼');
+                }
+            });
+
+            ui.catMgrBody.querySelector('#mgrImportBackupBtn').addEventListener('click', () => {
+                try {
+                    const parsed = JSON.parse(area.value);
+                    catCustom = normalizeCatCustom(parsed);
+                    mgrSelectedKeys.clear();
+                    saveCatCustom();
+                    renderCategoryManager();
+                    showToast('✅ 已成功匯入分類設定');
+                } catch {
+                    showToast('⚠️ 備份碼格式錯誤，請確認貼上完整的 JSON 內容');
+                }
+            });
+
+            ui.catMgrBody.querySelector('#mgrResetAllBtn').addEventListener('click', () => {
+                if (!confirm('確定要清除所有改名、合併、搬移、自訂與刪除紀錄，恢復為預設自動分類嗎？')) return;
+                catCustom = normalizeCatCustom(null);
+                selectedCatGroup = '';
+                selectedCatSub = '';
+                mgrSelectedKeys.clear();
+                saveCatCustom();
+                renderCategoryManager();
+                showToast('已重設所有分類編輯');
+            });
+        }
     }
 
     function scoreSearchMatch(item, rawKeyword) {
@@ -1880,7 +2636,7 @@
         top: 18px;
         left: 50%;
         transform: translateX(-50%) translateY(-16px);
-        background: rgba(15, 23, 42, 0.95);
+        background: rgba(15, 23, 42, 0.96);
         color: #f8fafc;
         border: 1px solid rgba(148, 163, 184, 0.28);
         padding: 10px 18px;
@@ -1892,7 +2648,7 @@
         pointer-events: none;
         max-width: 90vw;
         text-align: center;
-        z-index: 30;
+        z-index: 60;
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -1992,9 +2748,10 @@
         font-size: 12px;
         cursor: pointer;
         white-space: nowrap;
-        transition: background 0.15s;
+        transition: background 0.15s, opacity 0.15s;
     }
-    .chip-btn:hover { background: rgba(71, 85, 105, 0.95); }
+    .chip-btn:hover:not(:disabled) { background: rgba(71, 85, 105, 0.95); }
+    .chip-btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .chip-btn.active { background: #be185d; border-color: #f472b6; color: #fff; }
     .chip-btn.scan-btn {
         background: rgba(14, 165, 233, 0.22);
@@ -2002,7 +2759,7 @@
         color: #e0f2fe;
         font-weight: 600;
     }
-    .chip-btn.scan-btn:hover { background: rgba(14, 165, 233, 0.4); }
+    .chip-btn.scan-btn:hover:not(:disabled) { background: rgba(14, 165, 233, 0.4); }
     .chip-btn.scan-btn.active {
         background: #dc2626;
         border-color: #f87171;
@@ -2013,7 +2770,7 @@
         border-color: rgba(248, 113, 113, 0.45);
         color: #fecaca;
     }
-    .chip-btn.danger-btn:hover { background: rgba(220, 38, 38, 0.42); }
+    .chip-btn.danger-btn:hover:not(:disabled) { background: rgba(220, 38, 38, 0.42); }
 
     .progress-row {
         display: flex;
@@ -2175,7 +2932,6 @@
     .drawer-title { font-size: 15.5px; font-weight: 700; color: #f8fafc; }
     .drawer-count { font-size: 12px; color: #94a3b8; margin-left: 6px; font-weight: 400; }
 
-    /* 抽屜上半部主分頁 */
     .drawer-main-tabs {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -2202,7 +2958,6 @@
         box-shadow: 0 3px 10px rgba(236, 72, 153, 0.32);
     }
 
-    /* 第 1 頁：內嵌播放器 */
     .drawer-player-pane {
         display: flex;
         flex-direction: column;
@@ -2234,15 +2989,10 @@
         gap: 5px;
         flex-shrink: 0;
     }
-    .drawer-player-pane .ctrl-btn {
-        height: 36px;
-        padding: 0 10px;
-        font-size: 13px;
-    }
+    .drawer-player-pane .ctrl-btn { height: 36px; padding: 0 10px; font-size: 13px; }
     .drawer-player-pane .ctrl-btn.seek { min-width: 56px; }
     .drawer-player-pane .ctrl-btn.play { width: 42px; height: 42px; font-size: 16px; }
 
-    /* 第 2 頁：清單與掃描 */
     .drawer-library-pane {
         display: flex;
         flex-direction: column;
@@ -2326,19 +3076,21 @@
     }
     .clear-search-btn:hover { background: rgba(236, 72, 153, 0.6); }
 
-    /* 五大分類雙下拉選單 */
+    /* 五大分類雙下拉選單 + 管理按鈕 */
     .cat-filter-row {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: 1fr 1fr auto;
         gap: 6px;
+        align-items: center;
     }
     .cat-select {
         width: 100%;
+        min-width: 0;
         background: #0f172a;
         color: #f8fafc;
         border: 1px solid rgba(148, 163, 184, 0.3);
         border-radius: 9px;
-        padding: 7px 10px;
+        padding: 7px 8px;
         font-size: 13px;
         font-weight: 600;
         outline: none;
@@ -2346,6 +3098,14 @@
     }
     .cat-select:focus { border-color: #ec4899; }
     .cat-select:disabled { opacity: 0.45; cursor: not-allowed; }
+    .manage-cat-btn {
+        padding: 7px 10px;
+        font-size: 12.5px;
+        font-weight: 700;
+        background: rgba(139, 92, 246, 0.25);
+        border-color: rgba(167, 139, 250, 0.48);
+        color: #ede9fe;
+    }
 
     .search-hint {
         font-size: 12px;
@@ -2418,6 +3178,240 @@
         line-height: 1.8;
     }
 
+    /* ==================== 小分類管理後台視窗 ==================== */
+    .cat-mgr-backdrop {
+        pointer-events: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(2, 6, 23, 0.78);
+        backdrop-filter: blur(6px);
+        opacity: 0;
+        transition: opacity 0.2s ease;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 40;
+    }
+    .cat-mgr-backdrop.open {
+        pointer-events: auto;
+        opacity: 1;
+    }
+    .cat-mgr-modal {
+        width: min(740px, 98vw);
+        height: min(86vh, 780px);
+        background: #0f172a;
+        color: #f8fafc;
+        border: 1px solid rgba(167, 139, 250, 0.45);
+        border-radius: 18px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75);
+    }
+    .cat-mgr-head {
+        padding: 12px 14px;
+        background: #1e293b;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        flex-shrink: 0;
+    }
+    .cat-mgr-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .cat-mgr-tabs {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 5px;
+    }
+    .mgr-tab-btn {
+        padding: 6px 4px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        background: rgba(15, 23, 42, 0.7);
+        color: #cbd5e1;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .mgr-tab-btn.active {
+        background: linear-gradient(135deg, #ec4899, #8b5cf6);
+        border-color: transparent;
+        color: #fff;
+    }
+    .cat-mgr-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 10px 12px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        -webkit-overflow-scrolling: touch;
+    }
+    .mgr-filter-bar {
+        display: grid;
+        grid-template-columns: 1fr 1.2fr;
+        gap: 6px;
+    }
+    .mgr-filter-bar .search-input {
+        padding: 7px 10px;
+        font-size: 13px;
+    }
+    .mgr-batch-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 7px 9px;
+        border-radius: 10px;
+        background: rgba(30, 41, 59, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    .mgr-move-select {
+        width: auto;
+        padding: 5px 8px;
+        font-size: 12px;
+    }
+    .mgr-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .mgr-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 10px;
+        border-radius: 10px;
+        background: rgba(30, 41, 59, 0.6);
+        border: 1px solid rgba(148, 163, 184, 0.14);
+        flex-wrap: wrap;
+    }
+    .mgr-row.selected {
+        background: rgba(236, 72, 153, 0.16);
+        border-color: rgba(244, 114, 182, 0.6);
+    }
+    .mgr-chk {
+        width: 17px;
+        height: 17px;
+        accent-color: #ec4899;
+        cursor: pointer;
+        flex-shrink: 0;
+    }
+    .mgr-icon-btn {
+        background: transparent;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 7px;
+        padding: 3px 6px;
+        font-size: 12px;
+        cursor: pointer;
+        opacity: 0.45;
+        flex-shrink: 0;
+    }
+    .mgr-icon-btn.active {
+        opacity: 1;
+        background: rgba(245, 158, 11, 0.22);
+        border-color: rgba(251, 191, 36, 0.55);
+    }
+    .mgr-info {
+        flex: 1;
+        min-width: 140px;
+        cursor: pointer;
+    }
+    .mgr-title-line {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+    .mgr-grp-badge {
+        font-size: 11px;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: rgba(56, 189, 248, 0.16);
+        color: #7dd3fc;
+        font-weight: 700;
+    }
+    .mgr-term {
+        font-size: 14px;
+        font-weight: 700;
+        color: #f8fafc;
+        word-break: break-word;
+    }
+    .mgr-cnt {
+        font-size: 12px;
+        color: #94a3b8;
+    }
+    .mgr-tag {
+        font-size: 10.5px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-weight: 700;
+    }
+    .mgr-tag.custom {
+        background: rgba(16, 185, 129, 0.2);
+        color: #6ee7b7;
+    }
+    .mgr-tag.alias {
+        background: rgba(168, 85, 247, 0.22);
+        color: #d8b4fe;
+    }
+    .mgr-row-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-left: auto;
+    }
+    .mgr-row-move {
+        width: auto;
+        padding: 4px 6px;
+        font-size: 12px;
+    }
+    .mgr-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        border-radius: 12px;
+        background: rgba(30, 41, 59, 0.65);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .mgr-field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+    .mgr-field label {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #cbd5e1;
+    }
+    .mgr-section-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f9a8d4;
+        margin-top: 4px;
+    }
+    .mgr-textarea {
+        width: 100%;
+        min-height: 220px;
+        background: #020617;
+        color: #e2e8f0;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        border-radius: 10px;
+        padding: 10px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        resize: vertical;
+    }
+
     @media (max-width: 560px) {
         .dock { padding: 10px; gap: 7px; border-radius: 14px; }
         .ctrl-btn { height: 40px; padding: 0 9px; font-size: 13px; }
@@ -2425,6 +3419,9 @@
         .ctrl-btn.play { width: 44px; height: 44px; }
         .vol-wrap { display: none; }
         .track-title { font-size: 15px; }
+        .cat-mgr-backdrop { align-items: flex-end; }
+        .cat-mgr-modal { width: 99vw; height: 90vh; border-radius: 18px 18px 0 0; border-bottom: none; }
+        .mgr-filter-bar { grid-template-columns: 1fr; }
     }
 </style>
 
@@ -2557,11 +3554,31 @@
                 <select class="cat-select" id="catSubSelect" disabled>
                     <option value="">🏷️ 請先選大分類</option>
                 </select>
+                <button type="button" class="chip-btn manage-cat-btn" id="manageCatBtn" title="編輯、改名、合併、新增或刪除小分類">⚙️ 管理</button>
             </div>
 
             <div class="search-hint hidden" id="searchHint"></div>
         </div>
         <div class="list-container" id="listContainer"></div>
+    </div>
+</div>
+
+<!-- 小分類管理後台彈窗 -->
+<div class="cat-mgr-backdrop" id="catMgrBackdrop">
+    <div class="cat-mgr-modal">
+        <div class="cat-mgr-head">
+            <div class="cat-mgr-top">
+                <span class="drawer-title">⚙️ 小分類管理後台</span>
+                <button type="button" class="chip-btn" id="closeCatMgrBtn">✕ 完成並返回</button>
+            </div>
+            <div class="cat-mgr-tabs">
+                <button type="button" class="mgr-tab-btn active" id="mgrTabListBtn" data-mgr-tab="list">📋 分類列表</button>
+                <button type="button" class="mgr-tab-btn" id="mgrTabAddBtn" data-mgr-tab="add">➕ 新增分類</button>
+                <button type="button" class="mgr-tab-btn" id="mgrTabTrashBtn" data-mgr-tab="trash">🗑️ 回收桶 (0)</button>
+                <button type="button" class="mgr-tab-btn" id="mgrTabBackupBtn" data-mgr-tab="backup">💾 備份/還原</button>
+            </div>
+        </div>
+        <div class="cat-mgr-body" id="catMgrBody"></div>
     </div>
 </div>
         `;
@@ -2625,6 +3642,14 @@
             clearSearchBtn: $('clearSearchBtn'),
             catGroupSelect: $('catGroupSelect'),
             catSubSelect: $('catSubSelect'),
+            manageCatBtn: $('manageCatBtn'),
+            catMgrBackdrop: $('catMgrBackdrop'),
+            closeCatMgrBtn: $('closeCatMgrBtn'),
+            mgrTabListBtn: $('mgrTabListBtn'),
+            mgrTabAddBtn: $('mgrTabAddBtn'),
+            mgrTabTrashBtn: $('mgrTabTrashBtn'),
+            mgrTabBackupBtn: $('mgrTabBackupBtn'),
+            catMgrBody: $('catMgrBody'),
             searchHint: $('searchHint'),
             listContainer: $('listContainer')
         };
@@ -2724,6 +3749,19 @@
             renderPlaylistUI();
         });
 
+        // 管理後台事件綁定
+        ui.manageCatBtn.addEventListener('click', () => openCategoryManager('list'));
+        ui.closeCatMgrBtn.addEventListener('click', closeCategoryManager);
+        ui.catMgrBackdrop.addEventListener('click', (e) => {
+            if (e.target === ui.catMgrBackdrop) closeCategoryManager();
+        });
+        [ui.mgrTabListBtn, ui.mgrTabAddBtn, ui.mgrTabTrashBtn, ui.mgrTabBackupBtn].forEach(btn => {
+            btn.addEventListener('click', () => {
+                mgrTab = btn.dataset.mgrTab;
+                renderCategoryManager();
+            });
+        });
+
         const bindProgressBar = (barEl) => {
             barEl.addEventListener('pointerdown', () => { isSeeking = true; });
             barEl.addEventListener('input', () => {
@@ -2761,6 +3799,10 @@
         window.addEventListener('keydown', (e) => {
             const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
             if (tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement && document.activeElement.isContentEditable)) {
+                return;
+            }
+            if (e.key === 'Escape' && ui.catMgrBackdrop && ui.catMgrBackdrop.classList.contains('open')) {
+                closeCategoryManager();
                 return;
             }
             if (e.key === 'ArrowLeft') {
