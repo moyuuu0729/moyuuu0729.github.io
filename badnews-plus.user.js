@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Bad.news 全能增強：去廣告 / 無限滾動 / 橫豎屏分類 / 四大分類 / 抖音模式
+// @name         Bad.news 全能增強：去廣告 / 無限滾動 / 地區與橫豎屏過濾 / 關鍵字直刷 / 抖音模式
 // @namespace    https://bad.news/
-// @version      2.0.0
-// @description  專為 bad.news 打造：徹底去除蓋板與腳本廣告、滑到底部自動載入下一頁（含新片 HLS 自動初始化）、橫豎屏偵測過濾、首頁/長視頻/日本AV/H動漫分類直選與秒播抖音模式。
+// @version      2.1.0
+// @description  專為 bad.news 打造：去除廣告、無限滾動、橫豎屏篩選、指定國家地區與一鍵排除日AV/歐美、內建自拍/福利姬/wataa/chudai關鍵字直刷與秒播抖音模式。
 // @match        *://*.bad.news/*
 // @match        *://bad.news/*
 // @grant        GM_addStyle
@@ -23,6 +23,8 @@
         blockAds: true,
         infiniteScroll: true,
         orientFilter: 'all', // 'all' | 'landscape' | 'portrait'
+        regionFilter: 'all', // 'all' | 'zh' | 'jp' | 'west' | 'in' | 'kr'
+        blockJpWest: false,  // 一鍵排除日本AV與歐美片
         playbackRate: 1.0,
         feedMuted: false,
         panelCollapsed: false
@@ -36,8 +38,26 @@
         { id: 'dm', label: 'H動漫', path: '/dm' }
     ];
 
+    const QUICK_TOPICS = ['自拍', '福利姬', '网黄', '反差', 'wataa', 'chudai'];
+
+    const REGION_DEFS = [
+        { id: 'all', label: '🌍 全部地區' },
+        { id: 'zh', label: '🇹🇼 華語自拍' },
+        { id: 'in', label: '🇮🇳 印度/Chudai' },
+        { id: 'jp', label: '🇯🇵 日本' },
+        { id: 'west', label: '🇺🇸 歐美' },
+        { id: 'kr', label: '🇰🇷 韓國' }
+    ];
+
     const AD_DOMAIN_RE = /(?:script-center\.bad\.news|secretlygoatsarrangement\.com|namebrain\.org|exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
+
+    // 地區與片型偵測規則
+    const RE_INDIA = /(?:chudai|desi|indian|bhabhi|hindi|tamil|telugu|mallu|aunty|paki|bangla|印度|阿三)/i;
+    const RE_KOREA = /[\uac00-\ud7af]|(?:韩国|韓國|韩妹|韓妹|korean|\bbj\b)/i;
+    const RE_JAPAN = /[\u3040-\u30ff]|\b(?:fc2|ssis|ssni|ipx|abp|midv|mide|cawd|juq|jul|stars|sone|pred|dass|ebod|miaa|hmn|pppe|jav)[-\s]?\d*|(?:日本|樱花妹|櫻花妹|日韩|日韓|无码|無碼|中出|女优|女優|每日成人av|素人av)/i;
+    const RE_WEST = /(?:欧美|歐美|老外|黑人|白人|东欧|東歐|洋妞|金发|金髮|blacked|stepmom|milf|ebony|bbc|pawg|latina|russian|adult only|treding video|adult movie|shared wife)/i;
+    const RE_CJK = /[\u4e00-\u9fa5]/;
 
     let cfg = loadCfg();
     let adShieldUntil = 0;
@@ -60,7 +80,7 @@
     let feedProgressTimer = null;
     let feedGoToSlide = null;
     let feedClockShowSeconds = false;
-    let feedCurrentCat = 'current';
+    let feedCurrentCat = 'current'; // 'current' | 'home' | ... | 'search:<keyword>'
     let feedCatNextUrl = '';
     let feedCatLoading = false;
     const feedCatVisited = new Set();
@@ -89,15 +109,43 @@
         return '📐 全部方向';
     }
 
+    function getRegionLabel(mode = cfg.regionFilter) {
+        return REGION_DEFS.find((r) => r.id === mode)?.label || '🌍 全部地區';
+    }
+
+    function buildSearchUrl(keyword) {
+        return `${location.origin}/search/q-${encodeURIComponent(keyword.trim())}/type-porn`;
+    }
+
     function resolveCategoryUrl(catId) {
         if (catId === 'current') return location.href;
+        if (catId.startsWith('search:')) {
+            return buildSearchUrl(catId.slice(7));
+        }
         const def = CATEGORY_DEFS.find((c) => c.id === catId);
         return def ? new URL(def.path, location.origin).href : location.origin;
     }
 
+    function detectContentRegion(title, author) {
+        const text = `${title || ''} ${author || ''}`.trim();
+        const titleTrim = (title || '').trim();
+
+        if (RE_INDIA.test(text)) return { region: 'in', isJpWest: false };
+        if (RE_KOREA.test(text)) return { region: 'kr', isJpWest: false };
+        if (RE_JAPAN.test(text)) return { region: 'jp', isJpWest: true };
+        if (RE_WEST.test(text)) return { region: 'west', isJpWest: true };
+
+        // 沒有中文字，或是標題只有 "Watch video" 且作者為英文
+        const hasCjk = RE_CJK.test(titleTrim);
+        if (!hasCjk) {
+            if (/[a-zA-Z]{2,}/.test(text)) return { region: 'west', isJpWest: true };
+            return { region: 'other', isJpWest: false };
+        }
+        return { region: 'zh', isJpWest: false };
+    }
+
     // ==================== 1. 樣式注入 ====================
     const BASE_CSS = `
-        /* 精準隱藏站內廣告、App下載條與浮層廣告 */
         html[data-bn-ads="true"] .top-bar,
         html[data-bn-ads="true"] .download-app-fixed,
         html[data-bn-ads="true"] #app-download-iframe,
@@ -121,13 +169,18 @@
             pointer-events: none !important;
         }
 
-        /* 卡片橫豎屏徽章與過濾 */
-        .bn-orient-badge {
+        /* 卡片橫豎屏與地區徽章 */
+        .bn-badge-group {
             position: absolute !important;
             top: 8px !important;
             right: 8px !important;
             z-index: 20 !important;
-            padding: 2px 8px !important;
+            display: flex !important;
+            gap: 4px !important;
+            pointer-events: none !important;
+        }
+        .bn-orient-badge, .bn-region-badge {
+            padding: 2px 7px !important;
             border-radius: 6px !important;
             background: rgba(15, 17, 23, 0.86) !important;
             border: 1px solid rgba(255, 255, 255, 0.22) !important;
@@ -135,15 +188,30 @@
             font-size: 11px !important;
             font-weight: 700 !important;
             line-height: 1.3 !important;
-            pointer-events: none !important;
             backdrop-filter: blur(4px);
         }
         .bn-orient-badge.portrait {
             background: rgba(236, 72, 153, 0.92) !important;
             border-color: transparent !important;
         }
+
+        /* 橫豎屏過濾 */
         html[data-bn-orient="landscape"] .bn-card-wrap:not([data-bn-orient="landscape"]),
         html[data-bn-orient="portrait"] .bn-card-wrap:not([data-bn-orient="portrait"]) {
+            display: none !important;
+        }
+
+        /* 國家/地區過濾 */
+        html[data-bn-region="zh"] .bn-card-wrap:not([data-bn-region="zh"]),
+        html[data-bn-region="jp"] .bn-card-wrap:not([data-bn-region="jp"]),
+        html[data-bn-region="west"] .bn-card-wrap:not([data-bn-region="west"]),
+        html[data-bn-region="in"] .bn-card-wrap:not([data-bn-region="in"]),
+        html[data-bn-region="kr"] .bn-card-wrap:not([data-bn-region="kr"]) {
+            display: none !important;
+        }
+
+        /* 一鍵排除日AV/歐美（僅在「全部地區」時生效，避免與手動指定日本/歐美衝突） */
+        html[data-bn-region="all"][data-bn-block-jpwest="true"] .bn-card-wrap[data-bn-jpwest="1"] {
             display: none !important;
         }
 
@@ -162,9 +230,7 @@
             font-size: 13px;
             font-weight: 700;
         }
-        html[data-bn-infinite="true"] .pagination {
-            opacity: 0.45;
-        }
+        html[data-bn-infinite="true"] .pagination { opacity: 0.45; }
 
         /* 懸浮控制面板 */
         #bn-float-panel {
@@ -172,9 +238,9 @@
             right: 12px;
             bottom: calc(16px + env(safe-area-inset-bottom, 0px));
             z-index: 2147483640;
-            width: min(310px, calc(100vw - 24px));
+            width: min(320px, calc(100vw - 24px));
             border-radius: 16px;
-            background: rgba(17, 20, 29, 0.95);
+            background: rgba(17, 20, 29, 0.96);
             border: 1px solid rgba(236, 72, 153, 0.55);
             box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
             backdrop-filter: blur(12px);
@@ -203,12 +269,34 @@
             padding: 10px 12px 12px;
             display: flex;
             flex-direction: column;
-            gap: 8px;
+            gap: 7px;
         }
         .bn-cat-row, .bn-grid-2 {
             display: grid;
             grid-template-columns: repeat(2, 1fr);
             gap: 6px;
+        }
+        .bn-topic-row {
+            display: flex;
+            flex-wrap: nowrap;
+            gap: 5px;
+            overflow-x: auto;
+            touch-action: pan-x;
+            scrollbar-width: none;
+            padding: 2px 0;
+        }
+        .bn-topic-row::-webkit-scrollbar { display: none; }
+        .bn-topic-chip {
+            flex: 0 0 auto;
+            padding: 4px 9px;
+            border-radius: 999px;
+            border: 1px solid rgba(167, 139, 250, 0.45);
+            background: rgba(139, 92, 246, 0.18);
+            color: #e9d5ff;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
         }
         .bn-btn {
             padding: 7px 8px;
@@ -229,8 +317,8 @@
             color: #fff;
         }
         .bn-btn.on {
-            background: rgba(236, 72, 153, 0.3);
-            border-color: rgba(244, 114, 182, 0.75);
+            background: rgba(236, 72, 153, 0.32);
+            border-color: rgba(244, 114, 182, 0.78);
             color: #fff;
         }
 
@@ -352,7 +440,6 @@
             transform: translate(-50%, -50%) scale(1);
         }
 
-        /* 頂部工具列：確保可順暢左右滑動 */
         #bn-feed-topbar {
             position: fixed !important;
             top: calc(10px + env(safe-area-inset-top, 0px)) !important;
@@ -394,32 +481,49 @@
             color: #fff;
         }
 
+        /* 分類與關鍵字直刷面板 */
         #bn-feed-cat-panel {
             position: fixed;
             top: calc(50px + env(safe-area-inset-top, 0px));
             left: 10px;
             right: 10px;
             z-index: 38;
-            background: rgba(16, 19, 28, 0.96);
+            background: rgba(16, 19, 28, 0.97);
             border: 1px solid rgba(236, 72, 153, 0.5);
             border-radius: 14px;
-            padding: 10px;
+            padding: 12px;
             display: none;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 8px;
-            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.75);
+            flex-direction: column;
+            gap: 10px;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78);
+            max-height: 75vh;
+            overflow-y: auto;
         }
-        #bn-feed-cat-panel.open { display: grid; }
+        #bn-feed-cat-panel.open { display: flex; }
+        .bn-panel-sec-title {
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #9ca3af;
+            margin-bottom: -4px;
+        }
+        .bn-cat-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+        }
         .bn-cat-pill {
-            padding: 9px 8px;
-            border-radius: 10px;
+            padding: 8px 6px;
+            border-radius: 9px;
             border: 1px solid rgba(255, 255, 255, 0.14);
             background: rgba(255, 255, 255, 0.06);
             color: #e5e7eb;
-            font-size: 13px;
+            font-size: 12px;
             font-weight: 700;
             text-align: center;
             cursor: pointer;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .bn-cat-pill.active {
             background: linear-gradient(135deg, #ec4899, #8b5cf6);
@@ -427,7 +531,6 @@
             color: #fff;
         }
 
-        /* 底部控制列 */
         #bn-feed-bottom-dock {
             position: fixed !important;
             left: 0 !important;
@@ -658,11 +761,22 @@
         root.dataset.bnAds = cfg.blockAds ? 'true' : 'false';
         root.dataset.bnInfinite = cfg.infiniteScroll ? 'true' : 'false';
         root.dataset.bnOrient = cfg.orientFilter || 'all';
+        root.dataset.bnRegion = cfg.regionFilter || 'all';
+        root.dataset.bnBlockJpwest = cfg.blockJpWest ? 'true' : 'false';
 
         const orientBtn = document.getElementById('bn-btn-orient');
         if (orientBtn) {
             orientBtn.textContent = getOrientLabel();
             orientBtn.classList.toggle('on', cfg.orientFilter !== 'all');
+        }
+        const regionBtn = document.getElementById('bn-btn-region');
+        if (regionBtn) {
+            regionBtn.textContent = getRegionLabel();
+            regionBtn.classList.toggle('on', cfg.regionFilter !== 'all');
+        }
+        const blockBtn = document.getElementById('bn-btn-block-jpwest');
+        if (blockBtn) {
+            blockBtn.classList.toggle('on', cfg.blockJpWest);
         }
     }
 
@@ -753,7 +867,6 @@
         if (!cfg.blockAds || feedOpen || document.hidden) return;
         let removedOverlay = false;
 
-        // 移除站內 script-center 廣告區塊
         document.querySelectorAll('script[src*="script-center.bad.news"], script[src*="secretlygoatsarrangement"], script[src*="namebrain.org"]').forEach((sc) => {
             const p = sc.parentElement;
             if (p && p !== document.body && !p.querySelector('#item-container, .twi, video, header, nav')) {
@@ -761,7 +874,6 @@
             }
         });
 
-        // 清除頁面式跳出蓋板與懸浮廣告
         document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
             if (el.id?.startsWith('bn-') || el.classList.contains('bn-ad-hidden')) return;
             if (el.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, #menuBox')) return;
@@ -792,7 +904,7 @@
         }
     }
 
-    // ==================== 3. HLS 與卡片解析（直接對接 bad.news 結構） ====================
+    // ==================== 3. HLS 與卡片解析 ====================
     function ensureHlsLibrary() {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         if (window.Hls || pageWin?.Hls) return Promise.resolve(window.Hls || pageWin.Hls);
@@ -860,6 +972,8 @@
             try { absPoster = new URL(poster, baseUrl).href; } catch { absPoster = poster; }
         }
 
+        const regInfo = detectContentRegion(title, author);
+
         return {
             id: tid,
             url: url || `${location.origin}/t/${tid}`,
@@ -868,11 +982,12 @@
             title,
             duration,
             author,
-            orient: card.dataset?.bnOrient || ''
+            orient: card.dataset?.bnOrient || '',
+            region: regInfo.region,
+            isJpWest: regInfo.isJpWest
         };
     }
 
-    // 為新載入的列表頁影片綁定 HLS 播放能力
     function bindInlineVideoPlayer(videoEl) {
         if (!videoEl || videoEl.dataset.bnHlsBound === '1') return;
         const source = videoEl.getAttribute('data-source');
@@ -907,6 +1022,11 @@
         videoEl.addEventListener('pointerdown', attach, { once: true });
     }
 
+    function getShortRegionTag(reg) {
+        const map = { zh: '華語', jp: '日本', west: '歐美', in: '印度', kr: '韓國' };
+        return map[reg] || '';
+    }
+
     function enhanceCardsOnPage(isAppended = false) {
         document.querySelectorAll('#item-container > .twi, .twi.hasMedia').forEach((card) => {
             if (card.dataset.bnEnhanced === '1') return;
@@ -914,24 +1034,40 @@
             card.classList.add('bn-card-wrap');
 
             const data = extractTwiCardData(card, location.href);
+            card.dataset.bnRegion = data.region;
+            card.dataset.bnJpwest = data.isJpWest ? '1' : '0';
             if (data.source) streamCache.set(data.url, data.source);
 
             const videoEl = card.querySelector('video.my-videos, video[data-source]');
-            if (isAppended && videoEl) {
-                bindInlineVideoPlayer(videoEl);
+            if (isAppended && videoEl) bindInlineVideoPlayer(videoEl);
+
+            const box = card.querySelector('.coverimg > div, .coverimg, .coverdiv') || card;
+            if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
+
+            let group = box.querySelector('.bn-badge-group');
+            if (!group) {
+                group = document.createElement('div');
+                group.className = 'bn-badge-group';
+                box.appendChild(group);
+            }
+
+            const regTag = getShortRegionTag(data.region);
+            if (regTag && !group.querySelector('.bn-region-badge')) {
+                const rb = document.createElement('span');
+                rb.className = 'bn-region-badge';
+                rb.textContent = regTag;
+                group.appendChild(rb);
             }
 
             if (data.poster) {
                 detectImageOrient(data.poster).then((orient) => {
                     if (!orient) return;
                     card.dataset.bnOrient = orient;
-                    const box = card.querySelector('.coverimg > div, .coverimg, .coverdiv') || card;
-                    if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
-                    let badge = box.querySelector('.bn-orient-badge');
+                    let badge = group.querySelector('.bn-orient-badge');
                     if (!badge) {
                         badge = document.createElement('span');
                         badge.className = 'bn-orient-badge';
-                        box.appendChild(badge);
+                        group.appendChild(badge);
                     }
                     badge.classList.toggle('portrait', orient === 'portrait');
                     badge.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
@@ -940,7 +1076,7 @@
         });
     }
 
-    // ==================== 4. 滑到底部自動載入下一頁（無限滾動） ====================
+    // ==================== 4. 滑到底部自動載入下一頁 ====================
     function findNextPageUrl(doc, baseUrl) {
         const nextBtn = doc.querySelector('.pagination a.next-page[href]');
         if (nextBtn) {
@@ -1040,9 +1176,7 @@
         if (!container) return;
 
         infVisitedUrls.add(location.href);
-        if (!infNextUrl && !infDone) {
-            infNextUrl = findNextPageUrl(document, location.href);
-        }
+        if (!infNextUrl && !infDone) infNextUrl = findNextPageUrl(document, location.href);
 
         let bar = document.getElementById('bn-infinite-bar');
         if (!bar) {
@@ -1057,9 +1191,7 @@
             return;
         }
 
-        if (!infLoading && !infDone) {
-            updateInfiniteStatus('📄 下滑到底部自動載入下一頁');
-        }
+        if (!infLoading && !infDone) updateInfiniteStatus('📄 下滑到底部自動載入下一頁');
 
         if (!infObserver && 'IntersectionObserver' in window) {
             infObserver = new IntersectionObserver((entries) => {
@@ -1069,7 +1201,7 @@
         }
     }
 
-    // ==================== 5. 抖音模式（直接讀取 data-source 秒播） ====================
+    // ==================== 5. 抖音模式 ====================
     function formatSec(sec) {
         const s = Math.max(0, Math.floor(Number(sec) || 0));
         const h = Math.floor(s / 3600);
@@ -1079,12 +1211,24 @@
         return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
     }
 
-    function collectFeedItemsFromDoc(doc, baseUrl, existingIds = new Set()) {
+    function passFeedRegionFilter(item, isSearchMode) {
+        if (cfg.regionFilter !== 'all') {
+            return item.region === cfg.regionFilter;
+        }
+        // 明確搜尋特定關鍵字（如 wataa / chudai）時不套用排除日歐，避免誤濾搜尋結果
+        if (!isSearchMode && cfg.blockJpWest && item.isJpWest) {
+            return false;
+        }
+        return true;
+    }
+
+    function collectFeedItemsFromDoc(doc, baseUrl, existingIds = new Set(), isSearchMode = false) {
         const items = [];
         doc.querySelectorAll('#item-container > .twi, .twi.hasMedia').forEach((card) => {
             const data = extractTwiCardData(card, baseUrl);
             if (!data.id || existingIds.has(data.id)) return;
             if (!data.source && !data.url) return;
+            if (!passFeedRegionFilter(data, isSearchMode)) return;
             existingIds.add(data.id);
             if (data.source) streamCache.set(data.url, data.source);
             items.push(data);
@@ -1092,14 +1236,14 @@
         return items;
     }
 
-    async function fetchFeedCategoryPage(targetUrl, existingIds) {
+    async function fetchFeedCategoryPage(targetUrl, existingIds, isSearchMode) {
         try {
             const res = await fetch(targetUrl, { credentials: 'include' });
             if (!res.ok) return { items: [], nextUrl: '' };
             const html = await res.text();
             const doc = new DOMParser().parseFromString(html, 'text/html');
             const nextUrl = findNextPageUrl(doc, targetUrl);
-            let items = collectFeedItemsFromDoc(doc, targetUrl, existingIds);
+            let items = collectFeedItemsFromDoc(doc, targetUrl, existingIds, isSearchMode);
 
             if (cfg.orientFilter !== 'all' && items.length > 0) {
                 await Promise.all(items.map(async (it) => {
@@ -1189,7 +1333,10 @@
         feedCatVisited.clear();
         document.documentElement.style.overflow = 'hidden';
 
-        const getCatLabel = (id) => CATEGORY_DEFS.find((c) => c.id === id)?.label || '分類';
+        const getCatLabel = (id) => {
+            if (id.startsWith('search:')) return `🔍 ${id.slice(7)}`;
+            return CATEGORY_DEFS.find((c) => c.id === id)?.label || '分類';
+        };
 
         const overlay = document.createElement('div');
         overlay.id = 'bn-feed-overlay';
@@ -1197,13 +1344,23 @@
             <div id="bn-feed-topbar">
                 <button type="button" id="bn-feed-close" class="bn-fbtn">✕ 退出</button>
                 <button type="button" id="bn-feed-cat-btn" class="bn-fbtn">📂 ${getCatLabel(feedCurrentCat)}</button>
+                <button type="button" id="bn-feed-region-btn" class="bn-fbtn ${cfg.regionFilter !== 'all' ? 'active' : ''}">${getRegionLabel()}</button>
+                <button type="button" id="bn-feed-jpwest-btn" class="bn-fbtn ${cfg.blockJpWest ? 'active' : ''}">🚫 濾日歐</button>
                 <button type="button" id="bn-feed-orient-btn" class="bn-fbtn ${cfg.orientFilter !== 'all' ? 'active' : ''}">${getOrientLabel()}</button>
                 <button type="button" id="bn-feed-drawer-btn" class="bn-fbtn">☰ 選集</button>
                 <span id="bn-feed-counter" class="bn-fbtn">0 / 0</span>
                 <button type="button" id="bn-feed-clock" class="bn-fbtn">00:00</button>
             </div>
             <div id="bn-feed-cat-panel">
-                ${CATEGORY_DEFS.map((c) => `<button type="button" class="bn-cat-pill ${c.id === feedCurrentCat ? 'active' : ''}" data-cat="${c.id}">${c.label}</button>`).join('')}
+                <div class="bn-panel-sec-title">📂 站內分類</div>
+                <div class="bn-cat-grid">
+                    ${CATEGORY_DEFS.map((c) => `<button type="button" class="bn-cat-pill ${c.id === feedCurrentCat ? 'active' : ''}" data-cat="${c.id}">${c.label}</button>`).join('')}
+                </div>
+                <div class="bn-panel-sec-title">🔥 主題直刷（自拍 / 福利姬 / wataa / chudai）</div>
+                <div class="bn-cat-grid">
+                    ${QUICK_TOPICS.map((kw) => `<button type="button" class="bn-cat-pill" data-cat="search:${kw}">#${kw}</button>`).join('')}
+                    <button type="button" class="bn-cat-pill" id="bn-cat-custom-kw" style="grid-column: 1 / -1; border-color: rgba(236,72,153,0.6);">🔍 輸入任意關鍵字直刷...</button>
+                </div>
             </div>
             <div id="bn-feed-track" class="bn-feed-track"></div>
             <div id="bn-feed-bottom-dock">
@@ -1256,11 +1413,13 @@
         const timeEl = overlay.querySelector('#bn-feed-time');
         const catPanel = overlay.querySelector('#bn-feed-cat-panel');
         const catBtn = overlay.querySelector('#bn-feed-cat-btn');
+        const regionBtn = overlay.querySelector('#bn-feed-region-btn');
+        const jpWestBtn = overlay.querySelector('#bn-feed-jpwest-btn');
         const orientBtn = overlay.querySelector('#bn-feed-orient-btn');
         const drawerScroll = drawerEl.querySelector('#bn-drawer-scroll');
         const drawerGrid = drawerEl.querySelector('#bn-drawer-grid');
 
-        [topbar, bottomDock].forEach((bar) => {
+        [topbar, bottomDock, catPanel].forEach((bar) => {
             ['touchstart', 'touchmove', 'touchend'].forEach((evt) => {
                 bar.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
             });
@@ -1306,6 +1465,8 @@
                 return;
             }
             const parts = [];
+            const regTag = getShortRegionTag(item.region);
+            if (regTag) parts.push(`🌐 ${regTag}`);
             if (item.orient === 'portrait') parts.push('📱 豎屏');
             else if (item.orient === 'landscape') parts.push('📺 橫屏');
             if (item.author) parts.push(`👤 ${item.author}`);
@@ -1400,7 +1561,7 @@
                 footer = document.createElement('button');
                 footer.type = 'button';
                 footer.className = 'bn-drawer-footer';
-                footer.addEventListener('click', () => loadMoreFeed(4));
+                footer.addEventListener('click', () => loadMoreFeed(6));
                 drawerGrid.appendChild(footer);
             }
             footer.textContent = text;
@@ -1443,11 +1604,12 @@
             updateDrawerFooter(hasMore ? '📥 點此載入下一頁（或往下滑自動載入）' : `🏁 已載入全部（共 ${feedItems.length} 部）`, hasMore);
         };
 
-        const loadMoreFeed = async (maxPages = 4) => {
+        const loadMoreFeed = async (maxPages = 6) => {
             if (feedCatLoading || !feedCatNextUrl || feedCatVisited.has(feedCatNextUrl)) return false;
             feedCatLoading = true;
             if (drawerEl.classList.contains('open')) updateDrawerFooter('⏳ 正在載入下一頁...', false);
 
+            const isSearchMode = feedCurrentCat.startsWith('search:');
             try {
                 const existingIds = new Set(feedItems.map((it) => it.id));
                 let added = 0;
@@ -1456,7 +1618,7 @@
                     attempts++;
                     const urlToFetch = feedCatNextUrl;
                     feedCatVisited.add(urlToFetch);
-                    const { items, nextUrl } = await fetchFeedCategoryPage(urlToFetch, existingIds);
+                    const { items, nextUrl } = await fetchFeedCategoryPage(urlToFetch, existingIds, isSearchMode);
                     feedCatNextUrl = nextUrl;
                     if (items.length > 0) {
                         feedItems.push(...items);
@@ -1478,7 +1640,7 @@
             catPanel.classList.remove('open');
             feedCurrentCat = catId;
             catBtn.textContent = `📂 ${getCatLabel(catId)}`;
-            catPanel.querySelectorAll('.bn-cat-pill').forEach((b) => b.classList.toggle('active', b.dataset.cat === catId));
+            catPanel.querySelectorAll('.bn-cat-pill[data-cat]').forEach((b) => b.classList.toggle('active', b.dataset.cat === catId));
 
             hlsInstances.forEach((h) => { try { h.destroy(); } catch {} });
             hlsInstances.clear();
@@ -1487,9 +1649,11 @@
             feedIndex = 0;
             feedCatVisited.clear();
 
+            const isSearchMode = catId.startsWith('search:');
+
             if (catId === 'current') {
                 const existing = new Set();
-                let raw = collectFeedItemsFromDoc(document, location.href, existing);
+                let raw = collectFeedItemsFromDoc(document, location.href, existing, false);
                 if (cfg.orientFilter !== 'all') {
                     await Promise.all(raw.map(async (it) => { if (!it.orient && it.poster) it.orient = await detectImageOrient(it.poster); }));
                     raw = raw.filter((it) => it.orient === cfg.orientFilter);
@@ -1498,14 +1662,14 @@
                 feedCatNextUrl = infNextUrl || findNextPageUrl(document, location.href);
                 feedCatVisited.add(location.href);
                 if (feedItems.length === 0 && feedCatNextUrl) {
-                    showHud('⏳ 正在載入符合條件的影片...', 0);
-                    await loadMoreFeed(5);
+                    showHud('⏳ 正在跨頁尋找符合條件的影片...', 0);
+                    await loadMoreFeed(6);
                     hud.classList.remove('show');
                 }
             } else {
                 feedCatNextUrl = resolveCategoryUrl(catId);
                 showHud(`⏳ 正在載入「${getCatLabel(catId)}」...`, 0);
-                await loadMoreFeed(5);
+                await loadMoreFeed(6);
                 hud.classList.remove('show');
             }
 
@@ -1513,7 +1677,7 @@
             if (feedItems.length === 0) {
                 counterEl.textContent = '0 / 0';
                 syncBottomDock(null);
-                showHud('⚠️ 找不到符合條件的影片', 1600);
+                showHud('⚠️ 找不到符合篩選條件的影片', 1800);
                 return;
             }
             goToSlide(0);
@@ -1568,7 +1732,7 @@
                 if (!checkOrientAndSkip(idx, video)) tryPlayVideo(video);
             }
 
-            if (idx >= feedItems.length - 3) loadMoreFeed(3);
+            if (idx >= feedItems.length - 3) loadMoreFeed(4);
         };
 
         const goToSlide = (targetIdx) => {
@@ -1713,7 +1877,32 @@
         });
 
         catBtn.addEventListener('click', () => catPanel.classList.toggle('open'));
-        catPanel.querySelectorAll('.bn-cat-pill').forEach((b) => b.addEventListener('click', () => switchCategory(b.dataset.cat)));
+        catPanel.querySelectorAll('.bn-cat-pill[data-cat]').forEach((b) => {
+            b.addEventListener('click', () => switchCategory(b.dataset.cat));
+        });
+        catPanel.querySelector('#bn-cat-custom-kw').addEventListener('click', () => {
+            const kw = prompt('輸入想在抖音模式直刷的關鍵字（例如 wataa、chudai、自拍、福利姬）：', '');
+            if (kw && kw.trim()) switchCategory(`search:${kw.trim()}`);
+        });
+
+        regionBtn.addEventListener('click', () => {
+            const ids = REGION_DEFS.map((r) => r.id);
+            cfg.regionFilter = ids[(ids.indexOf(cfg.regionFilter) + 1) % ids.length];
+            saveCfg();
+            applyRootFlags();
+            regionBtn.textContent = getRegionLabel();
+            regionBtn.classList.toggle('active', cfg.regionFilter !== 'all');
+            switchCategory(feedCurrentCat);
+        });
+
+        jpWestBtn.addEventListener('click', () => {
+            cfg.blockJpWest = !cfg.blockJpWest;
+            saveCfg();
+            applyRootFlags();
+            jpWestBtn.classList.toggle('active', cfg.blockJpWest);
+            showHud(cfg.blockJpWest ? '🚫 已開啟：排除日本AV與歐美' : '🌍 已關閉：顯示所有國家', 1000);
+            switchCategory(feedCurrentCat);
+        });
 
         orientBtn.addEventListener('click', () => {
             const seq = ['all', 'landscape', 'portrait'];
@@ -1732,7 +1921,7 @@
         });
         drawerEl.querySelector('#bn-drawer-close').addEventListener('click', () => drawerEl.classList.remove('open'));
         drawerScroll.addEventListener('scroll', () => {
-            if (drawerScroll.scrollTop + drawerScroll.clientHeight >= drawerScroll.scrollHeight - 280) loadMoreFeed(3);
+            if (drawerScroll.scrollTop + drawerScroll.clientHeight >= drawerScroll.scrollHeight - 280) loadMoreFeed(4);
         }, { passive: true });
 
         overlay.querySelector('#bn-feed-close').addEventListener('click', closeFeedMode);
@@ -1792,7 +1981,7 @@
 
         panel.innerHTML = `
             <div class="bn-panel-head" id="bn-panel-head">
-                <span>⚡ Bad.news 增強 v2.0</span>
+                <span>⚡ Bad.news 增強 v2.1</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="bn-btn-feed-mini" class="bn-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="bn-panel-toggle" class="bn-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -1800,6 +1989,10 @@
             </div>
             <div class="bn-panel-body">
                 <button type="button" id="bn-btn-feed" class="bn-btn accent" style="width:100%;padding:8px;font-size:13px;">🎬 進入抖音上下滑動模式</button>
+                <div class="bn-topic-row">
+                    ${QUICK_TOPICS.map((kw) => `<button type="button" class="bn-topic-chip" data-topic="${kw}">#${kw}</button>`).join('')}
+                    <button type="button" class="bn-topic-chip" id="bn-topic-custom">🔍 搜詞</button>
+                </div>
                 <div class="bn-cat-row">
                     <button type="button" class="bn-btn" data-jump="home">🏠 首頁</button>
                     <button type="button" class="bn-btn" data-jump="long">🎞️ 長視頻</button>
@@ -1807,6 +2000,8 @@
                     <button type="button" class="bn-btn" data-jump="dm">🎨 H動漫</button>
                 </div>
                 <div class="bn-grid-2">
+                    <button type="button" id="bn-btn-region" class="bn-btn ${cfg.regionFilter !== 'all' ? 'on' : ''}">${getRegionLabel()}</button>
+                    <button type="button" id="bn-btn-block-jpwest" class="bn-btn ${cfg.blockJpWest ? 'on' : ''}">🚫 排除日AV/歐美</button>
                     <button type="button" id="bn-btn-orient" class="bn-btn ${cfg.orientFilter !== 'all' ? 'on' : ''}">${getOrientLabel()}</button>
                     <button type="button" id="bn-btn-inf" class="bn-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
                     <button type="button" id="bn-btn-ads" class="bn-btn ${cfg.blockAds ? 'on' : ''}" style="grid-column: 1 / -1;">🛡️ 去廣告</button>
@@ -1843,8 +2038,31 @@
             panel.querySelector('#bn-panel-toggle').textContent = cfg.panelCollapsed ? '展開' : '收合';
         });
 
+        panel.querySelectorAll('[data-topic]').forEach((btn) => {
+            btn.addEventListener('click', () => { location.href = buildSearchUrl(btn.dataset.topic); });
+        });
+        panel.querySelector('#bn-topic-custom').addEventListener('click', () => {
+            const kw = prompt('輸入要搜尋的主題關鍵字（例如 wataa、chudai、自拍、福利姬）：', '');
+            if (kw && kw.trim()) location.href = buildSearchUrl(kw.trim());
+        });
+
         panel.querySelectorAll('[data-jump]').forEach((btn) => {
             btn.addEventListener('click', () => { location.href = resolveCategoryUrl(btn.dataset.jump); });
+        });
+
+        panel.querySelector('#bn-btn-region').addEventListener('click', () => {
+            const ids = REGION_DEFS.map((r) => r.id);
+            cfg.regionFilter = ids[(ids.indexOf(cfg.regionFilter) + 1) % ids.length];
+            saveCfg();
+            applyRootFlags();
+            showToast(`地區篩選：${getRegionLabel()}`);
+        });
+
+        panel.querySelector('#bn-btn-block-jpwest').addEventListener('click', () => {
+            cfg.blockJpWest = !cfg.blockJpWest;
+            saveCfg();
+            applyRootFlags();
+            showToast(cfg.blockJpWest ? '🚫 已開啟：排除日本AV與歐美' : '🌍 已關閉：顯示所有國家');
         });
 
         panel.querySelector('#bn-btn-orient').addEventListener('click', () => {
@@ -1852,7 +2070,7 @@
             cfg.orientFilter = seq[(seq.indexOf(cfg.orientFilter) + 1) % seq.length];
             saveCfg();
             applyRootFlags();
-            showToast(`已切換：${getOrientLabel()}`);
+            showToast(`方向篩選：${getOrientLabel()}`);
         });
 
         panel.querySelector('#bn-btn-inf').addEventListener('click', (e) => {
