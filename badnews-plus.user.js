@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Bad.news 全能增強：去廣告 / 橫豎屏分類 / 三大分類直選 / 抖音模式
+// @name         Bad.news 全能增強：去廣告 / 橫豎屏分類 / 四大分類直選 / 抖音模式
 // @namespace    https://bad.news/
-// @version      1.0.0
-// @description  為 bad.news 打造去廣告、橫豎屏自動偵測與篩選、長視頻/日本AV/H動漫分類直選、全螢幕抖音上下滑動連刷模式與零變形選集抽屜。
+// @version      1.1.0
+// @description  為 bad.news 打造去廣告（含頁面式跳出蓋板廣告）、橫豎屏自動偵測與篩選、首頁/長視頻/日本AV/H動漫分類直選、全螢幕抖音連刷模式與零變形選集抽屜。
 // @match        *://*.bad.news/*
 // @match        *://bad.news/*
 // @grant        GM_addStyle
@@ -35,6 +35,7 @@
     ];
 
     const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
+    const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|免费观看|免費觀看|点击进入|點擊進入)/i;
 
     let cfg = loadCfg();
     let adShieldUntil = 0;
@@ -54,7 +55,7 @@
     const feedVisitedUrls = new Set();
 
     const orientCache = new Map();
-    const streamCache = new Map();
+    const streamCache = new Map(); // url -> { type: 'video'|'iframe', src: string }
     const hlsInstances = new Map();
 
     function loadCfg() {
@@ -84,7 +85,6 @@
         const def = CATEGORY_DEFS.find((c) => c.id === catId);
         if (!def) return location.origin;
 
-        // 優先從網站現有導覽列動態抓取最準確的分類網址
         if (def.matchRe) {
             const links = Array.from(document.querySelectorAll('header a[href], nav a[href], .nav a[href], a[href]'));
             for (const a of links) {
@@ -103,7 +103,7 @@
 
     // ==================== 1. 樣式注入 ====================
     const BASE_CSS = `
-        /* 廣告隱藏 */
+        /* 廣告與頁面式蓋板隱藏 */
         html[data-bn-ads="true"] [id^="ad_"],
         html[data-bn-ads="true"] [id*="_ad_"],
         html[data-bn-ads="true"] [class*="ad-banner"],
@@ -111,6 +111,9 @@
         html[data-bn-ads="true"] [class*="adsbox"],
         html[data-bn-ads="true"] [class*="sponsor"],
         html[data-bn-ads="true"] [class*="app-download"],
+        html[data-bn-ads="true"] [class*="popup-ad"],
+        html[data-bn-ads="true"] [class*="ad-modal"],
+        html[data-bn-ads="true"] [class*="interstitial"],
         html[data-bn-ads="true"] ins,
         html[data-bn-ads="true"] iframe[src*="exoclick"],
         html[data-bn-ads="true"] iframe[src*="juicyads"],
@@ -127,7 +130,6 @@
             pointer-events: none !important;
         }
 
-        /* 觀影體驗優化 */
         html[data-bn-dark="true"] video {
             border-radius: 10px !important;
             background: #000 !important;
@@ -135,9 +137,7 @@
         }
 
         /* 卡片橫豎屏徽章與過濾 */
-        .bn-card-wrap {
-            position: relative !important;
-        }
+        .bn-card-wrap { position: relative !important; }
         .bn-orient-badge {
             position: absolute !important;
             top: 6px !important;
@@ -182,13 +182,8 @@
             overflow: hidden;
             user-select: none;
         }
-        #bn-float-panel.collapsed {
-            width: auto;
-            border-radius: 999px;
-        }
-        #bn-float-panel.collapsed .bn-panel-body {
-            display: none;
-        }
+        #bn-float-panel.collapsed { width: auto; border-radius: 999px; }
+        #bn-float-panel.collapsed .bn-panel-body { display: none; }
         .bn-panel-head {
             display: flex;
             align-items: center;
@@ -313,6 +308,14 @@
             background: transparent;
             pointer-events: none;
         }
+        .bn-feed-iframe {
+            position: relative;
+            z-index: 3;
+            width: 100%;
+            height: 100%;
+            border: none;
+            background: #000;
+        }
         .bn-feed-status {
             position: absolute;
             top: 42%;
@@ -359,24 +362,30 @@
             transform: translate(-50%, -50%) scale(1);
         }
 
+        /* 頂部工具列：確保可左右順暢滑動 */
         #bn-feed-topbar {
-            position: fixed;
-            top: calc(10px + env(safe-area-inset-top, 0px));
-            left: 0;
-            right: 0;
-            z-index: 30;
-            padding: 0 10px 4px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            overflow-x: auto;
-            -webkit-overflow-scrolling: touch;
-            touch-action: pan-x;
+            position: fixed !important;
+            top: calc(10px + env(safe-area-inset-top, 0px)) !important;
+            left: 0 !important;
+            right: 0 !important;
+            width: 100% !important;
+            z-index: 30 !important;
+            padding: 0 10px 4px !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            flex-wrap: nowrap !important;
+            gap: 6px !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            -webkit-overflow-scrolling: touch !important;
+            touch-action: pan-x !important;
+            pointer-events: auto !important;
             scrollbar-width: none;
         }
         #bn-feed-topbar::-webkit-scrollbar { display: none; }
         .bn-fbtn {
-            flex-shrink: 0;
+            flex: 0 0 auto !important;
             padding: 6px 10px;
             border-radius: 999px;
             background: rgba(15, 17, 23, 0.85);
@@ -428,17 +437,19 @@
             color: #fff;
         }
 
+        /* 底部控制列：確保可左右順暢滑動 */
         #bn-feed-bottom-dock {
-            position: fixed;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            z-index: 28;
-            padding: 16px 12px calc(10px + env(safe-area-inset-bottom, 0px));
-            background: linear-gradient(to top, rgba(6, 8, 12, 0.96) 0%, rgba(6, 8, 12, 0.82) 72%, transparent 100%);
-            display: flex;
-            flex-direction: column;
-            gap: 7px;
+            position: fixed !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            z-index: 28 !important;
+            padding: 16px 12px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+            background: linear-gradient(to top, rgba(6, 8, 12, 0.96) 0%, rgba(6, 8, 12, 0.82) 72%, transparent 100%) !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 7px !important;
+            pointer-events: auto !important;
         }
         #bn-feed-meta {
             font-size: 11.5px;
@@ -475,23 +486,22 @@
             text-align: right;
         }
         .bn-feed-ctrl-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 6px;
-            overflow-x: auto;
-            touch-action: pan-x;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            flex-wrap: nowrap !important;
+            gap: 6px !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            -webkit-overflow-scrolling: touch !important;
+            touch-action: pan-x !important;
             scrollbar-width: none;
+            padding-bottom: 2px;
         }
         .bn-feed-ctrl-row::-webkit-scrollbar { display: none; }
-        .bn-feed-ctrl-group {
-            display: flex;
-            align-items: center;
-            gap: 5px;
-            flex-shrink: 0;
-        }
         .bn-fcbtn {
-            padding: 5px 9px;
+            flex: 0 0 auto !important;
+            padding: 6px 10px;
             border-radius: 8px;
             border: 1px solid rgba(255, 255, 255, 0.16);
             background: rgba(255, 255, 255, 0.08);
@@ -528,7 +538,7 @@
         }
         #bn-feed-hud.show { opacity: 1; }
 
-        /* 選集抽屜：獨立掛載於 body，純捲動外層 + 自然高度 Grid */
+        /* 選集抽屜 */
         #bn-feed-drawer {
             position: fixed !important;
             inset: 0 !important;
@@ -702,7 +712,7 @@
         }
     }
 
-    // ==================== 2. 廣告攔截與清理 ====================
+    // ==================== 2. 廣告與頁面式蓋板攔截 ====================
     function isExternalAdUrl(rawUrl) {
         const str = String(rawUrl || '').trim();
         if (!str || str === 'about:blank' || str.startsWith('javascript:')) return true;
@@ -778,19 +788,40 @@
 
     function cleanAdsOnPage() {
         if (!cfg.blockAds || feedOpen || document.hidden) return;
-        document.querySelectorAll('body > div, body > a, body > aside, body > section').forEach((el) => {
-            if (el.id?.startsWith('bn-')) return;
-            if (el.querySelector('video, nav, header, main')) return;
+        let removedOverlay = false;
+
+        // 1. 清除頁面式跳出蓋板、遮罩、居中彈層與懸浮橫幅
+        document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
+            if (el.id?.startsWith('bn-') || el.classList.contains('bn-ad-hidden')) return;
+            if (el.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer')) return;
+            if (el.querySelector('video, header, nav, main, .bn-card-wrap')) return;
+
             const cs = getComputedStyle(el);
-            if (cs.position === 'fixed') {
-                const z = parseInt(cs.zIndex, 10) || 0;
-                const rect = el.getBoundingClientRect();
-                if (z >= 40 && (rect.width >= window.innerWidth * 0.6 || rect.height <= 140)) {
-                    el.classList.add('bn-ad-hidden');
-                }
+            if (cs.position !== 'fixed') return;
+
+            const z = parseInt(cs.zIndex, 10) || 0;
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+
+            const isFullscreenOverlay = rect.width >= window.innerWidth * 0.8 && rect.height >= window.innerHeight * 0.6;
+            const isBanner = z >= 20 && (rect.width >= window.innerWidth * 0.6 || rect.height <= 150);
+            const hasExtLink = Array.from(el.querySelectorAll('a[href]')).some((a) => isExternalAdUrl(a.href));
+            const hasAdText = AD_MODAL_TEXT_RE.test(el.textContent || '');
+            const looksLikeModal = z >= 50 && (isFullscreenOverlay || hasExtLink || hasAdText || /modal|popup|dialog|overlay|layer|mask|ad/i.test(String(el.className || '') + String(el.id || '')));
+
+            if (looksLikeModal || (isBanner && (hasExtLink || hasAdText || el.querySelector('img')))) {
+                el.classList.add('bn-ad-hidden');
+                removedOverlay = true;
             }
         });
 
+        // 若剛清掉頁面蓋板，順手解鎖被廣告鎖死的滾動條
+        if (removedOverlay && !feedOpen) {
+            if (getComputedStyle(document.body).overflow === 'hidden') document.body.style.overflow = '';
+            if (getComputedStyle(document.documentElement).overflow === 'hidden') document.documentElement.style.overflow = '';
+        }
+
+        // 2. 清除內嵌圖片外連廣告
         document.querySelectorAll('a[href]').forEach((a) => {
             if (a.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, nav, header')) return;
             if (isExternalAdUrl(a.href) && a.querySelector('img')) {
@@ -991,31 +1022,74 @@
         });
     }
 
+    function extractMediaFromHtml(html, baseUrl) {
+        const normalized = html
+            .replace(/\\u002f/gi, '/')
+            .replace(/\\\//g, '/')
+            .replace(/&amp;/g, '&');
+
+        // 1. 直接找 m3u8 / mp4
+        const directMatches = normalized.match(/https?:\/\/[^"'\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\s<>]*)?/gi) || [];
+        for (const u of directMatches) {
+            if (!AD_DOMAIN_RE.test(u)) return { type: 'video', src: u };
+        }
+
+        // 2. 嘗試 Base64 解碼尋找隱藏串流
+        const b64Re = /["']([A-Za-z0-9+/=]{28,})["']/g;
+        let m;
+        while ((m = b64Re.exec(html)) !== null) {
+            try {
+                const dec = atob(m[1]);
+                const hit = dec.match(/https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?/i);
+                if (hit && !AD_DOMAIN_RE.test(hit[0])) return { type: 'video', src: hit[0] };
+            } catch {}
+        }
+
+        // 3. DOM 內的 video / source / data-src
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const vEl = doc.querySelector('video source[src], video[src], [data-video-url], [data-src*=".m3u8"], [data-src*=".mp4"]');
+        const vSrc = vEl?.getAttribute('src') || vEl?.getAttribute('data-video-url') || vEl?.getAttribute('data-src') || '';
+        if (vSrc && !vSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(vSrc)) {
+            try { return { type: 'video', src: new URL(vSrc, baseUrl).href }; } catch {}
+        }
+
+        // 4. 檢查是否為 iframe 內嵌播放器
+        const ifr = Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
+            const s = f.getAttribute('src') || '';
+            return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s);
+        });
+        if (ifr) {
+            try { return { type: 'iframe', src: new URL(ifr.getAttribute('src'), baseUrl).href }; } catch {}
+        }
+
+        return null;
+    }
+
     async function resolveStreamUrl(item) {
         if (streamCache.has(item.url)) return streamCache.get(item.url);
         try {
             const res = await fetch(item.url, { credentials: 'include' });
-            if (!res.ok) return '';
+            if (!res.ok) return null;
             const html = await res.text();
-            const doc = new DOMParser().parseFromString(html, 'text/html');
+            let found = extractMediaFromHtml(html, item.url);
 
-            const domSrc = doc.querySelector('video source[src], video[src]')?.getAttribute('src') || '';
-            if (domSrc && !domSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(domSrc)) {
-                const abs = new URL(domSrc, item.url).href;
-                streamCache.set(item.url, abs);
-                return abs;
+            // 若抓到同源或可讀取的 iframe，再往內層追一次真實 m3u8/mp4
+            if (found && found.type === 'iframe') {
+                try {
+                    const ifrRes = await fetch(found.src, { credentials: 'include' });
+                    if (ifrRes.ok) {
+                        const inner = extractMediaFromHtml(await ifrRes.text(), found.src);
+                        if (inner && inner.type === 'video') found = inner;
+                    }
+                } catch {}
             }
 
-            const matches = html.match(/https?:\/\/[^"'\\\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi) || [];
-            for (const raw of matches) {
-                const clean = raw.replace(/\\\//g, '/').replace(/&amp;/g, '&');
-                if (!AD_DOMAIN_RE.test(clean)) {
-                    streamCache.set(item.url, clean);
-                    return clean;
-                }
+            if (found) {
+                streamCache.set(item.url, found);
+                return found;
             }
         } catch {}
-        return '';
+        return null;
     }
 
     async function attachStream(videoEl, streamUrl, slideIdx, onReadyPlay) {
@@ -1093,16 +1167,13 @@
                     <span id="bn-feed-time">00:00 / 00:00</span>
                 </div>
                 <div class="bn-feed-ctrl-row">
-                    <div class="bn-feed-ctrl-group">
-                        <button type="button" class="bn-fcbtn" data-fseek="-10">⏪ -10s</button>
-                        <button type="button" class="bn-fcbtn accent" id="bn-fc-play">⏯ 播放</button>
-                        <button type="button" class="bn-fcbtn" data-fseek="10">+10s ⏩</button>
-                    </div>
-                    <div class="bn-feed-ctrl-group">
-                        <button type="button" class="bn-fcbtn" id="bn-fc-speed">${cfg.playbackRate}x</button>
-                        <button type="button" class="bn-fcbtn" id="bn-fc-mute">${cfg.feedMuted ? '🔇 靜音' : '🔊 有聲'}</button>
-                        <button type="button" class="bn-fcbtn" id="bn-fc-fs">⛶ 全螢幕</button>
-                    </div>
+                    <button type="button" class="bn-fcbtn" data-fseek="-10">⏪ -10s</button>
+                    <button type="button" class="bn-fcbtn accent" id="bn-fc-play">⏯ 播放</button>
+                    <button type="button" class="bn-fcbtn" data-fseek="10">+10s ⏩</button>
+                    <button type="button" class="bn-fcbtn" id="bn-fc-speed">${cfg.playbackRate}x</button>
+                    <button type="button" class="bn-fcbtn" id="bn-fc-mute">${cfg.feedMuted ? '🔇 靜音' : '🔊 有聲'}</button>
+                    <button type="button" class="bn-fcbtn" id="bn-fc-fs">⛶ 全螢幕</button>
+                    <button type="button" class="bn-fcbtn" id="bn-fc-orig">🔗 原頁</button>
                 </div>
             </div>
             <div id="bn-feed-hud"></div>
@@ -1128,6 +1199,7 @@
         });
 
         const topbar = overlay.querySelector('#bn-feed-topbar');
+        const bottomDock = overlay.querySelector('#bn-feed-bottom-dock');
         const track = overlay.querySelector('#bn-feed-track');
         const hud = overlay.querySelector('#bn-feed-hud');
         const counterEl = overlay.querySelector('#bn-feed-counter');
@@ -1141,8 +1213,11 @@
         const drawerScroll = drawerEl.querySelector('#bn-drawer-scroll');
         const drawerGrid = drawerEl.querySelector('#bn-drawer-grid');
 
-        ['touchstart', 'touchmove', 'touchend'].forEach((evt) => {
-            topbar.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+        // 隔離上下控制列的觸控事件，讓兩條工具列都能順暢左右滑動
+        [topbar, bottomDock].forEach((bar) => {
+            ['touchstart', 'touchmove', 'touchend'].forEach((evt) => {
+                bar.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+            });
         });
 
         let scrubbing = false;
@@ -1376,7 +1451,7 @@
             if (feedItems.length === 0) {
                 counterEl.textContent = '0 / 0';
                 syncBottomDock(null);
-                showHud(`⚠️ 找不到符合條件的影片`, 1600);
+                showHud('⚠️ 找不到符合條件的影片', 1600);
                 return;
             }
             goToSlide(0);
@@ -1389,9 +1464,7 @@
 
             getSlides().forEach((sl, i) => {
                 const v = sl.querySelector('video');
-                if (v && i !== idx) {
-                    try { v.pause(); } catch {}
-                }
+                if (v && i !== idx) { try { v.pause(); } catch {} }
             });
 
             const slide = getSlide(idx);
@@ -1405,10 +1478,10 @@
                     statusEl.textContent = '⏳ 正在解析影片串流...';
                     statusEl.style.display = 'block';
                 }
-                const streamUrl = await resolveStreamUrl(item);
+                const media = await resolveStreamUrl(item);
                 if (!feedOpen || idx !== feedIndex) return;
 
-                if (!streamUrl) {
+                if (!media) {
                     if (statusEl) {
                         statusEl.innerHTML = `⚠️ 無法直接解析串流 <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁觀看</a>`;
                         statusEl.style.pointerEvents = 'auto';
@@ -1416,9 +1489,21 @@
                     }
                     return;
                 }
+
                 slide.dataset.loaded = '1';
-                const mode = await attachStream(video, streamUrl, idx, tryPlayVideo);
-                if (mode !== 'hls') tryPlayVideo(video);
+                if (media.type === 'iframe') {
+                    video.style.display = 'none';
+                    if (statusEl) statusEl.style.display = 'none';
+                    const ifr = document.createElement('iframe');
+                    ifr.className = 'bn-feed-iframe';
+                    ifr.src = media.src;
+                    ifr.allowFullscreen = true;
+                    ifr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-presentation');
+                    slide.appendChild(ifr);
+                } else {
+                    const mode = await attachStream(video, media.src, idx, tryPlayVideo);
+                    if (mode !== 'hls') tryPlayVideo(video);
+                }
             } else {
                 if (!checkOrientAndSkip(idx, video)) tryPlayVideo(video);
             }
@@ -1440,7 +1525,6 @@
         };
         feedGoToSlide = goToSlide;
 
-        // 觸控手勢（上下切集、左右快轉、點擊播放/暫停）
         let tStartX = 0, tStartY = 0, gesture = null, scrubStart = 0, lastTap = 0;
         track.addEventListener('touchstart', (e) => {
             if (e.touches.length !== 1) return;
@@ -1490,7 +1574,7 @@
             } else if (Math.hypot(dx, dy) < 10 && !e.target.closest('button, input, a')) {
                 const v = getCurrentVideo();
                 const icon = getSlide(feedIndex)?.querySelector('.bn-feed-center-icon');
-                if (v) {
+                if (v && v.style.display !== 'none') {
                     if (v.dataset.bnTempMuted === '1') {
                         v.muted = Boolean(cfg.feedMuted);
                         delete v.dataset.bnTempMuted;
@@ -1510,7 +1594,6 @@
             gesture = null;
         }, { passive: true });
 
-        // 控制列事件
         rangeEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); scrubbing = true; });
         rangeEl.addEventListener('input', (e) => {
             e.stopPropagation();
@@ -1563,6 +1646,11 @@
             if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
             else if (overlay.requestFullscreen) overlay.requestFullscreen().catch(() => {});
             else if (v?.webkitEnterFullscreen) v.webkitEnterFullscreen();
+        });
+
+        overlay.querySelector('#bn-fc-orig').addEventListener('click', () => {
+            const item = feedItems[feedIndex];
+            if (item?.url) window.open(item.url, '_blank', 'noopener');
         });
 
         catBtn.addEventListener('click', () => catPanel.classList.toggle('open'));
@@ -1645,7 +1733,7 @@
 
         panel.innerHTML = `
             <div class="bn-panel-head" id="bn-panel-head">
-                <span>⚡ Bad.news 增強 v1.0</span>
+                <span>⚡ Bad.news 增強 v1.1</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="bn-btn-feed-mini" class="bn-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="bn-panel-toggle" class="bn-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -1653,7 +1741,7 @@
             </div>
             <div class="bn-panel-body">
                 <button type="button" id="bn-btn-feed" class="bn-btn accent" style="width:100%;padding:8px;font-size:13px;">🎬 進入抖音上下滑動模式</button>
-                 <div class="bn-cat-row">
+                <div class="bn-cat-row">
                     <button type="button" class="bn-btn" data-jump="home">🏠 首頁</button>
                     <button type="button" class="bn-btn" data-jump="long">🎞️ 長視頻</button>
                     <button type="button" class="bn-btn" data-jump="av">🇯🇵 日本AV</button>
@@ -1728,7 +1816,7 @@
         createFloatingPanel();
         cleanAdsOnPage();
         enhanceCardsOnPage();
-        setInterval(cleanAdsOnPage, 2000);
+        setInterval(cleanAdsOnPage, 1500);
 
         let timer = null;
         const obs = new MutationObserver(() => {
