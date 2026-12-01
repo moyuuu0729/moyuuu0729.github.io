@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Bad.news 全能增強：去廣告 / 橫豎屏分類 / 四大分類直選 / 抖音模式
+// @name         Bad.news 全能增強：去廣告 / 無限滾動 / 橫豎屏分類 / 四大分類 / 抖音模式
 // @namespace    https://bad.news/
-// @version      1.2.0
-// @description  為 bad.news 打造去廣告（含頁面式跳出蓋板廣告）、橫豎屏自動偵測與篩選、首頁/長視頻/日本AV/H動漫分類直選、全螢幕抖音連刷模式（三層動態串流嗅探）與零變形選集抽屜。
+// @version      2.0.0
+// @description  專為 bad.news 打造：徹底去除蓋板與腳本廣告、滑到底部自動載入下一頁（含新片 HLS 自動初始化）、橫豎屏偵測過濾、首頁/長視頻/日本AV/H動漫分類直選與秒播抖音模式。
 // @match        *://*.bad.news/*
 // @match        *://bad.news/*
 // @grant        GM_addStyle
@@ -15,14 +15,13 @@
 (function () {
     'use strict';
 
-    // 若是在背景隱藏嗅探 iframe 內執行，不重複建立懸浮面板
     if (window.self !== window.top) return;
 
-    const CFG_KEY = 'badnews_plus_cfg_v1';
+    const CFG_KEY = 'badnews_plus_cfg_v2';
 
     const DEFAULT_CFG = {
         blockAds: true,
-        darkOptimize: true,
+        infiniteScroll: true,
         orientFilter: 'all', // 'all' | 'landscape' | 'portrait'
         playbackRate: 1.0,
         feedMuted: false,
@@ -30,21 +29,30 @@
     };
 
     const CATEGORY_DEFS = [
-        { id: 'current', label: '目前頁面', fallback: '', matchRe: null },
-        { id: 'home', label: '首頁', fallback: '/', matchRe: /^首[页頁]$|^home$/i },
-        { id: 'long', label: '長視頻', fallback: '/long', matchRe: /长视频|長視頻/i },
-        { id: 'av', label: '日本AV', fallback: '/av', matchRe: /日本\s*AV/i },
-        { id: 'dm', label: 'H動漫', fallback: '/dm', matchRe: /H\s*动漫|H\s*動漫|里番/i }
+        { id: 'current', label: '目前頁面', path: '' },
+        { id: 'home', label: '首頁', path: '/' },
+        { id: 'long', label: '長視頻', path: '/tag/long-porn' },
+        { id: 'av', label: '日本AV', path: '/av' },
+        { id: 'dm', label: 'H動漫', path: '/dm' }
     ];
 
-    const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
-    const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|免费观看|免費觀看|点击进入|點擊進入)/i;
+    const AD_DOMAIN_RE = /(?:script-center\.bad\.news|secretlygoatsarrangement\.com|namebrain\.org|exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
+    const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
 
     let cfg = loadCfg();
     let adShieldUntil = 0;
     let lastAdToastTs = 0;
     let toastTimer = null;
 
+    // 無限滾動狀態
+    let infNextUrl = '';
+    let infLoading = false;
+    let infDone = false;
+    let infLoadedPages = 1;
+    let infObserver = null;
+    const infVisitedUrls = new Set();
+
+    // 抖音模式狀態
     let feedOpen = false;
     let feedItems = [];
     let feedIndex = 0;
@@ -53,12 +61,12 @@
     let feedGoToSlide = null;
     let feedClockShowSeconds = false;
     let feedCurrentCat = 'current';
-    let feedNextUrl = '';
-    let feedLoadingMore = false;
-    const feedVisitedUrls = new Set();
+    let feedCatNextUrl = '';
+    let feedCatLoading = false;
+    const feedCatVisited = new Set();
 
     const orientCache = new Map();
-    const streamCache = new Map(); // url -> { type: 'video'|'iframe', src: string }
+    const streamCache = new Map();
     const hlsInstances = new Map();
 
     function loadCfg() {
@@ -72,9 +80,7 @@
     }
 
     function saveCfg() {
-        try {
-            GM_setValue(CFG_KEY, cfg);
-        } catch {}
+        try { GM_setValue(CFG_KEY, cfg); } catch {}
     }
 
     function getOrientLabel(mode = cfg.orientFilter) {
@@ -86,43 +92,26 @@
     function resolveCategoryUrl(catId) {
         if (catId === 'current') return location.href;
         const def = CATEGORY_DEFS.find((c) => c.id === catId);
-        if (!def) return location.origin;
-
-        if (def.matchRe) {
-            const links = Array.from(document.querySelectorAll('header a[href], nav a[href], .nav a[href], a[href]'));
-            for (const a of links) {
-                if (a.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer')) continue;
-                const txt = (a.textContent || '').replace(/\s+/g, ' ').trim();
-                if (def.matchRe.test(txt)) {
-                    try {
-                        const u = new URL(a.getAttribute('href'), location.origin);
-                        if (u.hostname.endsWith('bad.news')) return u.href;
-                    } catch {}
-                }
-            }
-        }
-        return new URL(def.fallback, location.origin).href;
+        return def ? new URL(def.path, location.origin).href : location.origin;
     }
 
     // ==================== 1. 樣式注入 ====================
     const BASE_CSS = `
+        /* 精準隱藏站內廣告、App下載條與浮層廣告 */
+        html[data-bn-ads="true"] .top-bar,
+        html[data-bn-ads="true"] .download-app-fixed,
+        html[data-bn-ads="true"] #app-download-iframe,
+        html[data-bn-ads="true"] #Div_float_area,
+        html[data-bn-ads="true"] .Div_float_ads_area,
         html[data-bn-ads="true"] [id^="ad_"],
         html[data-bn-ads="true"] [id*="_ad_"],
         html[data-bn-ads="true"] [class*="ad-banner"],
         html[data-bn-ads="true"] [class*="ad_banner"],
         html[data-bn-ads="true"] [class*="adsbox"],
-        html[data-bn-ads="true"] [class*="sponsor"],
-        html[data-bn-ads="true"] [class*="app-download"],
         html[data-bn-ads="true"] [class*="popup-ad"],
         html[data-bn-ads="true"] [class*="ad-modal"],
         html[data-bn-ads="true"] [class*="interstitial"],
         html[data-bn-ads="true"] ins,
-        html[data-bn-ads="true"] iframe[src*="exoclick"],
-        html[data-bn-ads="true"] iframe[src*="juicyads"],
-        html[data-bn-ads="true"] iframe[src*="trafficjunky"],
-        html[data-bn-ads="true"] iframe[src*="tsyndicate"],
-        html[data-bn-ads="true"] iframe[src*="popads"],
-        html[data-bn-ads="true"] iframe[src*="adsterra"],
         html[data-bn-ads="true"] .bn-ad-hidden {
             display: none !important;
             visibility: hidden !important;
@@ -132,22 +121,16 @@
             pointer-events: none !important;
         }
 
-        html[data-bn-dark="true"] video {
-            border-radius: 10px !important;
-            background: #000 !important;
-            max-width: 100% !important;
-        }
-
-        .bn-card-wrap { position: relative !important; }
+        /* 卡片橫豎屏徽章與過濾 */
         .bn-orient-badge {
             position: absolute !important;
-            top: 6px !important;
-            right: 6px !important;
-            z-index: 15 !important;
-            padding: 2px 7px !important;
+            top: 8px !important;
+            right: 8px !important;
+            z-index: 20 !important;
+            padding: 2px 8px !important;
             border-radius: 6px !important;
-            background: rgba(15, 17, 23, 0.85) !important;
-            border: 1px solid rgba(255, 255, 255, 0.2) !important;
+            background: rgba(15, 17, 23, 0.86) !important;
+            border: 1px solid rgba(255, 255, 255, 0.22) !important;
             color: #f8fafc !important;
             font-size: 11px !important;
             font-weight: 700 !important;
@@ -156,7 +139,7 @@
             backdrop-filter: blur(4px);
         }
         .bn-orient-badge.portrait {
-            background: rgba(236, 72, 153, 0.9) !important;
+            background: rgba(236, 72, 153, 0.92) !important;
             border-color: transparent !important;
         }
         html[data-bn-orient="landscape"] .bn-card-wrap:not([data-bn-orient="landscape"]),
@@ -164,6 +147,26 @@
             display: none !important;
         }
 
+        /* 無限滾動狀態條 */
+        #bn-infinite-bar {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            margin: 14px 10px 26px;
+            padding: 12px 16px;
+            border-radius: 12px;
+            background: rgba(20, 23, 34, 0.92);
+            border: 1px solid rgba(236, 72, 153, 0.45);
+            color: #f3f4f6;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        html[data-bn-infinite="true"] .pagination {
+            opacity: 0.45;
+        }
+
+        /* 懸浮控制面板 */
         #bn-float-panel {
             position: fixed;
             right: 12px;
@@ -303,14 +306,6 @@
             background: transparent;
             pointer-events: none;
         }
-        .bn-feed-iframe {
-            position: relative;
-            z-index: 3;
-            width: 100%;
-            height: 100%;
-            border: none;
-            background: #000;
-        }
         .bn-feed-status {
             position: absolute;
             top: 42%;
@@ -357,6 +352,7 @@
             transform: translate(-50%, -50%) scale(1);
         }
 
+        /* 頂部工具列：確保可順暢左右滑動 */
         #bn-feed-topbar {
             position: fixed !important;
             top: calc(10px + env(safe-area-inset-top, 0px)) !important;
@@ -431,6 +427,7 @@
             color: #fff;
         }
 
+        /* 底部控制列 */
         #bn-feed-bottom-dock {
             position: fixed !important;
             left: 0 !important;
@@ -517,6 +514,7 @@
         }
         #bn-feed-hud.show { opacity: 1; }
 
+        /* 選集抽屜 */
         #bn-feed-drawer {
             position: fixed !important;
             inset: 0 !important;
@@ -658,7 +656,7 @@
     function applyRootFlags() {
         const root = document.documentElement;
         root.dataset.bnAds = cfg.blockAds ? 'true' : 'false';
-        root.dataset.bnDark = cfg.darkOptimize ? 'true' : 'false';
+        root.dataset.bnInfinite = cfg.infiniteScroll ? 'true' : 'false';
         root.dataset.bnOrient = cfg.orientFilter || 'all';
 
         const orientBtn = document.getElementById('bn-btn-orient');
@@ -698,6 +696,7 @@
         try {
             const targetHost = new URL(str, location.origin).hostname;
             if (AD_DOMAIN_RE.test(targetHost)) return true;
+            if (/(?:twimg\.com|lvv2\.com)$/i.test(targetHost)) return false;
             const curBase = location.hostname.split('.').slice(-2).join('.');
             return !targetHost.endsWith(curBase);
         } catch {
@@ -748,30 +747,25 @@
                 win.document.__bnCreateHooked = true;
             }
         });
-
-        window.addEventListener('click', (e) => {
-            if (!cfg.blockAds || feedOpen) return;
-            const target = e.target;
-            if (!target || target.nodeType !== 1) return;
-            if (target.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer')) return;
-            const extLink = target.closest('a[target="_blank"]');
-            if (extLink && isExternalAdUrl(extLink.href)) {
-                e.preventDefault();
-                e.stopPropagation();
-                extLink.classList.add('bn-ad-hidden');
-                notifyAdBlocked('🛡️ 已阻擋外部廣告連結');
-            }
-        }, true);
     }
 
     function cleanAdsOnPage() {
         if (!cfg.blockAds || feedOpen || document.hidden) return;
         let removedOverlay = false;
 
+        // 移除站內 script-center 廣告區塊
+        document.querySelectorAll('script[src*="script-center.bad.news"], script[src*="secretlygoatsarrangement"], script[src*="namebrain.org"]').forEach((sc) => {
+            const p = sc.parentElement;
+            if (p && p !== document.body && !p.querySelector('#item-container, .twi, video, header, nav')) {
+                p.classList.add('bn-ad-hidden');
+            }
+        });
+
+        // 清除頁面式跳出蓋板與懸浮廣告
         document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
             if (el.id?.startsWith('bn-') || el.classList.contains('bn-ad-hidden')) return;
-            if (el.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer')) return;
-            if (el.querySelector('video, header, nav, main, .bn-card-wrap')) return;
+            if (el.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, #menuBox')) return;
+            if (el.querySelector('video, header, nav, #item-container, .twi')) return;
 
             const cs = getComputedStyle(el);
             if (cs.position !== 'fixed') return;
@@ -780,13 +774,13 @@
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
 
-            const isFullscreenOverlay = rect.width >= window.innerWidth * 0.8 && rect.height >= window.innerHeight * 0.6;
-            const isBanner = z >= 20 && (rect.width >= window.innerWidth * 0.6 || rect.height <= 150);
+            const isFullscreen = rect.width >= window.innerWidth * 0.75 && rect.height >= window.innerHeight * 0.5;
+            const isBanner = z >= 10 && (rect.width >= window.innerWidth * 0.6 || rect.height <= 150);
             const hasExtLink = Array.from(el.querySelectorAll('a[href]')).some((a) => isExternalAdUrl(a.href));
             const hasAdText = AD_MODAL_TEXT_RE.test(el.textContent || '');
-            const looksLikeModal = z >= 50 && (isFullscreenOverlay || hasExtLink || hasAdText || /modal|popup|dialog|overlay|layer|mask|ad/i.test(String(el.className || '') + String(el.id || '')));
+            const looksLikeAd = isFullscreen || hasExtLink || hasAdText || /float_ad|popup|modal|overlay|interstitial|download-app/i.test(String(el.className || '') + String(el.id || ''));
 
-            if (looksLikeModal || (isBanner && (hasExtLink || hasAdText || el.querySelector('img')))) {
+            if (looksLikeAd || (isBanner && el.querySelector('img'))) {
                 el.classList.add('bn-ad-hidden');
                 removedOverlay = true;
             }
@@ -796,21 +790,27 @@
             if (getComputedStyle(document.body).overflow === 'hidden') document.body.style.overflow = '';
             if (getComputedStyle(document.documentElement).overflow === 'hidden') document.documentElement.style.overflow = '';
         }
+    }
 
-        document.querySelectorAll('a[href]').forEach((a) => {
-            if (a.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, nav, header')) return;
-            if (isExternalAdUrl(a.href) && a.querySelector('img')) {
-                const box = a.parentElement;
-                if (box && box.children.length <= 2 && !box.querySelector('video')) {
-                    box.classList.add('bn-ad-hidden');
-                } else {
-                    a.classList.add('bn-ad-hidden');
-                }
+    // ==================== 3. HLS 與卡片解析（直接對接 bad.news 結構） ====================
+    function ensureHlsLibrary() {
+        const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        if (window.Hls || pageWin?.Hls) return Promise.resolve(window.Hls || pageWin.Hls);
+        return new Promise((resolve) => {
+            const existing = document.getElementById('bn-hls-lib');
+            if (existing) {
+                existing.addEventListener('load', () => resolve(window.Hls || pageWin?.Hls || null), { once: true });
+                return;
             }
+            const sc = document.createElement('script');
+            sc.id = 'bn-hls-lib';
+            sc.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+            sc.onload = () => resolve(window.Hls || pageWin?.Hls || null);
+            sc.onerror = () => resolve(null);
+            (document.head || document.documentElement).appendChild(sc);
         });
     }
 
-    // ==================== 3. 橫豎屏偵測與卡片強化 ====================
     function detectImageOrient(url) {
         if (!url) return Promise.resolve('');
         if (orientCache.has(url)) return Promise.resolve(orientCache.get(url));
@@ -835,79 +835,241 @@
         });
     }
 
-    function isLikelyVideoLink(a) {
-        if (!a || !a.href) return false;
-        if (a.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, header, nav, footer')) return false;
-        if (isExternalAdUrl(a.href)) return false;
-        const img = a.querySelector('img');
-        if (!img) return false;
-        const rect = img.getBoundingClientRect();
-        if (rect.width > 0 && rect.width < 60) return false;
-        return true;
+    function extractTwiCardData(card, baseUrl = location.href) {
+        const videoEl = card.querySelector('video.my-videos, video[data-source], video');
+        const linkEl = card.querySelector('h3 a[href*="/t/"], a.nm[href], a[href*="/t/"]');
+        const imgEl = card.querySelector('.coverimg img, a img');
+
+        let url = '';
+        if (linkEl) {
+            try { url = new URL(linkEl.getAttribute('href'), baseUrl).href; } catch {}
+        }
+        const tid = card.getAttribute('data-tid') || videoEl?.getAttribute('data-id') || url;
+        const source = videoEl?.getAttribute('data-source') || videoEl?.getAttribute('src') || '';
+        const poster = videoEl?.getAttribute('poster') || imgEl?.getAttribute('src') || imgEl?.dataset?.original || '';
+        const title = (linkEl?.textContent || card.querySelector('h3')?.textContent || '未命名影片').replace(/\s+/g, ' ').trim();
+        const duration = (card.querySelector('.ct-time')?.textContent || '').replace(/\s+/g, ' ').trim();
+        const author = (card.querySelector('.info2 .time')?.textContent || '').replace(/\s+/g, ' ').trim();
+
+        let absSource = '';
+        if (source) {
+            try { absSource = new URL(source, baseUrl).href; } catch { absSource = source; }
+        }
+        let absPoster = '';
+        if (poster) {
+            try { absPoster = new URL(poster, baseUrl).href; } catch { absPoster = poster; }
+        }
+
+        return {
+            id: tid,
+            url: url || `${location.origin}/t/${tid}`,
+            source: absSource,
+            poster: absPoster,
+            title,
+            duration,
+            author,
+            orient: card.dataset?.bnOrient || ''
+        };
     }
 
-    function extractTitleFromCard(card, a, img) {
-        const t =
-            a.getAttribute('title') ||
-            card.querySelector('h1, h2, h3, h4, .title, [class*="title"]')?.textContent ||
-            a.textContent ||
-            img.getAttribute('alt') ||
-            img.getAttribute('title') ||
-            '';
-        return t.replace(/\s+/g, ' ').trim() || '未命名影片';
+    // 為新載入的列表頁影片綁定 HLS 播放能力
+    function bindInlineVideoPlayer(videoEl) {
+        if (!videoEl || videoEl.dataset.bnHlsBound === '1') return;
+        const source = videoEl.getAttribute('data-source');
+        if (!source) return;
+        videoEl.dataset.bnHlsBound = '1';
+
+        const isMp4 = videoEl.getAttribute('data-type') === 'mp4' || /\.mp4(?:\?|$)/i.test(source);
+        if (isMp4) {
+            if (!videoEl.src) videoEl.src = source;
+            return;
+        }
+
+        let hlsAttached = false;
+        const attach = async () => {
+            if (hlsAttached) return;
+            hlsAttached = true;
+            if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+                videoEl.src = source;
+                return;
+            }
+            const HlsLib = await ensureHlsLibrary();
+            if (HlsLib && HlsLib.isSupported()) {
+                const hls = new HlsLib();
+                hls.loadSource(source);
+                hls.attachMedia(videoEl);
+            } else {
+                videoEl.src = source;
+            }
+        };
+
+        videoEl.addEventListener('play', attach, { once: true });
+        videoEl.addEventListener('pointerdown', attach, { once: true });
     }
 
-    function enhanceCardsOnPage() {
-        document.querySelectorAll('a[href]').forEach((a) => {
-            if (!isLikelyVideoLink(a)) return;
-            const img = a.querySelector('img');
-            const card = a.closest('article, .card, .item, .video-item, li') || a.parentElement;
-            if (!card || card.dataset.bnEnhanced === '1') return;
-
+    function enhanceCardsOnPage(isAppended = false) {
+        document.querySelectorAll('#item-container > .twi, .twi.hasMedia').forEach((card) => {
+            if (card.dataset.bnEnhanced === '1') return;
             card.dataset.bnEnhanced = '1';
             card.classList.add('bn-card-wrap');
 
-            const poster = img.getAttribute('src') || img.dataset.src || img.getAttribute('data-src') || img.dataset.original || '';
-            const title = extractTitleFromCard(card, a, img);
+            const data = extractTwiCardData(card, location.href);
+            if (data.source) streamCache.set(data.url, data.source);
 
-            card.dataset.bnHref = a.href;
-            card.dataset.bnTitle = title;
-            card.dataset.bnPoster = poster;
-
-            // 若卡片內本身就有 <video> 直接快取串流
-            const inlineVideo = card.querySelector('video, video source');
-            const inlineSrc = inlineVideo?.currentSrc || inlineVideo?.getAttribute('src') || inlineVideo?.dataset?.src || '';
-            if (inlineSrc && !inlineSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(inlineSrc)) {
-                try { streamCache.set(a.href, { type: 'video', src: new URL(inlineSrc, location.href).href }); } catch {}
+            const videoEl = card.querySelector('video.my-videos, video[data-source]');
+            if (isAppended && videoEl) {
+                bindInlineVideoPlayer(videoEl);
             }
 
-            const applyOrient = (orient) => {
-                if (!orient) return;
-                card.dataset.bnOrient = orient;
-                const targetBox = img.parentElement || card;
-                if (getComputedStyle(targetBox).position === 'static') {
-                    targetBox.style.position = 'relative';
-                }
-                let badge = targetBox.querySelector('.bn-orient-badge');
-                if (!badge) {
-                    badge = document.createElement('span');
-                    badge.className = 'bn-orient-badge';
-                    targetBox.appendChild(badge);
-                }
-                badge.classList.toggle('portrait', orient === 'portrait');
-                badge.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
-            };
-
-            if (img.complete && img.naturalWidth > 0) {
-                applyOrient(img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait');
-            } else {
-                img.loading = 'eager';
-                detectImageOrient(poster || img.src).then(applyOrient);
+            if (data.poster) {
+                detectImageOrient(data.poster).then((orient) => {
+                    if (!orient) return;
+                    card.dataset.bnOrient = orient;
+                    const box = card.querySelector('.coverimg > div, .coverimg, .coverdiv') || card;
+                    if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
+                    let badge = box.querySelector('.bn-orient-badge');
+                    if (!badge) {
+                        badge = document.createElement('span');
+                        badge.className = 'bn-orient-badge';
+                        box.appendChild(badge);
+                    }
+                    badge.classList.toggle('portrait', orient === 'portrait');
+                    badge.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
+                });
             }
         });
     }
 
-    // ==================== 4. 三層串流解析引擎 ====================
+    // ==================== 4. 滑到底部自動載入下一頁（無限滾動） ====================
+    function findNextPageUrl(doc, baseUrl) {
+        const nextBtn = doc.querySelector('.pagination a.next-page[href]');
+        if (nextBtn) {
+            const raw = nextBtn.getAttribute('href') || '';
+            if (raw && raw !== '#' && !raw.startsWith('javascript:')) {
+                try { return new URL(raw, baseUrl).href; } catch {}
+            }
+        }
+        const activeLink = doc.querySelector('.pagination a.active');
+        const nextLi = activeLink?.closest('li')?.nextElementSibling;
+        const nextA = nextLi?.querySelector('a[href]');
+        if (nextA) {
+            const raw = nextA.getAttribute('href') || '';
+            if (raw && raw !== '#' && !raw.startsWith('javascript:')) {
+                try { return new URL(raw, baseUrl).href; } catch {}
+            }
+        }
+        return '';
+    }
+
+    function updateInfiniteStatus(html) {
+        const bar = document.getElementById('bn-infinite-bar');
+        if (!bar) return;
+        bar.style.display = cfg.infiniteScroll ? 'flex' : 'none';
+        bar.innerHTML = html;
+    }
+
+    async function loadNextPageOnSite(force = false) {
+        if ((!cfg.infiniteScroll && !force) || infLoading || infDone) return false;
+        const container = document.getElementById('item-container');
+        if (!container) return false;
+
+        if (!infNextUrl) infNextUrl = findNextPageUrl(document, location.href);
+        if (!infNextUrl || infVisitedUrls.has(infNextUrl)) {
+            infDone = true;
+            updateInfiniteStatus(`🏁 已載入全部內容（共 ${infLoadedPages} 頁）`);
+            return false;
+        }
+
+        const targetUrl = infNextUrl;
+        infLoading = true;
+        updateInfiniteStatus(`⏳ 正在載入第 ${infLoadedPages + 1} 頁...`);
+
+        try {
+            const res = await fetch(targetUrl, { credentials: 'include' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+
+            const newCards = Array.from(doc.querySelectorAll('#item-container > .twi, .twi.hasMedia'));
+            if (newCards.length === 0) {
+                infDone = true;
+                updateInfiniteStatus(`🏁 已到底部，沒有更多影片（共 ${infLoadedPages} 頁）`);
+                return false;
+            }
+
+            const existingTids = new Set(
+                Array.from(container.querySelectorAll('.twi[data-tid]')).map((el) => el.getAttribute('data-tid'))
+            );
+
+            let added = 0;
+            const frag = document.createDocumentFragment();
+            newCards.forEach((card) => {
+                const tid = card.getAttribute('data-tid');
+                if (tid && existingTids.has(tid)) return;
+                if (tid) existingTids.add(tid);
+                frag.appendChild(document.importNode(card, true));
+                added++;
+            });
+
+            container.appendChild(frag);
+            infVisitedUrls.add(targetUrl);
+            infLoadedPages++;
+            infNextUrl = findNextPageUrl(doc, targetUrl);
+
+            cleanAdsOnPage();
+            enhanceCardsOnPage(true);
+
+            if (!infNextUrl || added === 0 || infVisitedUrls.has(infNextUrl)) {
+                infDone = true;
+                updateInfiniteStatus(`🏁 已載入全部內容（共 ${infLoadedPages} 頁）`);
+            } else {
+                updateInfiniteStatus(`📄 已載入至第 ${infLoadedPages} 頁 · 繼續下滑自動載入`);
+            }
+            return added > 0;
+        } catch {
+            updateInfiniteStatus(`⚠️ 第 ${infLoadedPages + 1} 頁載入失敗 <button type="button" id="bn-inf-retry" class="bn-btn accent" style="padding:3px 10px;">點擊重試</button>`);
+            document.getElementById('bn-inf-retry')?.addEventListener('click', () => loadNextPageOnSite(false));
+            return false;
+        } finally {
+            infLoading = false;
+        }
+    }
+
+    function setupInfiniteScroll() {
+        const container = document.getElementById('item-container');
+        if (!container) return;
+
+        infVisitedUrls.add(location.href);
+        if (!infNextUrl && !infDone) {
+            infNextUrl = findNextPageUrl(document, location.href);
+        }
+
+        let bar = document.getElementById('bn-infinite-bar');
+        if (!bar) {
+            bar = document.createElement('div');
+            bar.id = 'bn-infinite-bar';
+            container.insertAdjacentElement('afterend', bar);
+        }
+
+        if (!infNextUrl) {
+            infDone = true;
+            updateInfiniteStatus('🏁 目前僅此一頁內容');
+            return;
+        }
+
+        if (!infLoading && !infDone) {
+            updateInfiniteStatus('📄 下滑到底部自動載入下一頁');
+        }
+
+        if (!infObserver && 'IntersectionObserver' in window) {
+            infObserver = new IntersectionObserver((entries) => {
+                if (entries.some((e) => e.isIntersecting)) loadNextPageOnSite(false);
+            }, { rootMargin: '900px 0px' });
+            infObserver.observe(bar);
+        }
+    }
+
+    // ==================== 5. 抖音模式（直接讀取 data-source 秒播） ====================
     function formatSec(sec) {
         const s = Math.max(0, Math.floor(Number(sec) || 0));
         const h = Math.floor(s / 3600);
@@ -917,66 +1079,31 @@
         return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
     }
 
-    function findNextPageUrl(doc, baseUrl) {
-        for (const a of doc.querySelectorAll('a[href]')) {
-            const txt = (a.textContent || '').trim();
-            const href = a.getAttribute('href') || '';
-            if (!href || href.startsWith('#') || href.startsWith('javascript:')) continue;
-            if (/^(?:»|›|>>|下一[页頁]|next)$/i.test(txt)) {
-                try { return new URL(href, baseUrl).href; } catch {}
-            }
-        }
-        try {
-            const u = new URL(baseUrl);
-            const m = u.pathname.match(/\/page-(\d+)/i);
-            const curPage = m ? parseInt(m[1], 10) : (parseInt(u.searchParams.get('page') || '1', 10) || 1);
-            const nextPage = curPage + 1;
-            for (const a of doc.querySelectorAll('a[href]')) {
-                const raw = a.getAttribute('href') || '';
-                if (raw.includes(`page-${nextPage}`) || raw.includes(`page=${nextPage}`)) {
-                    return new URL(raw, baseUrl).href;
-                }
-            }
-        } catch {}
-        return '';
-    }
-
-    function collectFeedItemsFromDoc(doc, baseUrl, existingUrls = new Set()) {
+    function collectFeedItemsFromDoc(doc, baseUrl, existingIds = new Set()) {
         const items = [];
-        doc.querySelectorAll('a[href]').forEach((a) => {
-            if (a.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, header, nav, footer')) return;
-            const img = a.querySelector('img');
-            if (!img) return;
-            let absUrl = '';
-            try { absUrl = new URL(a.getAttribute('href'), baseUrl).href; } catch { return; }
-            if (isExternalAdUrl(absUrl) || existingUrls.has(absUrl)) return;
-
-            let poster = img.getAttribute('src') || img.dataset.src || img.getAttribute('data-src') || img.dataset.original || '';
-            if (poster) {
-                try { poster = new URL(poster, baseUrl).href; } catch {}
-            }
-            const card = a.closest('article, .card, .item, .video-item, li') || a.parentElement;
-            const title = extractTitleFromCard(card || a, a, img);
-            const orient = card?.dataset?.bnOrient || '';
-
-            existingUrls.add(absUrl);
-            items.push({ url: absUrl, title, poster, orient });
+        doc.querySelectorAll('#item-container > .twi, .twi.hasMedia').forEach((card) => {
+            const data = extractTwiCardData(card, baseUrl);
+            if (!data.id || existingIds.has(data.id)) return;
+            if (!data.source && !data.url) return;
+            existingIds.add(data.id);
+            if (data.source) streamCache.set(data.url, data.source);
+            items.push(data);
         });
         return items;
     }
 
-    async function fetchFeedPage(targetUrl, existingUrls) {
+    async function fetchFeedCategoryPage(targetUrl, existingIds) {
         try {
             const res = await fetch(targetUrl, { credentials: 'include' });
             if (!res.ok) return { items: [], nextUrl: '' };
             const html = await res.text();
             const doc = new DOMParser().parseFromString(html, 'text/html');
             const nextUrl = findNextPageUrl(doc, targetUrl);
-            let items = collectFeedItemsFromDoc(doc, targetUrl, existingUrls);
+            let items = collectFeedItemsFromDoc(doc, targetUrl, existingIds);
 
             if (cfg.orientFilter !== 'all' && items.length > 0) {
                 await Promise.all(items.map(async (it) => {
-                    if (!it.orient) it.orient = await detectImageOrient(it.poster);
+                    if (!it.orient && it.poster) it.orient = await detectImageOrient(it.poster);
                 }));
                 items = items.filter((it) => it.orient === cfg.orientFilter);
             }
@@ -986,258 +1113,31 @@
         }
     }
 
-    function ensureHlsLibrary() {
-        const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-        if (window.Hls || pageWin?.Hls) return Promise.resolve(window.Hls || pageWin.Hls);
-        return new Promise((resolve) => {
-            const existing = document.getElementById('bn-hls-lib');
-            if (existing) {
-                existing.addEventListener('load', () => resolve(window.Hls || pageWin?.Hls || null), { once: true });
-                return;
-            }
-            const sc = document.createElement('script');
-            sc.id = 'bn-hls-lib';
-            sc.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
-            sc.onload = () => resolve(window.Hls || pageWin?.Hls || null);
-            sc.onerror = () => resolve(null);
-            (document.head || document.documentElement).appendChild(sc);
-        });
-    }
-
-    function extractMediaFromHtml(html, baseUrl) {
-        const normalized = html
-            .replace(/\\u002f/gi, '/')
-            .replace(/\\\//g, '/')
-            .replace(/&amp;/g, '&');
-
-        // 1. 完整或免協定 m3u8 / mp4 / webm
-        const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>]*)?/gi) || [];
-        for (const u of directMatches) {
-            try {
-                const abs = new URL(u, baseUrl).href;
-                if (!AD_DOMAIN_RE.test(abs)) return { type: 'video', src: abs };
-            } catch {}
-        }
-
-        // 2. 相對路徑串流 "/...m3u8" 或 "/...mp4"
-        const relMatches = normalized.match(/["'](\/[^"'\s<>]+\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>]*)?)["']/gi) || [];
-        for (const raw of relMatches) {
-            const path = raw.slice(1, -1);
-            try {
-                const abs = new URL(path, baseUrl).href;
-                if (!AD_DOMAIN_RE.test(abs)) return { type: 'video', src: abs };
-            } catch {}
-        }
-
-        // 3. 常見 JSON 欄位（例如 "play_url", "video_url", "m3u8", "src"）
-        const jsonRe = /"(?:play_url|video_url|m3u8|mp4|stream_url|hls|videoUrl|playUrl)"\s*:\s*"([^"]+)"/gi;
-        let jm;
-        while ((jm = jsonRe.exec(normalized)) !== null) {
-            if (jm[1] && !jm[1].startsWith('blob:') && !AD_DOMAIN_RE.test(jm[1])) {
-                try {
-                    return { type: 'video', src: new URL(jm[1], baseUrl).href };
-                } catch {}
-            }
-        }
-
-        // 4. Base64 解碼
-        const b64Re = /["']([A-Za-z0-9+/=]{28,})["']/g;
-        let m;
-        while ((m = b64Re.exec(html)) !== null) {
-            try {
-                const dec = atob(m[1]);
-                const hit = dec.match(/https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|webm)(?:\?[^\s"'<>]*)?/i);
-                if (hit && !AD_DOMAIN_RE.test(hit[0])) return { type: 'video', src: hit[0] };
-            } catch {}
-        }
-
-        // 5. DOM 內的 video / source / data-src
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-        const vEl = doc.querySelector('video source[src], video[src], [data-video-url], [data-src*=".m3u8"], [data-src*=".mp4"]');
-        const vSrc = vEl?.getAttribute('src') || vEl?.getAttribute('data-video-url') || vEl?.getAttribute('data-src') || '';
-        if (vSrc && !vSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(vSrc)) {
-            try { return { type: 'video', src: new URL(vSrc, baseUrl).href }; } catch {}
-        }
-
-        // 6. 內嵌 iframe 播放器
-        const ifr = Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
-            const s = f.getAttribute('src') || '';
-            return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s);
-        });
-        if (ifr) {
-            try { return { type: 'iframe', src: new URL(ifr.getAttribute('src'), baseUrl).href }; } catch {}
-        }
-
-        return null;
-    }
-
-    // 第 3 層：同源隱藏 iframe 讓網站自己的 JS 跑起來，直接攔截真實 m3u8/mp4 請求
-    function sniffStreamViaHiddenIframe(pageUrl, timeoutMs = 6500) {
-        return new Promise((resolve) => {
-            let settled = false;
-            const ifr = document.createElement('iframe');
-            ifr.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:360px;height:200px;opacity:0;pointer-events:none;z-index:-1;';
-            ifr.setAttribute('aria-hidden', 'true');
-
-            let pollTimer = null;
-            let hardTimer = null;
-
-            const finish = (result) => {
-                if (settled) return;
-                settled = true;
-                clearInterval(pollTimer);
-                clearTimeout(hardTimer);
-                try {
-                    ifr.contentDocument?.querySelectorAll('video, audio').forEach((m) => {
-                        try { m.pause(); m.muted = true; m.removeAttribute('src'); } catch {}
-                    });
-                } catch {}
-                try { ifr.src = 'about:blank'; } catch {}
-                ifr.remove();
-                resolve(result || null);
-            };
-
-            const checkUrl = (raw, base) => {
-                if (!raw || typeof raw !== 'string') return;
-                const clean = raw.replace(/\\u002f/gi, '/').replace(/\\\//g, '/').trim();
-                if (clean.startsWith('blob:') || AD_DOMAIN_RE.test(clean)) return;
-                if (/\.(?:m3u8|mp4|webm)(?:\?|$|#)/i.test(clean)) {
-                    try {
-                        const abs = new URL(clean, base || pageUrl).href;
-                        if (!AD_DOMAIN_RE.test(abs)) finish({ type: 'video', src: abs });
-                    } catch {}
-                }
-            };
-
-            const hookWindow = (win) => {
-                if (!win || win.__bnSniffHooked) return;
-                win.__bnSniffHooked = true;
-                try {
-                    if (typeof win.fetch === 'function') {
-                        const origFetch = win.fetch.bind(win);
-                        win.fetch = function (input, init) {
-                            const reqUrl = typeof input === 'string' ? input : (input?.url || '');
-                            checkUrl(reqUrl, win.location?.href || pageUrl);
-                            return origFetch(input, init);
-                        };
-                    }
-                    if (win.XMLHttpRequest && win.XMLHttpRequest.prototype) {
-                        const origOpen = win.XMLHttpRequest.prototype.open;
-                        win.XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-                            checkUrl(String(url || ''), win.location?.href || pageUrl);
-                            return origOpen.call(this, method, url, ...rest);
-                        };
-                    }
-                } catch {}
-            };
-
-            const scanDoc = () => {
-                if (settled) return;
-                try {
-                    const win = ifr.contentWindow;
-                    const doc = ifr.contentDocument;
-                    if (win) hookWindow(win);
-                    if (!doc) return;
-
-                    doc.querySelectorAll('video, audio').forEach((m) => {
-                        m.muted = true;
-                        m.volume = 0;
-                    });
-
-                    // 1. 檢查已生成的 <video> / <source>
-                    for (const v of doc.querySelectorAll('video, video source')) {
-                        const s = v.currentSrc || v.getAttribute('src') || v.dataset?.src || '';
-                        if (s && !s.startsWith('blob:') && !AD_DOMAIN_RE.test(s)) {
-                            try {
-                                finish({ type: 'video', src: new URL(s, doc.baseURI || pageUrl).href });
-                                return;
-                            } catch {}
-                        }
-                    }
-
-                    // 2. 檢查網路資源紀錄（可抓到 hook 前或 hls.js 發出的 m3u8/mp4）
-                    if (win?.performance?.getEntriesByType) {
-                        const entries = win.performance.getEntriesByType('resource') || [];
-                        for (const entry of entries) {
-                            checkUrl(entry.name, doc.baseURI || pageUrl);
-                            if (settled) return;
-                        }
-                    }
-
-                    // 3. 若頁內出現播放器 iframe
-                    const innerIfr = Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
-                        const s = f.getAttribute('src') || '';
-                        return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s) && /player|embed|play|video|m3u8|hls/i.test(s);
-                    });
-                    if (innerIfr) {
-                        try {
-                            finish({ type: 'iframe', src: new URL(innerIfr.getAttribute('src'), doc.baseURI || pageUrl).href });
-                            return;
-                        } catch {}
-                    }
-                } catch {}
-            };
-
-            ifr.addEventListener('load', scanDoc);
-            document.body.appendChild(ifr);
-            ifr.src = pageUrl;
-
-            pollTimer = setInterval(scanDoc, 300);
-            hardTimer = setTimeout(() => {
-                try {
-                    const doc = ifr.contentDocument;
-                    const anyIfr = doc && Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
-                        const s = f.getAttribute('src') || '';
-                        return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s);
-                    });
-                    if (anyIfr) {
-                        finish({ type: 'iframe', src: new URL(anyIfr.getAttribute('src'), doc.baseURI || pageUrl).href });
-                        return;
-                    }
-                } catch {}
-                finish(null);
-            }, timeoutMs);
-        });
-    }
-
-    async function resolveStreamUrl(item, allowIframeSniff = true) {
+    async function resolveStreamForFeed(item) {
+        if (item.source) return item.source;
         if (streamCache.has(item.url)) return streamCache.get(item.url);
-
-        // 第 2 層：靜態 HTML 解析
         try {
             const res = await fetch(item.url, { credentials: 'include' });
-            if (res.ok) {
-                const html = await res.text();
-                let found = extractMediaFromHtml(html, item.url);
-                if (found && found.type === 'iframe') {
-                    try {
-                        const ifrRes = await fetch(found.src, { credentials: 'include' });
-                        if (ifrRes.ok) {
-                            const inner = extractMediaFromHtml(await ifrRes.text(), found.src);
-                            if (inner && inner.type === 'video') found = inner;
-                        }
-                    } catch {}
-                }
-                if (found && found.type === 'video') {
-                    streamCache.set(item.url, found);
-                    return found;
-                }
+            if (!res.ok) return '';
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const v = doc.querySelector('video[data-source], video source[src], video[src]');
+            const src = v?.getAttribute('data-source') || v?.getAttribute('src') || '';
+            if (src && !src.startsWith('blob:')) {
+                const abs = new URL(src, item.url).href;
+                streamCache.set(item.url, abs);
+                return abs;
+            }
+            const m = html.replace(/\\\//g, '/').match(/https?:\/\/[^"'\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\s<>]*)?/i);
+            if (m && !AD_DOMAIN_RE.test(m[0])) {
+                streamCache.set(item.url, m[0]);
+                return m[0];
             }
         } catch {}
-
-        // 第 3 層：同源背景真實執行嗅探（僅針對目前正在看的那部）
-        if (allowIframeSniff) {
-            const sniffed = await sniffStreamViaHiddenIframe(item.url, 6500);
-            if (sniffed) {
-                streamCache.set(item.url, sniffed);
-                return sniffed;
-            }
-        }
-
-        return null;
+        return '';
     }
 
-    async function attachStream(videoEl, streamUrl, slideIdx, onReadyPlay, onFatalError) {
+    async function attachStreamToFeedVideo(videoEl, streamUrl, slideIdx, onReadyPlay, onFatal) {
         if (!videoEl || !streamUrl) return 'none';
         if (hlsInstances.has(slideIdx)) {
             try { hlsInstances.get(slideIdx).destroy(); } catch {}
@@ -1253,9 +1153,7 @@
                     if (feedOpen && slideIdx === feedIndex && typeof onReadyPlay === 'function') onReadyPlay(videoEl);
                 });
                 hls.on(HlsLib.Events.ERROR, (_evt, data) => {
-                    if (data?.fatal && feedOpen && slideIdx === feedIndex && typeof onFatalError === 'function') {
-                        onFatalError();
-                    }
+                    if (data?.fatal && feedOpen && slideIdx === feedIndex && typeof onFatal === 'function') onFatal();
                 });
                 hls.loadSource(streamUrl);
                 hls.attachMedia(videoEl);
@@ -1280,16 +1178,15 @@
 
     function openFeedMode(startCat = 'current') {
         if (feedOpen) return;
-        enhanceCardsOnPage();
+        enhanceCardsOnPage(false);
         document.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch {} });
 
         feedOpen = true;
         feedCurrentCat = startCat;
         feedIndex = 0;
         feedItems = [];
-        feedNextUrl = '';
-        feedVisitedUrls.clear();
-
+        feedCatNextUrl = '';
+        feedCatVisited.clear();
         document.documentElement.style.overflow = 'hidden';
 
         const getCatLabel = (id) => CATEGORY_DEFS.find((c) => c.id === id)?.label || '分類';
@@ -1408,7 +1305,12 @@
                 timeEl.textContent = '00:00 / 00:00';
                 return;
             }
-            metaEl.textContent = item.orient === 'portrait' ? '📱 豎屏' : (item.orient === 'landscape' ? '📺 橫屏' : '🎬 影片');
+            const parts = [];
+            if (item.orient === 'portrait') parts.push('📱 豎屏');
+            else if (item.orient === 'landscape') parts.push('📺 橫屏');
+            if (item.author) parts.push(`👤 ${item.author}`);
+            if (item.duration) parts.push(`⏱ ${item.duration}`);
+            metaEl.textContent = parts.join(' · ');
             titleEl.textContent = item.title || '';
             rangeEl.value = '0';
             timeEl.textContent = '00:00 / 00:00';
@@ -1478,9 +1380,7 @@
                 }
             });
             video.addEventListener('error', () => {
-                if (idx === feedIndex && video.style.display !== 'none') {
-                    showSlideError(slide, item, '⚠️ 串流載入失敗');
-                }
+                if (idx === feedIndex) showSlideError(slide, item, '⚠️ 串流載入失敗');
             });
             return slide;
         };
@@ -1539,25 +1439,25 @@
             else drawerGrid.appendChild(frag);
 
             drawerGrid.querySelectorAll('.bn-drawer-item').forEach((el, i) => el.classList.toggle('active', i === feedIndex));
-            const hasMore = Boolean(feedNextUrl && !feedVisitedUrls.has(feedNextUrl));
+            const hasMore = Boolean(feedCatNextUrl && !feedCatVisited.has(feedCatNextUrl));
             updateDrawerFooter(hasMore ? '📥 點此載入下一頁（或往下滑自動載入）' : `🏁 已載入全部（共 ${feedItems.length} 部）`, hasMore);
         };
 
         const loadMoreFeed = async (maxPages = 4) => {
-            if (feedLoadingMore || !feedNextUrl || feedVisitedUrls.has(feedNextUrl)) return false;
-            feedLoadingMore = true;
+            if (feedCatLoading || !feedCatNextUrl || feedCatVisited.has(feedCatNextUrl)) return false;
+            feedCatLoading = true;
             if (drawerEl.classList.contains('open')) updateDrawerFooter('⏳ 正在載入下一頁...', false);
 
             try {
-                const existingUrls = new Set(feedItems.map((it) => it.url));
+                const existingIds = new Set(feedItems.map((it) => it.id));
                 let added = 0;
                 let attempts = 0;
-                while (feedNextUrl && !feedVisitedUrls.has(feedNextUrl) && attempts < maxPages) {
+                while (feedCatNextUrl && !feedCatVisited.has(feedCatNextUrl) && attempts < maxPages) {
                     attempts++;
-                    const urlToFetch = feedNextUrl;
-                    feedVisitedUrls.add(urlToFetch);
-                    const { items, nextUrl } = await fetchFeedPage(urlToFetch, existingUrls);
-                    feedNextUrl = nextUrl;
+                    const urlToFetch = feedCatNextUrl;
+                    feedCatVisited.add(urlToFetch);
+                    const { items, nextUrl } = await fetchFeedCategoryPage(urlToFetch, existingIds);
+                    feedCatNextUrl = nextUrl;
                     if (items.length > 0) {
                         feedItems.push(...items);
                         added += items.length;
@@ -1570,7 +1470,7 @@
                 }
                 return added > 0;
             } finally {
-                feedLoadingMore = false;
+                feedCatLoading = false;
             }
         };
 
@@ -1585,25 +1485,25 @@
             track.innerHTML = '';
             feedItems = [];
             feedIndex = 0;
-            feedVisitedUrls.clear();
+            feedCatVisited.clear();
 
             if (catId === 'current') {
                 const existing = new Set();
                 let raw = collectFeedItemsFromDoc(document, location.href, existing);
                 if (cfg.orientFilter !== 'all') {
-                    await Promise.all(raw.map(async (it) => { if (!it.orient) it.orient = await detectImageOrient(it.poster); }));
+                    await Promise.all(raw.map(async (it) => { if (!it.orient && it.poster) it.orient = await detectImageOrient(it.poster); }));
                     raw = raw.filter((it) => it.orient === cfg.orientFilter);
                 }
                 feedItems = raw;
-                feedNextUrl = findNextPageUrl(document, location.href);
-                feedVisitedUrls.add(location.href);
-                if (feedItems.length === 0 && feedNextUrl) {
+                feedCatNextUrl = infNextUrl || findNextPageUrl(document, location.href);
+                feedCatVisited.add(location.href);
+                if (feedItems.length === 0 && feedCatNextUrl) {
                     showHud('⏳ 正在載入符合條件的影片...', 0);
                     await loadMoreFeed(5);
                     hud.classList.remove('show');
                 }
             } else {
-                feedNextUrl = resolveCategoryUrl(catId);
+                feedCatNextUrl = resolveCategoryUrl(catId);
                 showHud(`⏳ 正在載入「${getCatLabel(catId)}」...`, 0);
                 await loadMoreFeed(5);
                 hud.classList.remove('show');
@@ -1626,7 +1526,18 @@
 
             getSlides().forEach((sl, i) => {
                 const v = sl.querySelector('video');
-                if (v && i !== idx) { try { v.pause(); } catch {} }
+                if (!v) return;
+                if (i !== idx) {
+                    try { v.pause(); } catch {}
+                    if (Math.abs(i - idx) > 2 && (v.src || hlsInstances.has(i))) {
+                        if (hlsInstances.has(i)) { try { hlsInstances.get(i).destroy(); } catch {} hlsInstances.delete(i); }
+                        v.removeAttribute('src');
+                        v.load();
+                        const p = sl.querySelector('.bn-feed-poster');
+                        if (p) p.style.opacity = '0.45';
+                        delete sl.dataset.loaded;
+                    }
+                }
             });
 
             const slide = getSlide(idx);
@@ -1637,40 +1548,26 @@
             bindProgress(video);
             if (slide.dataset.loaded !== '1') {
                 if (statusEl) {
-                    statusEl.textContent = '⏳ 正在背景嗅探影片串流...';
+                    statusEl.textContent = '⏳ 正在載入串流...';
                     statusEl.style.pointerEvents = 'none';
                     statusEl.style.display = 'block';
                 }
-                const media = await resolveStreamUrl(item, true);
+                const streamUrl = await resolveStreamForFeed(item);
                 if (!feedOpen || idx !== feedIndex) return;
 
-                if (!media) {
-                    showSlideError(slide, item, '⚠️ 此頁無可播放串流');
+                if (!streamUrl) {
+                    showSlideError(slide, item, '⚠️ 找不到可播放串流');
                     return;
                 }
-
                 slide.dataset.loaded = '1';
-                if (media.type === 'iframe') {
-                    video.style.display = 'none';
-                    if (statusEl) statusEl.style.display = 'none';
-                    const ifr = document.createElement('iframe');
-                    ifr.className = 'bn-feed-iframe';
-                    ifr.src = media.src;
-                    ifr.allowFullscreen = true;
-                    ifr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-presentation');
-                    slide.appendChild(ifr);
-                } else {
-                    const mode = await attachStream(video, media.src, idx, tryPlayVideo, () => {
-                        showSlideError(slide, item, '⚠️ 串流播放受限');
-                    });
-                    if (mode !== 'hls') tryPlayVideo(video);
-                }
+                const mode = await attachStreamToFeedVideo(video, streamUrl, idx, tryPlayVideo, () => {
+                    showSlideError(slide, item, '⚠️ 串流無法播放');
+                });
+                if (mode !== 'hls') tryPlayVideo(video);
             } else {
                 if (!checkOrientAndSkip(idx, video)) tryPlayVideo(video);
             }
 
-            // 預載下一部只用輕量靜態解析，避免佔用資源
-            if (idx + 1 < feedItems.length) resolveStreamUrl(feedItems[idx + 1], false).catch(() => {});
             if (idx >= feedItems.length - 3) loadMoreFeed(3);
         };
 
@@ -1736,7 +1633,7 @@
             } else if (Math.hypot(dx, dy) < 10 && !e.target.closest('button, input, a')) {
                 const v = getCurrentVideo();
                 const icon = getSlide(feedIndex)?.querySelector('.bn-feed-center-icon');
-                if (v && v.style.display !== 'none') {
+                if (v) {
                     if (v.dataset.bnTempMuted === '1') {
                         v.muted = Boolean(cfg.feedMuted);
                         delete v.dataset.bnTempMuted;
@@ -1885,7 +1782,7 @@
         else if (e.code === 'Space' && v) { e.preventDefault(); v.paused ? v.play().catch(() => {}) : v.pause(); }
     });
 
-    // ==================== 5. 懸浮控制面板 ====================
+    // ==================== 6. 懸浮控制面板 ====================
     function createFloatingPanel() {
         if (!document.body || document.getElementById('bn-float-panel')) return;
 
@@ -1895,7 +1792,7 @@
 
         panel.innerHTML = `
             <div class="bn-panel-head" id="bn-panel-head">
-                <span>⚡ Bad.news 增強 v1.2</span>
+                <span>⚡ Bad.news 增強 v2.0</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="bn-btn-feed-mini" class="bn-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="bn-panel-toggle" class="bn-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -1911,7 +1808,8 @@
                 </div>
                 <div class="bn-grid-2">
                     <button type="button" id="bn-btn-orient" class="bn-btn ${cfg.orientFilter !== 'all' ? 'on' : ''}">${getOrientLabel()}</button>
-                    <button type="button" id="bn-btn-ads" class="bn-btn ${cfg.blockAds ? 'on' : ''}">🛡️ 去廣告</button>
+                    <button type="button" id="bn-btn-inf" class="bn-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
+                    <button type="button" id="bn-btn-ads" class="bn-btn ${cfg.blockAds ? 'on' : ''}" style="grid-column: 1 / -1;">🛡️ 去廣告</button>
                 </div>
             </div>
         `;
@@ -1946,9 +1844,7 @@
         });
 
         panel.querySelectorAll('[data-jump]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                location.href = resolveCategoryUrl(btn.dataset.jump);
-            });
+            btn.addEventListener('click', () => { location.href = resolveCategoryUrl(btn.dataset.jump); });
         });
 
         panel.querySelector('#bn-btn-orient').addEventListener('click', () => {
@@ -1957,6 +1853,16 @@
             saveCfg();
             applyRootFlags();
             showToast(`已切換：${getOrientLabel()}`);
+        });
+
+        panel.querySelector('#bn-btn-inf').addEventListener('click', (e) => {
+            cfg.infiniteScroll = !cfg.infiniteScroll;
+            saveCfg();
+            applyRootFlags();
+            e.target.classList.toggle('on', cfg.infiniteScroll);
+            const bar = document.getElementById('bn-infinite-bar');
+            if (bar) bar.style.display = cfg.infiniteScroll ? 'flex' : 'none';
+            if (cfg.infiniteScroll && !infDone) loadNextPageOnSite(false);
         });
 
         panel.querySelector('#bn-btn-ads').addEventListener('click', (e) => {
@@ -1968,17 +1874,45 @@
         });
     }
 
-    // ==================== 6. 啟動與監聽 ====================
+    // ==================== 7. 啟動與監聽 ====================
     injectStyles();
     applyRootFlags();
     installAdHooks();
+
+    function checkBottomAndLoad() {
+        if (!cfg.infiniteScroll || infLoading || infDone || !infNextUrl || feedOpen) return;
+        const bar = document.getElementById('bn-infinite-bar');
+        if (bar) {
+            const r = bar.getBoundingClientRect();
+            if (r.top <= window.innerHeight + 900) {
+                loadNextPageOnSite(false);
+                return;
+            }
+        }
+        const docH = Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);
+        if (window.innerHeight + window.scrollY >= docH - 900) {
+            loadNextPageOnSite(false);
+        }
+    }
 
     function boot() {
         if (!document.body) { setTimeout(boot, 50); return; }
         createFloatingPanel();
         cleanAdsOnPage();
-        enhanceCardsOnPage();
+        enhanceCardsOnPage(false);
+        setupInfiniteScroll();
         setInterval(cleanAdsOnPage, 1500);
+
+        let scrollThrottle = null;
+        const onScroll = () => {
+            if (scrollThrottle) return;
+            scrollThrottle = setTimeout(() => {
+                scrollThrottle = null;
+                checkBottomAndLoad();
+            }, 180);
+        };
+        window.addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('touchmove', onScroll, { passive: true });
 
         let timer = null;
         const obs = new MutationObserver(() => {
@@ -1986,7 +1920,8 @@
             clearTimeout(timer);
             timer = setTimeout(() => {
                 cleanAdsOnPage();
-                enhanceCardsOnPage();
+                enhanceCardsOnPage(false);
+                setupInfiniteScroll();
             }, 350);
         });
         obs.observe(document.body, { childList: true, subtree: true });
