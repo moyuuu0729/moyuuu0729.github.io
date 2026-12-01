@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Asmrgay 自訂強化播放器 (進退5秒 + 大標題列表 + 子資料夾斷點續掃 + 搜尋連播)
+// @name         Asmrgay 自訂強化播放器 (進退5秒 + 大標題列表 + 子資料夾斷點續掃 + 自動標題分類)
 // @namespace    https://www.asmrgay.com/
-// @version      2.4.0
-// @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援列表抽屜內建雙分頁（播放器／清單與掃描）、子資料夾斷點續掃與獨立儲存、搜尋相關度排序連播、進退5秒、完整多行標題大列表、倍速與睡眠定時。
+// @version      2.5.0
+// @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援列表抽屜內建雙分頁（播放器／清單與掃描）、標題自動偵測五大分類下拉選單、子資料夾斷點續掃與獨立儲存、搜尋相關度排序連播、進退5秒、倍速與睡眠定時。
 // @match        https://www.asmrgay.com/*
 // @match        https://asmrgay.com/*
 // @run-at       document-start
@@ -25,34 +25,34 @@
         playbackRate: 1.0,
         customListSelector: '',
         listMode: 'page', // 'page' | 'deep'
-        drawerTopTab: 'player', // 'player' | 'library'
-        quickTags: ['耳語', '舔耳', '掏耳', '哄睡', '中文', '日文', '劇本', '催眠', '心跳', '雙人', '按摩', '雨聲', '角色扮演']
+        drawerTopTab: 'player' // 'player' | 'library'
     };
 
     const AUDIO_EXT_RE = /\.(mp3|wav|flac|m4a|ogg|aac|opus|webm)(\?.*)?$/i;
     const SKIP_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp|svg|ico|txt|lrc|vtt|srt|pdf|zip|rar|7z|tar|gz|css|js|json|xml|mp4|mkv|avi|mov)(\?.*)?$/i;
 
     const SCAN_MAX_DEPTH = 6;
-    const SCAN_BATCH_FOLDERS = 300; // 每次連掃上限，達上限自動暫停存檔可繼續掃
+    const SCAN_BATCH_FOLDERS = 300;
 
     let cfg = loadConfig();
     let currentMedia = null;
 
-    // 兩份獨立清單：本頁列表 vs. 另外持久儲存的子資料夾掃描庫
-    let pagePlaylist = []; // [{ id, title, folder, el, type: 'click'|'audio', active }]
-    let deepPlaylist = []; // [{ id, title, folder, path, sign, url, type: 'alist'|'url' }]
+    let pagePlaylist = [];
+    let deepPlaylist = [];
     let deepIdSet = new Set();
 
-    // 斷點續掃狀態：{ rootPath, engine: 'pending'|'alist'|'html', queue: [], visited: [], scannedFolders: 0, completed: false, updatedAt }
     let scanState = null;
 
-    // 列表視圖與實際播放狀態
     let listMode = cfg.listMode === 'deep' ? 'deep' : 'page';
     let drawerTopTab = cfg.drawerTopTab === 'library' ? 'library' : 'player';
-    let playingSource = 'page'; // 'page' | 'deep'
+    let playingSource = 'page';
     let currentTrackId = '';
-    // 搜尋連播佇列：{ source: 'page'|'deep', keyword: string, ids: string[] } | null
     let searchPlayQueue = null;
+
+    // 標題自動分類狀態
+    let selectedCatGroup = '';
+    let selectedCatSub = '';
+    let autoCatCache = { key: '', groups: [] };
 
     let isSeeking = false;
     let isPickingMode = false;
@@ -200,7 +200,7 @@
     });
 
     // ==========================================
-    // 1. 音訊引擎 (內建獨立播放器 + 原站音訊攔截)
+    // 1. 音訊引擎
     // ==========================================
     const OrigAudio = window.Audio;
     const origPlay = HTMLMediaElement.prototype.play;
@@ -281,7 +281,7 @@
             navigator.mediaSession.metadata = new MediaMetadata({
                 title,
                 artist,
-                album: searchPlayQueue ? `搜尋連播：${searchPlayQueue.keyword}` : 'ASMR 播放清單'
+                album: searchPlayQueue ? `篩選連播：${searchPlayQueue.keyword}` : 'ASMR 播放清單'
             });
             navigator.mediaSession.setActionHandler('play', () => togglePlay());
             navigator.mediaSession.setActionHandler('pause', () => togglePlay());
@@ -293,8 +293,204 @@
     }
 
     // ==========================================
-    // 2. 搜尋相關度排序 & 播放佇列管理
+    // 2. 搜尋相關度排序 & 標題自動分類引擎
     // ==========================================
+    const GRAMMAR_STOP_RE = /^(?:的|了|是|在|我|你|他|她|它|和|與|与|之|也|都|就|很|會|会|被|把|讓|让|給|给|到|從|从|對|对|為|为|一個|一个|這個|这个|那個|那个|什麼|什么|怎麼|怎么|自己|我們|我们|你們|你们|他們|他们|mp3|wav|flac|m4a|ogg|aac|opus|webm|asmr|audio|track|part|vol|cd|disc|ver|full|fix|new|cv|up|by|聲優|声优|作者|出品|漢化|汉化|翻譯|翻译|字幕|無損|无损|完整版|合集|音声|音頻|音频|rj\d+|bj\d+|vj\d+|\d+)$/i;
+
+    const CATEGORY_RULES = [
+        {
+            id: 'place',
+            label: '📍 地點',
+            matchRe: /(?:浴室|洗澡|淋浴|泡澡|澡堂|校园|校園|教室|学校|學校|图书馆|圖書館|保健室|宿舍|合租|寝室|寢室|办公室|辦公室|公司|职场|職場|会议室|會議室|医院|醫院|诊所|診所|病房|旅馆|旅館|酒店|宾馆|賓館|电车|電車|地铁|地鐵|公交|公车|公車|车上|車上|卧室|臥室|床上|被窝|被窩|房间|房間|温泉|溫泉|野外|户外|戶外|森林|公园|公園|电影院|電影院|KTV|包厢|包廂|厕所|廁所|洗手间|洗手間|更衣室|健身房|酒吧|咖啡厅|咖啡廳|网吧|網吧|厨房|廚房|客厅|客廳|阳台|陽台|天台|楼道|樓道|电梯|電梯)$|[\u4e00-\u9fa5]{1,3}(?:室|房|店|馆|館|院|场|場|站|园|園|堂|厅|廳|车|車)$/i
+        },
+        {
+            id: 'action',
+            label: '💋 行為',
+            matchRe: /(?:舔耳|吃耳|掏耳|采耳|採耳|洗耳|耳语|耳語|耳边|耳邊|悄悄话|悄悄話|哄睡|助眠|催眠|睡前|晚安|早安|亲吻|親吻|接吻|舌吻|口腔音|口水音|喘息|娇喘|嬌喘|低喘|按摩|推油|精油|情话|情話|告白|撒娇|撒嬌|安慰|治愈|治癒|吃醋|宠溺|寵溺|调教|調教|强制|強制|捆绑|捆綁|惩罚|懲罰|监禁|監禁|支配|心跳|呼吸|挠痒|撓癢|足交|手交|口交|深喉|后入|後入|骑乘|騎乘|自慰|高潮|潮吹|射精|内射|內射|舔|咬|蹭|揉|摸|抱|吻|喘|叫床|诱惑|誘惑|挑逗|服侍|伺候|榨精|寸止|控射|耳骚|耳騷)/i
+        },
+        {
+            id: 'relation',
+            label: '💞 關係',
+            matchRe: /(?:男友|女友|恋人|戀人|情侣|情侶|老公|老婆|夫妻|未婚夫|未婚妻|学长|學長|学弟|學弟|学姐|學姐|学妹|學妹|前辈|前輩|后辈|後輩|师生|師生|老师|老師|教授|学生|學生|同学|同學|兄弟|哥哥|弟弟|姐弟|姐姐|妹妹|兄妹|父子|母子|叔侄|上司|下属|下屬|总裁|總裁|霸总|霸總|老板|老闆|秘书|秘書|同事|医生|醫生|护士|護士|病人|患者|主人|仆人|僕人|执事|執事|女仆|女僕|管家|室友|邻居|鄰居|竹马|竹馬|青梅|发小|發小|前任|前男友|前女友|陌生人|痴汉|癡漢|网友|網友|炮友|金主|奴隶|奴隸|宠物|寵物|师兄|師兄|师弟|師弟|师父|師父|徒弟|继兄|繼兄|继弟|繼弟|义兄|義兄|暗恋|暗戀|人夫|人妻)/i
+        },
+        {
+            id: 'persona',
+            label: '🎭 人設/屬性',
+            matchRe: /(?:病娇|病嬌|偏执|偏執|独占|獨佔|傲娇|傲嬌|腹黑|温柔|溫柔|甜宠|甜寵|忠犬|小奶狗|小狼狗|年下|年上|大叔|正太|体育生|體育生|肌肉|壮熊|壯熊|黑皮|白袜|白襪|西装|西裝|制服|吸血鬼|恶魔|惡魔|魅魔|兽耳|獸耳|猫耳|貓耳|狐狸|狼人|天使|精灵|精靈|触手|觸手|强势|強勢|反差|直男|伪娘|偽娘|抖S|抖M|攻|受|总攻|總攻|弱受|强攻|強攻|骚货|騷貨|浪荡|浪蕩|纯情|純情|害羞|笨蛋|高冷|禁欲|禁慾|斯文败类|斯文敗類|渣男|绿茶|綠茶|黑化|失忆|失憶|发情|發情|醉酒|喝醉|醉|生病|发烧|發燒)/i
+        },
+        {
+            id: 'style',
+            label: '🎧 類型/語種',
+            matchRe: /(?:剧情|劇情|剧本|劇本|角色扮演|\bRP\b|双人|雙人|多人|双声道|雙聲道|环绕|環繞|3D|立体声|立體聲|人头麦|人頭麥|特典|番外|彩蛋|福利|中文|国语|國語|普通话|普通話|粤语|粵語|台语|台語|台湾|台灣|日文|日语|日語|韩语|韓語|英文|英语|英語|雨声|雨聲|白噪音|无人声|無人聲|纯享|純享|实录|實錄|直播|录播|錄播|古风|古風|现代|現代|民国|民國|末世|科幻|校园风|校園風|甜文|虐恋|虐戀|搞笑|日常)/i
+        }
+    ];
+
+    function segmentTitleWords(text) {
+        const words = [];
+        if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+            const seg = new Intl.Segmenter('zh', { granularity: 'word' });
+            for (const part of seg.segment(text)) {
+                if (part.isWordLike) words.push(part.segment.trim());
+            }
+        } else {
+            text.split(/[\s_\-—–·•/｜|、,，!！?？【】\[\]「」『』（）()]+/).forEach((w) => {
+                if (w.trim()) words.push(w.trim());
+            });
+        }
+        return words;
+    }
+
+    function buildAutoCategorizedIndex(list) {
+        const cacheKey = `${listMode}:${list.length}:${list[0]?.id || ''}:${list[list.length - 1]?.id || ''}`;
+        if (autoCatCache.key === cacheKey) return autoCatCache.groups;
+
+        const folderExclude = new Set();
+        for (const item of list) {
+            if (item.folder && item.folder !== '目前資料夾') {
+                item.folder.split('/').forEach((seg) => {
+                    const s = seg.trim().toLowerCase();
+                    if (s.length >= 2) folderExclude.add(s);
+                });
+            }
+        }
+
+        const buckets = CATEGORY_RULES.map((rule) => ({
+            id: rule.id,
+            label: rule.label,
+            matchRe: rule.matchRe,
+            trackSet: new Set(),
+            subMap: new Map()
+        }));
+
+        const cleanWord = (raw) => {
+            const w = (raw || '').replace(/^[\s\-_—–·•|｜/\\.,!?！？:：]+|[\s\-_—–·•|｜/\\.,!?！？:：]+$/g, '').trim();
+            if (!w || w.length < 2 || w.length > 8) return '';
+            const lower = w.toLowerCase();
+            if (/^\d+$/.test(w) || GRAMMAR_STOP_RE.test(w) || /^(?:cv|by|up主)[:：\s]/i.test(w)) return '';
+            if (folderExclude.has(lower)) return '';
+            return w;
+        };
+
+        const addToBucket = (bucket, term, trackIdx) => {
+            const lower = term.toLowerCase();
+            bucket.trackSet.add(trackIdx);
+            if (!bucket.subMap.has(lower)) {
+                bucket.subMap.set(lower, { term, set: new Set() });
+            }
+            bucket.subMap.get(lower).set.add(trackIdx);
+        };
+
+        for (let i = 0; i < list.length; i++) {
+            const rawTitle = (list[i].title || '')
+                .replace(AUDIO_EXT_RE, '')
+                .replace(/\b(?:RJ|BJ|VJ)\d+\b/gi, ' ');
+            const cleanTitle = rawTitle.replace(/[【\[「『（(]\s*(?:cv|聲優|声优|作者|up主)[^】\]」』）)]*[】\]」』）)]/gi, ' ');
+
+            const candidates = new Set();
+
+            const bracketRe = /[【\[「『（(]([^】\]」』）)]{2,12})[】\]」』）)]/g;
+            let m;
+            while ((m = bracketRe.exec(rawTitle)) !== null) {
+                if (/^(?:cv|聲優|声优|作者|up主)/i.test(m[1].trim())) continue;
+                m[1].split(/[\s、,，/｜|・]+/).forEach((part) => {
+                    const w = cleanWord(part);
+                    if (w) candidates.add(w);
+                });
+            }
+
+            for (const tok of segmentTitleWords(cleanTitle)) {
+                const w = cleanWord(tok);
+                if (w) candidates.add(w);
+            }
+
+            for (const word of candidates) {
+                for (const bucket of buckets) {
+                    if (bucket.matchRe.test(word)) {
+                        addToBucket(bucket, word, i);
+                    }
+                }
+            }
+
+            for (const bucket of buckets) {
+                const globalRe = new RegExp(bucket.matchRe.source, 'gi');
+                let hit;
+                while ((hit = globalRe.exec(cleanTitle)) !== null) {
+                    const w = cleanWord(hit[0]);
+                    if (w) addToBucket(bucket, w, i);
+                }
+            }
+        }
+
+        const groups = buckets
+            .map((b) => ({
+                id: b.id,
+                label: b.label,
+                count: b.trackSet.size,
+                trackSet: b.trackSet,
+                subs: Array.from(b.subMap.values())
+                    .map((s) => ({ term: s.term, count: s.set.size, set: s.set }))
+                    .filter((s) => s.count >= 1)
+                    .sort((a, b2) => b2.count - a.count || a.term.localeCompare(b2.term, 'zh-Hant'))
+            }))
+            .filter((g) => g.count >= 1);
+
+        autoCatCache = { key: cacheKey, groups };
+        return groups;
+    }
+
+    function filterListByCategory(list) {
+        if (!selectedCatGroup) return list;
+        const groups = buildAutoCategorizedIndex(list);
+        const curGroup = groups.find((g) => g.id === selectedCatGroup);
+        if (!curGroup) return list;
+
+        if (selectedCatSub) {
+            const subObj = curGroup.subs.find((s) => s.term === selectedCatSub);
+            if (subObj) {
+                return list.filter((_, idx) => subObj.set.has(idx));
+            }
+            const kw = selectedCatSub.toLowerCase();
+            return list.filter((item) => (item.title || '').toLowerCase().includes(kw));
+        }
+
+        return list.filter((_, idx) => curGroup.trackSet.has(idx));
+    }
+
+    function renderCategorySelects() {
+        if (!ui.catGroupSelect || !ui.catSubSelect) return;
+        const activeList = getActiveList();
+        const groups = buildAutoCategorizedIndex(activeList);
+
+        if (selectedCatGroup && !groups.some((g) => g.id === selectedCatGroup)) {
+            selectedCatGroup = '';
+            selectedCatSub = '';
+        }
+
+        const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+
+        ui.catGroupSelect.innerHTML = `<option value="">📂 全部分類 (${activeList.length})</option>` +
+            groups.map((g) => `<option value="${esc(g.id)}">${esc(g.label)} (${g.count})</option>`).join('');
+        ui.catGroupSelect.value = selectedCatGroup;
+
+        const curGroup = groups.find((g) => g.id === selectedCatGroup);
+        if (!curGroup) {
+            selectedCatSub = '';
+            ui.catSubSelect.innerHTML = '<option value="">🏷️ 請先選大分類</option>';
+            ui.catSubSelect.disabled = true;
+            return;
+        }
+
+        if (selectedCatSub && !curGroup.subs.some((s) => s.term === selectedCatSub)) {
+            selectedCatSub = '';
+        }
+
+        ui.catSubSelect.disabled = false;
+        ui.catSubSelect.innerHTML =
+            `<option value="">全部 ${esc(curGroup.label)} (${curGroup.count})</option>` +
+            curGroup.subs.map((s) => `<option value="${esc(s.term)}">${esc(s.term)} (${s.count})</option>`).join('');
+        ui.catSubSelect.value = selectedCatSub;
+    }
+
     function scoreSearchMatch(item, rawKeyword) {
         const q = (rawKeyword || '').trim().toLowerCase();
         if (!q) return 1;
@@ -335,9 +531,7 @@
         }
         if (allInTitle) score += 180;
 
-        if (folderLower.includes(q)) {
-            score += 120;
-        }
+        if (folderLower.includes(q)) score += 120;
 
         score += Math.max(0, 40 - Math.floor(titleStem.length / 4));
 
@@ -371,6 +565,18 @@
         return (ui.searchInput ? ui.searchInput.value : '').trim();
     }
 
+    function getCurrentFilterLabel() {
+        const parts = [];
+        if (selectedCatSub) parts.push(selectedCatSub);
+        else if (selectedCatGroup) {
+            const g = CATEGORY_RULES.find(x => x.id === selectedCatGroup);
+            if (g) parts.push(g.label);
+        }
+        const kw = getLiveSearchKeyword();
+        if (kw) parts.push(kw);
+        return parts.join(' + ');
+    }
+
     function clearSearchPlayQueue() {
         searchPlayQueue = null;
         updateHeaderTitle();
@@ -379,14 +585,16 @@
 
     function getActivePlaybackQueueInfo() {
         const liveKw = getLiveSearchKeyword();
+        const filterLabel = getCurrentFilterLabel();
 
-        if (liveKw) {
-            if (!searchPlayQueue || searchPlayQueue.keyword !== liveKw || searchPlayQueue.source !== listMode) {
-                const entries = getFilteredSortedEntries(getActiveList(), liveKw);
+        if (filterLabel) {
+            if (!searchPlayQueue || searchPlayQueue.keyword !== filterLabel || searchPlayQueue.source !== listMode) {
+                const catFiltered = filterListByCategory(getActiveList());
+                const entries = getFilteredSortedEntries(catFiltered, liveKw);
                 if (entries.length > 0) {
                     searchPlayQueue = {
                         source: listMode,
-                        keyword: liveKw,
+                        keyword: filterLabel,
                         ids: entries.map(e => e.item.id)
                     };
                 }
@@ -673,7 +881,6 @@
             saveDeepStorage(true);
         }
 
-        // 自動切換到「子資料夾庫」與第二分頁（清單與掃描），方便檢視掃描進度
         setListMode('deep', false);
         setDrawerTopTab('library');
         toggleDrawer(true, true);
@@ -1525,7 +1732,7 @@
             if (searchPlayQueue && searchPlayQueue.ids.length > 0) {
                 const pos = searchPlayQueue.ids.indexOf(currentTrackId);
                 const posText = pos >= 0 ? ` ${pos + 1}/${searchPlayQueue.ids.length}` : ` (${searchPlayQueue.ids.length}首)`;
-                parts.push(`🔍 搜尋連播「${searchPlayQueue.keyword}」${posText}`);
+                parts.push(`🔍 篩選連播「${searchPlayQueue.keyword}」${posText}`);
             }
             if (item && item.folder) {
                 parts.push(`📁 ${item.folder}`);
@@ -1540,211 +1747,23 @@
         updateTabBadges();
     }
 
-    let autoTagsCache = { key: '', pool: [], shown: [] };
-
-    // 常見 ASMR / 音訊題材關鍵字庫（繁簡雙支援，只用來比對「標題」內容）
-    const THEME_KEYWORDS = [
-        '舔耳', '掏耳', '耳語', '耳语', '哄睡', '助眠', '催眠', '按摩', '心跳', '呼吸',
-        '親吻', '亲吻', '口腔音', '喘息', '嬌喘', '娇喘', '情話', '情话', '告白', '撒嬌', '撒娇',
-        '病嬌', '病娇', '傲嬌', '傲娇', '溫柔', '温柔', '腹黑', '強勢', '强势', '強制', '强制',
-        '戀人', '恋人', '男友', '學長', '学长', '學弟', '学弟', '年下', '年上', '霸總', '霸总',
-        '忠犬', '兄弟', '師生', '师生', '醫生', '医生', '校園', '校园', '職場', '职场', '古風', '古风',
-        '吸血鬼', '獸耳', '兽耳', '惡魔', '恶魔', '天使', '觸手', '触手', '捆綁', '捆绑', '調教', '调教',
-        '懲罰', '惩罚', '監禁', '监禁', '吃醋', '安慰', '治癒', '治愈', '甜寵', '甜宠', '虐戀', '虐恋',
-        '劇情', '剧情', '劇本', '剧本', '角色扮演', '雙人', '双人', '雙聲道', '双声道', '環繞', '环绕',
-        '睡前', '晚安', '早安', '日常', '雨聲', '雨声', '白噪音', '特典', '番外', '彩蛋', '福利',
-        '中文', '日文', '粵語', '粤语', '台語', '台语', '獨佔', '独占', '寵溺', '宠溺', '誘惑', '诱惑'
-    ];
-
-    function shuffleArray(arr) {
-        const copy = arr.slice();
-        for (let i = copy.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [copy[i], copy[j]] = [copy[j], copy[i]];
-        }
-        return copy;
-    }
-
-    function extractAutoTagsFromList(list, forceShuffle = false) {
-        const cacheKey = `${listMode}:${list.length}:${list[0]?.id || ''}:${list[list.length - 1]?.id || ''}`;
-        const SHOW_COUNT = 15;
-
-        if (autoTagsCache.key !== cacheKey) {
-            // 1. 收集資料夾名稱作為「排除名單」（避免作者名或系列資料夾名混入標籤）
-            const folderExclude = new Set();
-            for (const item of list) {
-                if (item.folder && item.folder !== '目前資料夾') {
-                    item.folder.split('/').forEach(seg => {
-                        const s = seg.trim().toLowerCase();
-                        if (s.length >= 2) folderExclude.add(s);
-                    });
-                }
-            }
-
-            const STOP_RE = /^(?:mp3|wav|flac|m4a|ogg|aac|opus|webm|asmr|audio|track|part|vol|cd|disc|ver|full|fix|new|cv|up|by|聲優|声优|作者|出品|漢化|汉化|翻譯|翻译|字幕|無損|无损|完整版|合集|音声|音頻|音频|中文音声|rj\d+|bj\d+|vj\d+|\d+)$/i;
-            const freq = new Map();
-
-            const addTerm = (raw, weight = 1) => {
-                const term = (raw || '').replace(/^[\s\-_—–·•|｜/\\.,!?！？:：]+|[\s\-_—–·•|｜/\\.,!?！？:：]+$/g, '').trim();
-                if (!term || term.length < 2 || term.length > 6) return;
-                const lower = term.toLowerCase();
-                if (/^\d+$/.test(term) || STOP_RE.test(term) || /^(?:cv|by|up主)[:：\s]/i.test(term)) return;
-                if (folderExclude.has(lower)) return;
-                freq.set(term, (freq.get(term) || 0) + weight);
-            };
-
-            for (const item of list) {
-                // 只看標題，完全不讀資料夾，並移除副檔名與番號
-                const title = (item.title || '')
-                    .replace(AUDIO_EXT_RE, '')
-                    .replace(/\b(?:RJ|BJ|VJ)\d+\b/gi, ' ');
-                const titleLower = title.toLowerCase();
-                const seenInItem = new Set();
-
-                const record = (raw, weight) => {
-                    const t = (raw || '').trim();
-                    const lower = t.toLowerCase();
-                    if (!t || seenInItem.has(lower)) return;
-                    seenInItem.add(lower);
-                    addTerm(t, weight);
-                };
-
-                // A. 優先偵測標題內命中的題材關鍵字（高權重）
-                for (const kw of THEME_KEYWORDS) {
-                    if (titleLower.includes(kw.toLowerCase())) {
-                        record(kw, 5);
-                    }
-                }
-
-                // B. 偵測標題內括號或分隔符號切出的 2~4 字中文內容詞（排除作者與無關符號）
-                const cleanTitle = title.replace(/[【\[「『（(]\s*(?:cv|聲優|声优|作者|up主)[^】\]」』）)]*[】\]」』）)]/gi, ' ');
-                cleanTitle.split(/[\s_\-—–·•/｜|、,，!！?？【】\[\]「」『』（）()]+/).forEach(tok => {
-                    if (/^[\u4e00-\u9fa5]{2,4}$/.test(tok)) {
-                        record(tok, 1);
-                    }
-                });
-            }
-
-            const minScore = list.length >= 10 ? 2 : 1;
-            const candidates = Array.from(freq.entries())
-                .filter(([, score]) => score >= minScore)
-                .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
-                .slice(0, 100)
-                .map(([term]) => term);
-
-            // 只統計「標題」命中的首數
-            const pool = candidates.map(term => {
-                const lower = term.toLowerCase();
-                let count = 0;
-                for (const item of list) {
-                    if ((item.title || '').toLowerCase().includes(lower)) count++;
-                }
-                return { term, count };
-            }).filter(x => x.count > 0);
-
-            autoTagsCache = {
-                key: cacheKey,
-                pool,
-                shown: pool.slice(0, SHOW_COUNT)
-            };
-        }
-
-        if (forceShuffle && autoTagsCache.pool.length > 0) {
-            const prevSet = new Set(autoTagsCache.shown.map(x => x.term));
-            const fresh = autoTagsCache.pool.filter(x => !prevSet.has(x.term));
-            if (fresh.length >= SHOW_COUNT) {
-                autoTagsCache.shown = shuffleArray(fresh).slice(0, SHOW_COUNT);
-            } else {
-                const rest = shuffleArray(autoTagsCache.pool.filter(x => prevSet.has(x.term)));
-                autoTagsCache.shown = shuffleArray(fresh).concat(rest).slice(0, SHOW_COUNT);
-            }
-        }
-
-        return autoTagsCache.shown;
-    }
-
-    function renderTagBar(forceShuffle = false) {
-        if (!ui.tagBar) return;
-        const activeList = getActiveList();
-        const currentKw = getLiveSearchKeyword();
-        const autoTags = extractAutoTagsFromList(activeList, forceShuffle);
-
-        ui.tagBar.innerHTML = '';
-        const frag = document.createDocumentFragment();
-
-        // 1. 隨機抽一首直接播放
-        const randBtn = document.createElement('button');
-        randBtn.type = 'button';
-        randBtn.className = 'tag-pill random';
-        randBtn.textContent = '🎲 隨機聽';
-        randBtn.addEventListener('click', () => {
-            if (!activeList.length) {
-                showToast('目前清單沒有可播放的音檔');
-                return;
-            }
-            const pick = activeList[Math.floor(Math.random() * activeList.length)];
-            playTrack(pick, listMode, null);
-            showToast(`🎲 隨機播放：${pick.title}`, 2400);
-        });
-        frag.appendChild(randBtn);
-
-        // 2. 重新生成一批新的標題關鍵字
-        const refreshBtn = document.createElement('button');
-        refreshBtn.type = 'button';
-        refreshBtn.className = 'tag-pill';
-        refreshBtn.style.cssText = 'background:rgba(14,165,233,0.18);border-color:rgba(56,189,248,0.45);color:#bae6fd;';
-        refreshBtn.textContent = '🔄 換一批';
-        refreshBtn.addEventListener('click', () => {
-            if (!activeList.length) {
-                showToast('目前清單為空，無法生成關鍵字');
-                return;
-            }
-            renderTagBar(true);
-            ui.tagBar.scrollLeft = 0;
-        });
-        frag.appendChild(refreshBtn);
-
-        // 3. 標題關鍵字標籤
-        if (autoTags.length === 0) {
-            const hint = document.createElement('span');
-            hint.style.cssText = 'font-size:12px;color:#94a3b8;padding:0 4px;white-space:nowrap;';
-            hint.textContent = '掃描清單後將自動從標題生成關鍵字';
-            frag.appendChild(hint);
-        } else {
-            autoTags.forEach(({ term, count }) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = `tag-pill${currentKw === term ? ' active' : ''}`;
-                btn.textContent = `#${term} (${count})`;
-                btn.addEventListener('click', () => {
-                    if (getLiveSearchKeyword() === term) {
-                        ui.searchInput.value = '';
-                        clearSearchPlayQueue();
-                    } else {
-                        ui.searchInput.value = term;
-                    }
-                    renderPlaylistUI();
-                });
-                frag.appendChild(btn);
-            });
-        }
-
-        ui.tagBar.appendChild(frag);
-    }
-
     function renderPlaylistUI() {
         if (!ui.listContainer) return;
-        renderTagBar();
+        renderCategorySelects();
+
         const activeList = getActiveList();
         const keyword = getLiveSearchKeyword();
-        const entries = getFilteredSortedEntries(activeList, keyword);
+        const catFilteredList = filterListByCategory(activeList);
+        const entries = getFilteredSortedEntries(catFilteredList, keyword);
+        const filterLabel = getCurrentFilterLabel();
+        const isFiltered = Boolean(keyword || selectedCatGroup);
 
         if (ui.clearSearchBtn) {
             ui.clearSearchBtn.classList.toggle('hidden', !keyword);
         }
         if (ui.searchHint) {
-            if (keyword) {
-                ui.searchHint.textContent = `🔍 已依相關度排序（符合 ${entries.length} 首）· 點擊播放將照此搜尋順序往下連播`;
+            if (isFiltered) {
+                ui.searchHint.textContent = `🔍 篩選「${filterLabel}」（符合 ${entries.length} 首）· 點擊播放將照此順序往下連播`;
                 ui.searchHint.classList.remove('hidden');
             } else {
                 ui.searchHint.classList.add('hidden');
@@ -1753,7 +1772,7 @@
 
         if (ui.drawerCount) {
             const label = listMode === 'deep' ? '子資料夾庫' : '本頁';
-            ui.drawerCount.textContent = `${label}共 ${activeList.length} 首${keyword ? `（符合 ${entries.length} 首）` : ''}`;
+            ui.drawerCount.textContent = `${label}共 ${activeList.length} 首${isFiltered ? `（符合 ${entries.length} 首）` : ''}`;
         }
 
         ui.listContainer.innerHTML = '';
@@ -1766,7 +1785,7 @@
                     ? '子資料夾庫目前為空。<br>請切換到上方 <b>「📂 清單與掃描」</b> 分頁點擊 <b>「📂 掃描子資料夾」</b>，進度與曲目都會自動獨立儲存！'
                     : '目前頁面未直接偵測到音檔。<br>如果這裡是母資料夾，請切換到上方 <b>「📂 清單與掃描」</b> 分頁點擊 <b>「📂 掃描子資料夾」</b> 一次拉取所有下層音檔！';
             } else {
-                empty.textContent = '找不到符合關鍵字的曲目或資料夾';
+                empty.textContent = '找不到符合條件的曲目';
             }
             ui.listContainer.appendChild(empty);
             return;
@@ -1774,7 +1793,7 @@
 
         const frag = document.createDocumentFragment();
         const sourceForClick = listMode;
-        const searchIdsSnapshot = keyword ? entries.map(e => e.item.id) : null;
+        const searchIdsSnapshot = isFiltered ? entries.map(e => e.item.id) : null;
 
         entries.forEach(({ item }, displayIdx) => {
             const row = document.createElement('div');
@@ -1793,7 +1812,7 @@
             row.querySelector('.track-title').textContent = item.title;
             row.addEventListener('click', () => {
                 const queueObj = searchIdsSnapshot
-                    ? { source: sourceForClick, keyword, ids: searchIdsSnapshot }
+                    ? { source: sourceForClick, keyword: filterLabel, ids: searchIdsSnapshot }
                     : null;
                 playTrack(item, sourceForClick, queueObj);
             });
@@ -2156,7 +2175,7 @@
     .drawer-title { font-size: 15.5px; font-weight: 700; color: #f8fafc; }
     .drawer-count { font-size: 12px; color: #94a3b8; margin-left: 6px; font-weight: 400; }
 
-    /* 抽屜上半部主分頁（第 1 頁：播放器 / 第 2 頁：清單與掃描） */
+    /* 抽屜上半部主分頁 */
     .drawer-main-tabs {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -2183,7 +2202,7 @@
         box-shadow: 0 3px 10px rgba(236, 72, 153, 0.32);
     }
 
-    /* 第 1 頁：內嵌播放器面板 */
+    /* 第 1 頁：內嵌播放器 */
     .drawer-player-pane {
         display: flex;
         flex-direction: column;
@@ -2220,16 +2239,10 @@
         padding: 0 10px;
         font-size: 13px;
     }
-    .drawer-player-pane .ctrl-btn.seek {
-        min-width: 56px;
-    }
-    .drawer-player-pane .ctrl-btn.play {
-        width: 42px;
-        height: 42px;
-        font-size: 16px;
-    }
+    .drawer-player-pane .ctrl-btn.seek { min-width: 56px; }
+    .drawer-player-pane .ctrl-btn.play { width: 42px; height: 42px; font-size: 16px; }
 
-    /* 第 2 頁：清單與子資料夾掃描面板 */
+    /* 第 2 頁：清單與掃描 */
     .drawer-library-pane {
         display: flex;
         flex-direction: column;
@@ -2241,10 +2254,7 @@
         gap: 6px;
         flex-wrap: wrap;
     }
-    .drawer-tabs {
-        display: flex;
-        gap: 6px;
-    }
+    .drawer-tabs { display: flex; gap: 6px; }
     .tab-btn {
         flex: 1;
         padding: 7px 10px;
@@ -2315,46 +2325,32 @@
         justify-content: center;
     }
     .clear-search-btn:hover { background: rgba(236, 72, 153, 0.6); }
+
+    /* 五大分類雙下拉選單 */
+    .cat-filter-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+    }
+    .cat-select {
+        width: 100%;
+        background: #0f172a;
+        color: #f8fafc;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        border-radius: 9px;
+        padding: 7px 10px;
+        font-size: 13px;
+        font-weight: 600;
+        outline: none;
+        cursor: pointer;
+    }
+    .cat-select:focus { border-color: #ec4899; }
+    .cat-select:disabled { opacity: 0.45; cursor: not-allowed; }
+
     .search-hint {
         font-size: 12px;
         color: #f9a8d4;
         padding: 0 2px;
-    }
-
-    .tag-bar {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        overflow-x: auto;
-        overflow-y: hidden;
-        padding: 2px 0;
-        scrollbar-width: none;
-        -webkit-overflow-scrolling: touch;
-    }
-    .tag-bar::-webkit-scrollbar { display: none; }
-    .tag-pill {
-        flex-shrink: 0;
-        padding: 4px 10px;
-        border-radius: 999px;
-        border: 1px solid rgba(148, 163, 184, 0.25);
-        background: rgba(15, 23, 42, 0.72);
-        color: #cbd5e1;
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: all 0.15s;
-    }
-    .tag-pill:hover { background: rgba(71, 85, 105, 0.9); color: #fff; }
-    .tag-pill.active {
-        background: linear-gradient(135deg, #ec4899, #8b5cf6);
-        border-color: transparent;
-        color: #fff;
-    }
-    .tag-pill.random {
-        background: rgba(245, 158, 11, 0.18);
-        border-color: rgba(251, 191, 36, 0.45);
-        color: #fde68a;
     }
 
     .list-container {
@@ -2525,7 +2521,7 @@
                 </div>
             </div>
 
-            <!-- 第 2 頁：原本的子資料夾庫與掃描選項 -->
+            <!-- 第 2 頁：清單與子資料夾掃描 -->
             <div class="drawer-library-pane hidden" id="drawerLibraryPane">
                 <div class="drawer-tabs">
                     <button class="tab-btn" id="tabPageBtn">📄 本頁 (0)</button>
@@ -2553,7 +2549,16 @@
                 <input type="text" class="search-input" id="searchInput" placeholder="搜尋曲目標題或資料夾（支援空白多關鍵字，依相關度連播）...">
                 <button class="clear-search-btn hidden" id="clearSearchBtn" title="清除搜尋">✕</button>
             </div>
-            <div class="tag-bar" id="tagBar"></div>
+
+            <div class="cat-filter-row">
+                <select class="cat-select" id="catGroupSelect">
+                    <option value="">📂 全部分類</option>
+                </select>
+                <select class="cat-select" id="catSubSelect" disabled>
+                    <option value="">🏷️ 請先選大分類</option>
+                </select>
+            </div>
+
             <div class="search-hint hidden" id="searchHint"></div>
         </div>
         <div class="list-container" id="listContainer"></div>
@@ -2618,9 +2623,10 @@
             closeDrawerBtn: $('closeDrawerBtn'),
             searchInput: $('searchInput'),
             clearSearchBtn: $('clearSearchBtn'),
+            catGroupSelect: $('catGroupSelect'),
+            catSubSelect: $('catSubSelect'),
             searchHint: $('searchHint'),
-            listContainer: $('listContainer'),
-            tagBar: $('tagBar')
+            listContainer: $('listContainer')
         };
 
         const loopLabels = { list: '🔁 列表', single: '🔂 單曲', none: '➡️ 單次' };
@@ -2632,7 +2638,6 @@
         setDrawerTopTab(drawerTopTab);
         applyHideOriginal();
 
-        // 主播放器與抽屜內建播放器共用控制事件
         ui.playBtn.addEventListener('click', togglePlay);
         ui.drawerPlayBtn.addEventListener('click', togglePlay);
         ui.miniPlayBtn.addEventListener('click', (e) => {
@@ -2654,7 +2659,6 @@
         ui.drawerSpeedBtn.addEventListener('click', cycleSpeed);
         ui.drawerLoopBtn.addEventListener('click', cycleLoopMode);
 
-        // 抽屜上半部分頁切換
         ui.topTabPlayerBtn.addEventListener('click', () => setDrawerTopTab('player'));
         ui.topTabLibraryBtn.addEventListener('click', () => setDrawerTopTab('library'));
 
@@ -2694,7 +2698,7 @@
 
         ui.searchInput.addEventListener('input', () => {
             const kw = getLiveSearchKeyword();
-            if (!kw && searchPlayQueue) {
+            if (!kw && !selectedCatGroup && searchPlayQueue) {
                 clearSearchPlayQueue();
             }
             renderPlaylistUI();
@@ -2707,7 +2711,19 @@
             ui.searchInput.focus();
         });
 
-        // 綁定兩條進度條（底部主播放器 + 抽屜內建播放器）
+        ui.catGroupSelect.addEventListener('change', () => {
+            selectedCatGroup = ui.catGroupSelect.value;
+            selectedCatSub = '';
+            clearSearchPlayQueue();
+            renderPlaylistUI();
+        });
+
+        ui.catSubSelect.addEventListener('change', () => {
+            selectedCatSub = ui.catSubSelect.value;
+            clearSearchPlayQueue();
+            renderPlaylistUI();
+        });
+
         const bindProgressBar = (barEl) => {
             barEl.addEventListener('pointerdown', () => { isSeeking = true; });
             barEl.addEventListener('input', () => {
@@ -2744,7 +2760,7 @@
 
         window.addEventListener('keydown', (e) => {
             const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
-            if (tag === 'input' || tag === 'textarea' || (document.activeElement && document.activeElement.isContentEditable)) {
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement && document.activeElement.isContentEditable)) {
                 return;
             }
             if (e.key === 'ArrowLeft') {
