@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         91Porn 全能增強：去廣告 / 極簡列表 / 無限滾動 / 抖音模式 / 播放器強化
 // @namespace    https://91porn.com/
-// @version      1.7.5
+// @version      1.7.6
 // @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間與橫豎屏偵測)、滑到底部自動載入下一頁、抖音模式（頂部可橫滑、橫豎屏篩選、站內 11 大分類直選、過濾已看過自動續頁、選集抽屜順暢滾動零變形）與播放器強化。
 // @match        *://*.91porn.com/*
 // @match        *://91porn.com/*
