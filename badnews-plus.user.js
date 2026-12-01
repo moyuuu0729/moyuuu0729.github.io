@@ -28,6 +28,7 @@
 
     const CATEGORY_DEFS = [
         { id: 'current', label: '目前頁面', fallback: '', matchRe: null },
+        { id: 'home', label: '首頁', fallback: '/', matchRe: /^首[页頁]$|^home$/i },
         { id: 'long', label: '長視頻', fallback: '/long', matchRe: /长视频|長視頻/i },
         { id: 'av', label: '日本AV', fallback: '/av', matchRe: /日本\s*AV/i },
         { id: 'dm', label: 'H動漫', fallback: '/dm', matchRe: /H\s*动漫|H\s*動漫|里番/i }
@@ -208,7 +209,7 @@
         }
         .bn-cat-row {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            grid-template-columns: repeat(2, 1fr);
             gap: 6px;
         }
         .bn-grid-2 {
@@ -1652,7 +1653,8 @@
             </div>
             <div class="bn-panel-body">
                 <button type="button" id="bn-btn-feed" class="bn-btn accent" style="width:100%;padding:8px;font-size:13px;">🎬 進入抖音上下滑動模式</button>
-                <div class="bn-cat-row">
+                 <div class="bn-cat-row">
+                    <button type="button" class="bn-btn" data-jump="home">🏠 首頁</button>
                     <button type="button" class="bn-btn" data-jump="long">🎞️ 長視頻</button>
                     <button type="button" class="bn-btn" data-jump="av">🇯🇵 日本AV</button>
                     <button type="button" class="bn-btn" data-jump="dm">🎨 H動漫</button>
