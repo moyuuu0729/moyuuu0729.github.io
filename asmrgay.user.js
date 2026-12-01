@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Asmrgay 自訂強化播放器 (進退5秒 + 大標題列表 + 子資料夾斷點續掃 + 搜尋連播)
 // @namespace    https://www.asmrgay.com/
-// @version      2.1.0
-// @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援子資料夾斷點續掃與獨立儲存、搜尋相關度排序連播、進退5秒、完整多行標題大列表、倍速與睡眠定時。
+// @version      2.2.0
+// @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援列表抽屜內建雙分頁（播放器／清單與掃描）、子資料夾斷點續掃與獨立儲存、搜尋相關度排序連播、進退5秒、完整多行標題大列表、倍速與睡眠定時。
 // @match        https://www.asmrgay.com/*
 // @match        https://asmrgay.com/*
 // @run-at       document-start
@@ -24,7 +24,8 @@
         loopMode: 'list', // 'list' | 'single' | 'none'
         playbackRate: 1.0,
         customListSelector: '',
-        listMode: 'page' // 'page' | 'deep'
+        listMode: 'page', // 'page' | 'deep'
+        drawerTopTab: 'player' // 'player' | 'library'
     };
 
     const AUDIO_EXT_RE = /\.(mp3|wav|flac|m4a|ogg|aac|opus|webm)(\?.*)?$/i;
@@ -46,6 +47,7 @@
 
     // 列表視圖與實際播放狀態
     let listMode = cfg.listMode === 'deep' ? 'deep' : 'page';
+    let drawerTopTab = cfg.drawerTopTab === 'library' ? 'library' : 'player';
     let playingSource = 'page'; // 'page' | 'deep'
     let currentTrackId = '';
     // 搜尋連播佇列：{ source: 'page'|'deep', keyword: string, ids: string[] } | null
@@ -183,10 +185,8 @@
         return res ? res.track : null;
     }
 
-    // 載入已儲存的子資料夾庫與斷點進度
     loadDeepStorage();
 
-    // 頁面關閉、重整或切背景時強制落盤保存斷點與列表
     const flushOnLeave = () => {
         if (isScanning || deepPlaylist.length > 0 || scanState) {
             saveDeepStorage(true);
@@ -304,14 +304,12 @@
         const folderLower = (item.folder || '').toLowerCase();
         const combined = `${titleLower} ${folderLower}`;
 
-        // 每個關鍵字都必須出現在標題或資料夾中
         for (const tok of tokens) {
             if (!combined.includes(tok)) return 0;
         }
 
         let score = 10;
 
-        // 1. 標題完整相符 / 開頭相符 / 完整片語命中
         if (titleStem === q || titleLower === q) {
             score += 1000;
         } else if (titleLower.startsWith(q)) {
@@ -323,7 +321,6 @@
             }
         }
 
-        // 2. 所有關鍵字皆命中在標題內
         let allInTitle = true;
         for (const tok of tokens) {
             const tIdx = titleLower.indexOf(tok);
@@ -337,12 +334,10 @@
         }
         if (allInTitle) score += 180;
 
-        // 3. 資料夾完整片語加權
         if (folderLower.includes(q)) {
             score += 120;
         }
 
-        // 4. 同等命中程度下，標題較精簡者略為優先
         score += Math.max(0, 40 - Math.floor(titleStem.length / 4));
 
         return score;
@@ -381,11 +376,9 @@
         updateMediaSession();
     }
 
-    // 取得目前「上一首 / 下一首 / 自動連播」實際採用的曲目 ID 順序
     function getActivePlaybackQueueInfo() {
         const liveKw = getLiveSearchKeyword();
 
-        // 若搜尋框有輸入關鍵字，且尚未鎖定或關鍵字已變更，直接即時同步為該搜尋結果排序
         if (liveKw) {
             if (!searchPlayQueue || searchPlayQueue.keyword !== liveKw || searchPlayQueue.source !== listMode) {
                 const entries = getFilteredSortedEntries(getActiveList(), liveKw);
@@ -679,8 +672,9 @@
             saveDeepStorage(true);
         }
 
-        // 自動切換到「子資料夾庫」分頁並開啟抽屜
+        // 自動切換到「子資料夾庫」與第二分頁（清單與掃描），方便檢視掃描進度
         setListMode('deep', false);
+        setDrawerTopTab('library');
         toggleDrawer(true, true);
 
         isScanning = true;
@@ -709,7 +703,6 @@
         );
 
         try {
-            // === 初次啟動：決定引擎並掃描根目錄 ===
             if (!canResume || scanState.engine === 'pending') {
                 let rootContent = null;
                 let useHtmlFallback = false;
@@ -762,11 +755,9 @@
                 }
             }
 
-            // === 依引擎繼續掃描剩餘佇列 ===
             if (scanState.engine === 'alist') {
                 while (scanState.queue.length > 0 && batchScanned < SCAN_BATCH_FOLDERS) {
                     if (signal.aborted) break;
-                    // 先讀取佇列頭但不移出，確保中途停止或重整不會遺漏此資料夾
                     const node = scanState.queue[0];
 
                     let entries = null;
@@ -774,7 +765,6 @@
                         entries = await fetchAlistFolderAll(node.path, signal);
                     } catch (err) {
                         if (err && err.name === 'AbortError') break;
-                        // 單一資料夾讀取失敗（例如無權限）則跳過並移出佇列
                         scanState.queue.shift();
                         scanState.scannedFolders++;
                         batchScanned++;
@@ -812,7 +802,6 @@
                         }
                     }
 
-                    // 完整處理完該資料夾後才移出佇列並推進計數
                     scanState.queue.shift();
                     scanState.scannedFolders++;
                     batchScanned++;
@@ -874,7 +863,6 @@
                         showToast(`已掃描 ${scanState.scannedFolders} 個資料夾，未發現支援格式的音檔`, 3500);
                     }
                 } else {
-                    // 達到單次掃描上限，自動保存斷點
                     scanState.completed = false;
                     flushUI(true);
                     showToast(`本輪已掃 ${batchScanned} 夾，已保存斷點（剩餘 ${scanState.queue.length} 夾），點「▶ 繼續掃描」可接續`, 4000);
@@ -950,7 +938,7 @@
     }
 
     // ==========================================
-    // 4. 當前頁面播放清單自動掃描器 (獨立於子資料夾庫)
+    // 4. 當前頁面播放清單自動掃描器
     // ==========================================
     const PRESET_SELECTORS = [
         '.aplayer-list ol li',
@@ -1187,7 +1175,7 @@
     }
 
     // ==========================================
-    // 5. 播放控制動作 (完整支援搜尋佇列連播)
+    // 5. 播放控制動作
     // ==========================================
     function togglePlay() {
         if (!currentMedia) findExistingMedia();
@@ -1286,6 +1274,7 @@
         if (currentMedia) currentMedia.playbackRate = cfg.playbackRate;
         saveConfig();
         if (ui.speedBtn) ui.speedBtn.textContent = `${cfg.playbackRate}x`;
+        if (ui.drawerSpeedBtn) ui.drawerSpeedBtn.textContent = `${cfg.playbackRate}x`;
         showToast(`播放速度：${cfg.playbackRate}x`);
     }
 
@@ -1296,6 +1285,7 @@
         cfg.loopMode = modes[(idx + 1) % modes.length];
         saveConfig();
         if (ui.loopBtn) ui.loopBtn.textContent = labels[cfg.loopMode];
+        if (ui.drawerLoopBtn) ui.drawerLoopBtn.textContent = labels[cfg.loopMode];
         showToast(`循環模式：${labels[cfg.loopMode]}`);
     }
 
@@ -1448,27 +1438,48 @@
         if (!currentMedia || !ui.progress) return;
         const cur = currentMedia.currentTime || 0;
         const dur = isFinite(currentMedia.duration) ? currentMedia.duration : 0;
+        const val = dur > 0 ? Math.round((cur / dur) * 1000) : 0;
+        const pct = dur > 0 ? (cur / dur) * 100 : 0;
+        const curStr = formatTime(cur);
+        const durStr = formatTime(dur);
 
         if (!isSeeking) {
-            ui.progress.value = dur > 0 ? Math.round((cur / dur) * 1000) : 0;
-            const pct = dur > 0 ? (cur / dur) * 100 : 0;
+            ui.progress.value = val;
             ui.progress.style.setProperty('--pct', `${pct}%`);
+            if (ui.drawerProgress) {
+                ui.drawerProgress.value = val;
+                ui.drawerProgress.style.setProperty('--pct', `${pct}%`);
+            }
         }
-        ui.timeCur.textContent = formatTime(cur);
-        ui.timeDur.textContent = formatTime(dur);
+        ui.timeCur.textContent = curStr;
+        ui.timeDur.textContent = durStr;
+        if (ui.drawerTimeCur) ui.drawerTimeCur.textContent = curStr;
+        if (ui.drawerTimeDur) ui.drawerTimeDur.textContent = durStr;
     }
 
     function onMediaPlayState() {
         if (!ui.playBtn) return;
         const paused = !currentMedia || currentMedia.paused;
-        ui.playBtn.textContent = paused ? '▶' : '⏸';
-        ui.miniPlayBtn.textContent = paused ? '▶' : '⏸';
+        const icon = paused ? '▶' : '⏸';
+        ui.playBtn.textContent = icon;
+        ui.miniPlayBtn.textContent = icon;
+        if (ui.drawerPlayBtn) ui.drawerPlayBtn.textContent = icon;
         ui.miniPill.classList.toggle('playing', !paused);
     }
 
     function onVolumeUpdate() {
         if (!currentMedia || !ui.volRange) return;
         ui.volRange.value = Math.round((currentMedia.muted ? 0 : currentMedia.volume) * 100);
+    }
+
+    function setDrawerTopTab(tab) {
+        drawerTopTab = tab === 'library' ? 'library' : 'player';
+        cfg.drawerTopTab = drawerTopTab;
+        saveConfig();
+        if (ui.topTabPlayerBtn) ui.topTabPlayerBtn.classList.toggle('active', drawerTopTab === 'player');
+        if (ui.topTabLibraryBtn) ui.topTabLibraryBtn.classList.toggle('active', drawerTopTab === 'library');
+        if (ui.drawerPlayerPane) ui.drawerPlayerPane.classList.toggle('hidden', drawerTopTab !== 'player');
+        if (ui.drawerLibraryPane) ui.drawerLibraryPane.classList.toggle('hidden', drawerTopTab !== 'library');
     }
 
     function setListMode(mode, shouldRender = true) {
@@ -1506,6 +1517,7 @@
         const trackTitle = item ? item.title : getFallbackTitle();
         ui.titleText.textContent = trackTitle;
         ui.miniTitle.textContent = trackTitle;
+        if (ui.drawerNowTitle) ui.drawerNowTitle.textContent = trackTitle;
 
         if (ui.folderSubText) {
             const parts = [];
@@ -1557,8 +1569,8 @@
             empty.className = 'empty-tip';
             if (activeList.length === 0) {
                 empty.innerHTML = listMode === 'deep'
-                    ? '子資料夾庫目前為空。<br>請點擊上方 <b>「📂 掃描子資料夾」</b>，掃描進度與曲目都會自動獨立儲存！'
-                    : '目前頁面未直接偵測到音檔。<br>如果這裡是母資料夾，請切換或點擊 <b>「📂 掃描子資料夾」</b> 一次拉取所有下層音檔！';
+                    ? '子資料夾庫目前為空。<br>請切換到上方 <b>「📂 清單與掃描」</b> 分頁點擊 <b>「📂 掃描子資料夾」</b>，進度與曲目都會自動獨立儲存！'
+                    : '目前頁面未直接偵測到音檔。<br>如果這裡是母資料夾，請切換到上方 <b>「📂 清單與掃描」</b> 分頁點擊 <b>「📂 掃描子資料夾」</b> 一次拉取所有下層音檔！';
             } else {
                 empty.textContent = '找不到符合關鍵字的曲目或資料夾';
             }
@@ -1607,8 +1619,11 @@
             if (!skipAutoRescan && listMode === 'page' && !isScanning) {
                 scanPagePlaylist();
             }
+            setDrawerTopTab(drawerTopTab);
             updateScanControlsUI();
             renderPlaylistUI();
+            onMediaUpdate();
+            onMediaPlayState();
             setTimeout(() => {
                 const activeRow = ui.listContainer.querySelector('.track-row.active');
                 if (activeRow) activeRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1915,7 +1930,7 @@
     }
     .drawer {
         width: min(860px, 98vw);
-        height: min(86vh, 820px);
+        height: min(90vh, 860px);
         background: #0f172a;
         color: #f8fafc;
         border: 1px solid rgba(148, 163, 184, 0.28);
@@ -1930,24 +1945,108 @@
     }
     .drawer-backdrop.open .drawer { transform: translateY(0); }
     .drawer-header {
-        padding: 12px 16px 10px;
+        padding: 12px 14px 10px;
         border-bottom: 1px solid rgba(148, 163, 184, 0.18);
         display: flex;
         flex-direction: column;
         gap: 8px;
         background: #1e293b;
+        flex-shrink: 0;
     }
     .drawer-top {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+    }
+    .drawer-title { font-size: 15.5px; font-weight: 700; color: #f8fafc; }
+    .drawer-count { font-size: 12px; color: #94a3b8; margin-left: 6px; font-weight: 400; }
+
+    /* 抽屜上半部主分頁（第 1 頁：播放器 / 第 2 頁：清單與掃描） */
+    .drawer-main-tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        background: rgba(15, 23, 42, 0.65);
+        padding: 4px;
+        border-radius: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .main-tab-btn {
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: none;
+        background: transparent;
+        color: #94a3b8;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: all 0.15s;
+    }
+    .main-tab-btn.active {
+        background: linear-gradient(135deg, #ec4899, #8b5cf6);
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(236, 72, 153, 0.32);
+    }
+
+    /* 第 1 頁：內嵌播放器面板 */
+    .drawer-player-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.78);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    .drawer-now-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .drawer-now-title {
+        flex: 1;
+        min-width: 0;
+        font-size: 13px;
+        font-weight: 600;
+        color: #f8fafc;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .drawer-now-tools {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+    }
+    .drawer-player-pane .ctrl-btn {
+        height: 36px;
+        padding: 0 10px;
+        font-size: 13px;
+    }
+    .drawer-player-pane .ctrl-btn.seek {
+        min-width: 56px;
+    }
+    .drawer-player-pane .ctrl-btn.play {
+        width: 42px;
+        height: 42px;
+        font-size: 16px;
+    }
+
+    /* 第 2 頁：清單與子資料夾掃描面板 */
+    .drawer-library-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .drawer-btns {
+        display: flex;
+        align-items: center;
+        gap: 6px;
         flex-wrap: wrap;
     }
-    .drawer-title { font-size: 16px; font-weight: 700; color: #f8fafc; }
-    .drawer-count { font-size: 12.5px; color: #94a3b8; margin-left: 8px; font-weight: 400; }
-    .drawer-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
     .drawer-tabs {
         display: flex;
         gap: 6px;
@@ -2163,26 +2262,60 @@
                     <span class="drawer-title">音檔播放列表</span>
                     <span class="drawer-count" id="drawerCount"></span>
                 </div>
+                <button class="chip-btn" id="closeDrawerBtn">✕ 關閉</button>
+            </div>
+
+            <div class="drawer-main-tabs">
+                <button class="main-tab-btn" id="topTabPlayerBtn">🎵 播放器</button>
+                <button class="main-tab-btn" id="topTabLibraryBtn">📂 清單與掃描</button>
+            </div>
+
+            <!-- 第 1 頁：播放器控制 -->
+            <div class="drawer-player-pane" id="drawerPlayerPane">
+                <div class="drawer-now-row">
+                    <div class="drawer-now-title" id="drawerNowTitle">等待音檔載入...</div>
+                    <div class="drawer-now-tools">
+                        <button class="chip-btn" id="drawerSpeedBtn" title="切換播放倍速">1x</button>
+                        <button class="chip-btn" id="drawerLoopBtn" title="切換循環模式">🔁 列表</button>
+                    </div>
+                </div>
+                <div class="progress-row">
+                    <span class="time-label" id="drawerTimeCur">00:00</span>
+                    <input type="range" class="progress" id="drawerProgress" min="0" max="1000" value="0">
+                    <span class="time-label right" id="drawerTimeDur">00:00</span>
+                </div>
+                <div class="controls-row">
+                    <div class="main-btns">
+                        <button class="ctrl-btn" id="drawerPrevBtn" title="上一首">⏮</button>
+                        <button class="ctrl-btn seek" id="drawerBack5Btn" title="倒退 5 秒">⏪ -5s</button>
+                        <button class="ctrl-btn play" id="drawerPlayBtn" title="播放 / 暫停">▶</button>
+                        <button class="ctrl-btn seek" id="drawerFwd5Btn" title="快進 5 秒">+5s ⏩</button>
+                        <button class="ctrl-btn" id="drawerNextBtn" title="下一首">⏭</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 第 2 頁：原本的子資料夾庫與掃描選項 -->
+            <div class="drawer-library-pane hidden" id="drawerLibraryPane">
+                <div class="drawer-tabs">
+                    <button class="tab-btn" id="tabPageBtn">📄 本頁 (0)</button>
+                    <button class="tab-btn" id="tabDeepBtn">📂 子資料夾庫 (0)</button>
+                </div>
+
                 <div class="drawer-btns">
                     <button class="chip-btn scan-btn" id="scanDrawerBtn">📂 掃描子資料夾</button>
                     <button class="chip-btn" id="rescanBtn" title="重掃目前這一頁">🔄 掃本頁</button>
                     <button class="chip-btn" id="pickBtn" title="手動點擊網頁上的任一曲目來綁定本頁清單">🎯 手動定位</button>
-                    <button class="chip-btn" id="closeDrawerBtn">✕ 關閉</button>
                 </div>
-            </div>
 
-            <div class="drawer-tabs">
-                <button class="tab-btn" id="tabPageBtn">📄 本頁 (0)</button>
-                <button class="tab-btn" id="tabDeepBtn">📂 子資料夾庫 (0)</button>
-            </div>
-
-            <div class="scan-bar hidden" id="scanBar">
-                <span id="scanStatusText">準備掃描...</span>
-                <div class="scan-bar-actions">
-                    <button class="chip-btn scan-btn active hidden" id="stopScanBtn">⏹ 停止並記錄</button>
-                    <button class="chip-btn scan-btn hidden" id="resumeScanBtn">▶ 繼續掃描</button>
-                    <button class="chip-btn hidden" id="restartScanBtn" title="從目前所在目錄重新掃描（保留不重複曲目）">🔄 掃目前目錄</button>
-                    <button class="chip-btn danger-btn hidden" id="clearDeepBtn" title="清空已儲存的子資料夾列表與斷點">🗑 清空庫</button>
+                <div class="scan-bar hidden" id="scanBar">
+                    <span id="scanStatusText">準備掃描...</span>
+                    <div class="scan-bar-actions">
+                        <button class="chip-btn scan-btn active hidden" id="stopScanBtn">⏹ 停止並記錄</button>
+                        <button class="chip-btn scan-btn hidden" id="resumeScanBtn">▶ 繼續掃描</button>
+                        <button class="chip-btn hidden" id="restartScanBtn" title="從目前所在目錄重新掃描（保留不重複曲目）">🔄 掃目前目錄</button>
+                        <button class="chip-btn danger-btn hidden" id="clearDeepBtn" title="清空已儲存的子資料夾列表與斷點">🗑 清空庫</button>
+                    </div>
                 </div>
             </div>
 
@@ -2219,6 +2352,21 @@
             nextBtn: $('nextBtn'),
             scanDockBtn: $('scanDockBtn'),
             scanDrawerBtn: $('scanDrawerBtn'),
+            topTabPlayerBtn: $('topTabPlayerBtn'),
+            topTabLibraryBtn: $('topTabLibraryBtn'),
+            drawerPlayerPane: $('drawerPlayerPane'),
+            drawerLibraryPane: $('drawerLibraryPane'),
+            drawerNowTitle: $('drawerNowTitle'),
+            drawerSpeedBtn: $('drawerSpeedBtn'),
+            drawerLoopBtn: $('drawerLoopBtn'),
+            drawerTimeCur: $('drawerTimeCur'),
+            drawerTimeDur: $('drawerTimeDur'),
+            drawerProgress: $('drawerProgress'),
+            drawerPrevBtn: $('drawerPrevBtn'),
+            drawerBack5Btn: $('drawerBack5Btn'),
+            drawerPlayBtn: $('drawerPlayBtn'),
+            drawerFwd5Btn: $('drawerFwd5Btn'),
+            drawerNextBtn: $('drawerNextBtn'),
             tabPageBtn: $('tabPageBtn'),
             tabDeepBtn: $('tabDeepBtn'),
             scanBar: $('scanBar'),
@@ -2243,13 +2391,18 @@
             listContainer: $('listContainer')
         };
 
-        ui.speedBtn.textContent = `${cfg.playbackRate}x`;
         const loopLabels = { list: '🔁 列表', single: '🔂 單曲', none: '➡️ 單次' };
+        ui.speedBtn.textContent = `${cfg.playbackRate}x`;
+        ui.drawerSpeedBtn.textContent = `${cfg.playbackRate}x`;
         ui.loopBtn.textContent = loopLabels[cfg.loopMode] || '🔁 列表';
+        ui.drawerLoopBtn.textContent = loopLabels[cfg.loopMode] || '🔁 列表';
         setMinimized(cfg.minimized);
+        setDrawerTopTab(drawerTopTab);
         applyHideOriginal();
 
+        // 主播放器與抽屜內建播放器共用控制事件
         ui.playBtn.addEventListener('click', togglePlay);
+        ui.drawerPlayBtn.addEventListener('click', togglePlay);
         ui.miniPlayBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             togglePlay();
@@ -2261,6 +2414,17 @@
         ui.fwd5Btn.addEventListener('click', () => seekBy(5));
         ui.prevBtn.addEventListener('click', playPrev);
         ui.nextBtn.addEventListener('click', playNext);
+
+        ui.drawerBack5Btn.addEventListener('click', () => seekBy(-5));
+        ui.drawerFwd5Btn.addEventListener('click', () => seekBy(5));
+        ui.drawerPrevBtn.addEventListener('click', playPrev);
+        ui.drawerNextBtn.addEventListener('click', playNext);
+        ui.drawerSpeedBtn.addEventListener('click', cycleSpeed);
+        ui.drawerLoopBtn.addEventListener('click', cycleLoopMode);
+
+        // 抽屜上半部分頁切換
+        ui.topTabPlayerBtn.addEventListener('click', () => setDrawerTopTab('player'));
+        ui.topTabLibraryBtn.addEventListener('click', () => setDrawerTopTab('library'));
 
         ui.scanDockBtn.addEventListener('click', handlePrimaryScanButtonClick);
         ui.scanDrawerBtn.addEventListener('click', handlePrimaryScanButtonClick);
@@ -2311,22 +2475,32 @@
             ui.searchInput.focus();
         });
 
-        ui.progress.addEventListener('pointerdown', () => { isSeeking = true; });
-        ui.progress.addEventListener('input', () => {
-            const pct = ui.progress.value / 10;
-            ui.progress.style.setProperty('--pct', `${pct}%`);
-            if (currentMedia && isFinite(currentMedia.duration)) {
-                ui.timeCur.textContent = formatTime((ui.progress.value / 1000) * currentMedia.duration);
-            }
-        });
-        const finishSeek = () => {
-            if (currentMedia && isFinite(currentMedia.duration)) {
-                currentMedia.currentTime = (ui.progress.value / 1000) * currentMedia.duration;
-            }
-            isSeeking = false;
+        // 綁定兩條進度條（底部主播放器 + 抽屜內建播放器）
+        const bindProgressBar = (barEl) => {
+            barEl.addEventListener('pointerdown', () => { isSeeking = true; });
+            barEl.addEventListener('input', () => {
+                const pct = barEl.value / 10;
+                ui.progress.value = barEl.value;
+                ui.progress.style.setProperty('--pct', `${pct}%`);
+                ui.drawerProgress.value = barEl.value;
+                ui.drawerProgress.style.setProperty('--pct', `${pct}%`);
+                if (currentMedia && isFinite(currentMedia.duration)) {
+                    const previewStr = formatTime((barEl.value / 1000) * currentMedia.duration);
+                    ui.timeCur.textContent = previewStr;
+                    ui.drawerTimeCur.textContent = previewStr;
+                }
+            });
+            const finishSeek = () => {
+                if (currentMedia && isFinite(currentMedia.duration)) {
+                    currentMedia.currentTime = (barEl.value / 1000) * currentMedia.duration;
+                }
+                isSeeking = false;
+            };
+            barEl.addEventListener('change', finishSeek);
+            barEl.addEventListener('pointerup', finishSeek);
         };
-        ui.progress.addEventListener('change', finishSeek);
-        ui.progress.addEventListener('pointerup', finishSeek);
+        bindProgressBar(ui.progress);
+        bindProgressBar(ui.drawerProgress);
 
         ui.volRange.addEventListener('input', () => {
             if (!currentMedia) findExistingMedia();
@@ -2364,7 +2538,6 @@
         findExistingMedia();
         scanPagePlaylist();
 
-        // 若本頁沒有音檔但已有儲存的子資料夾庫或未完斷點，自動切到子資料夾庫分頁方便使用
         if (pagePlaylist.length === 0 && (deepPlaylist.length > 0 || hasPendingCheckpoint())) {
             setListMode('deep', true);
         } else {
