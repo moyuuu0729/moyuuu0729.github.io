@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bad.news 全能增強：去廣告 / 橫豎屏分類 / 四大分類直選 / 抖音模式
 // @namespace    https://bad.news/
-// @version      1.1.0
-// @description  為 bad.news 打造去廣告（含頁面式跳出蓋板廣告）、橫豎屏自動偵測與篩選、首頁/長視頻/日本AV/H動漫分類直選、全螢幕抖音連刷模式與零變形選集抽屜。
+// @version      1.2.0
+// @description  為 bad.news 打造去廣告（含頁面式跳出蓋板廣告）、橫豎屏自動偵測與篩選、首頁/長視頻/日本AV/H動漫分類直選、全螢幕抖音連刷模式（三層動態串流嗅探）與零變形選集抽屜。
 // @match        *://*.bad.news/*
 // @match        *://bad.news/*
 // @grant        GM_addStyle
@@ -14,6 +14,9 @@
 
 (function () {
     'use strict';
+
+    // 若是在背景隱藏嗅探 iframe 內執行，不重複建立懸浮面板
+    if (window.self !== window.top) return;
 
     const CFG_KEY = 'badnews_plus_cfg_v1';
 
@@ -103,7 +106,6 @@
 
     // ==================== 1. 樣式注入 ====================
     const BASE_CSS = `
-        /* 廣告與頁面式蓋板隱藏 */
         html[data-bn-ads="true"] [id^="ad_"],
         html[data-bn-ads="true"] [id*="_ad_"],
         html[data-bn-ads="true"] [class*="ad-banner"],
@@ -136,7 +138,6 @@
             max-width: 100% !important;
         }
 
-        /* 卡片橫豎屏徽章與過濾 */
         .bn-card-wrap { position: relative !important; }
         .bn-orient-badge {
             position: absolute !important;
@@ -163,7 +164,6 @@
             display: none !important;
         }
 
-        /* 懸浮控制面板 */
         #bn-float-panel {
             position: fixed;
             right: 12px;
@@ -202,12 +202,7 @@
             flex-direction: column;
             gap: 8px;
         }
-        .bn-cat-row {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 6px;
-        }
-        .bn-grid-2 {
+        .bn-cat-row, .bn-grid-2 {
             display: grid;
             grid-template-columns: repeat(2, 1fr);
             gap: 6px;
@@ -362,7 +357,6 @@
             transform: translate(-50%, -50%) scale(1);
         }
 
-        /* 頂部工具列：確保可左右順暢滑動 */
         #bn-feed-topbar {
             position: fixed !important;
             top: calc(10px + env(safe-area-inset-top, 0px)) !important;
@@ -437,7 +431,6 @@
             color: #fff;
         }
 
-        /* 底部控制列：確保可左右順暢滑動 */
         #bn-feed-bottom-dock {
             position: fixed !important;
             left: 0 !important;
@@ -451,11 +444,7 @@
             gap: 7px !important;
             pointer-events: auto !important;
         }
-        #bn-feed-meta {
-            font-size: 11.5px;
-            font-weight: 700;
-            color: #cbd5e1;
-        }
+        #bn-feed-meta { font-size: 11.5px; font-weight: 700; color: #cbd5e1; }
         #bn-feed-title {
             font-size: 13.5px;
             font-weight: 700;
@@ -464,18 +453,8 @@
             overflow: hidden;
             text-overflow: ellipsis;
         }
-        .bn-feed-scrub-row {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        #bn-feed-range {
-            flex: 1;
-            height: 6px;
-            accent-color: #ec4899;
-            cursor: pointer;
-            margin: 0;
-        }
+        .bn-feed-scrub-row { display: flex; align-items: center; gap: 8px; }
+        #bn-feed-range { flex: 1; height: 6px; accent-color: #ec4899; cursor: pointer; margin: 0; }
         #bn-feed-time {
             flex-shrink: 0;
             font-size: 11px;
@@ -538,7 +517,6 @@
         }
         #bn-feed-hud.show { opacity: 1; }
 
-        /* 選集抽屜 */
         #bn-feed-drawer {
             position: fixed !important;
             inset: 0 !important;
@@ -790,7 +768,6 @@
         if (!cfg.blockAds || feedOpen || document.hidden) return;
         let removedOverlay = false;
 
-        // 1. 清除頁面式跳出蓋板、遮罩、居中彈層與懸浮橫幅
         document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
             if (el.id?.startsWith('bn-') || el.classList.contains('bn-ad-hidden')) return;
             if (el.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer')) return;
@@ -815,13 +792,11 @@
             }
         });
 
-        // 若剛清掉頁面蓋板，順手解鎖被廣告鎖死的滾動條
         if (removedOverlay && !feedOpen) {
             if (getComputedStyle(document.body).overflow === 'hidden') document.body.style.overflow = '';
             if (getComputedStyle(document.documentElement).overflow === 'hidden') document.documentElement.style.overflow = '';
         }
 
-        // 2. 清除內嵌圖片外連廣告
         document.querySelectorAll('a[href]').forEach((a) => {
             if (a.closest('#bn-float-panel, #bn-feed-overlay, #bn-feed-drawer, nav, header')) return;
             if (isExternalAdUrl(a.href) && a.querySelector('img')) {
@@ -899,6 +874,13 @@
             card.dataset.bnTitle = title;
             card.dataset.bnPoster = poster;
 
+            // 若卡片內本身就有 <video> 直接快取串流
+            const inlineVideo = card.querySelector('video, video source');
+            const inlineSrc = inlineVideo?.currentSrc || inlineVideo?.getAttribute('src') || inlineVideo?.dataset?.src || '';
+            if (inlineSrc && !inlineSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(inlineSrc)) {
+                try { streamCache.set(a.href, { type: 'video', src: new URL(inlineSrc, location.href).href }); } catch {}
+            }
+
             const applyOrient = (orient) => {
                 if (!orient) return;
                 card.dataset.bnOrient = orient;
@@ -925,7 +907,7 @@
         });
     }
 
-    // ==================== 4. 抖音模式核心 ====================
+    // ==================== 4. 三層串流解析引擎 ====================
     function formatSec(sec) {
         const s = Math.max(0, Math.floor(Number(sec) || 0));
         const h = Math.floor(s / 3600);
@@ -1028,24 +1010,48 @@
             .replace(/\\\//g, '/')
             .replace(/&amp;/g, '&');
 
-        // 1. 直接找 m3u8 / mp4
-        const directMatches = normalized.match(/https?:\/\/[^"'\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\s<>]*)?/gi) || [];
+        // 1. 完整或免協定 m3u8 / mp4 / webm
+        const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>]*)?/gi) || [];
         for (const u of directMatches) {
-            if (!AD_DOMAIN_RE.test(u)) return { type: 'video', src: u };
+            try {
+                const abs = new URL(u, baseUrl).href;
+                if (!AD_DOMAIN_RE.test(abs)) return { type: 'video', src: abs };
+            } catch {}
         }
 
-        // 2. 嘗試 Base64 解碼尋找隱藏串流
+        // 2. 相對路徑串流 "/...m3u8" 或 "/...mp4"
+        const relMatches = normalized.match(/["'](\/[^"'\s<>]+\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>]*)?)["']/gi) || [];
+        for (const raw of relMatches) {
+            const path = raw.slice(1, -1);
+            try {
+                const abs = new URL(path, baseUrl).href;
+                if (!AD_DOMAIN_RE.test(abs)) return { type: 'video', src: abs };
+            } catch {}
+        }
+
+        // 3. 常見 JSON 欄位（例如 "play_url", "video_url", "m3u8", "src"）
+        const jsonRe = /"(?:play_url|video_url|m3u8|mp4|stream_url|hls|videoUrl|playUrl)"\s*:\s*"([^"]+)"/gi;
+        let jm;
+        while ((jm = jsonRe.exec(normalized)) !== null) {
+            if (jm[1] && !jm[1].startsWith('blob:') && !AD_DOMAIN_RE.test(jm[1])) {
+                try {
+                    return { type: 'video', src: new URL(jm[1], baseUrl).href };
+                } catch {}
+            }
+        }
+
+        // 4. Base64 解碼
         const b64Re = /["']([A-Za-z0-9+/=]{28,})["']/g;
         let m;
         while ((m = b64Re.exec(html)) !== null) {
             try {
                 const dec = atob(m[1]);
-                const hit = dec.match(/https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?/i);
+                const hit = dec.match(/https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|webm)(?:\?[^\s"'<>]*)?/i);
                 if (hit && !AD_DOMAIN_RE.test(hit[0])) return { type: 'video', src: hit[0] };
             } catch {}
         }
 
-        // 3. DOM 內的 video / source / data-src
+        // 5. DOM 內的 video / source / data-src
         const doc = new DOMParser().parseFromString(html, 'text/html');
         const vEl = doc.querySelector('video source[src], video[src], [data-video-url], [data-src*=".m3u8"], [data-src*=".mp4"]');
         const vSrc = vEl?.getAttribute('src') || vEl?.getAttribute('data-video-url') || vEl?.getAttribute('data-src') || '';
@@ -1053,7 +1059,7 @@
             try { return { type: 'video', src: new URL(vSrc, baseUrl).href }; } catch {}
         }
 
-        // 4. 檢查是否為 iframe 內嵌播放器
+        // 6. 內嵌 iframe 播放器
         const ifr = Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
             const s = f.getAttribute('src') || '';
             return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s);
@@ -1065,47 +1071,191 @@
         return null;
     }
 
-    async function resolveStreamUrl(item) {
-        if (streamCache.has(item.url)) return streamCache.get(item.url);
-        try {
-            const res = await fetch(item.url, { credentials: 'include' });
-            if (!res.ok) return null;
-            const html = await res.text();
-            let found = extractMediaFromHtml(html, item.url);
+    // 第 3 層：同源隱藏 iframe 讓網站自己的 JS 跑起來，直接攔截真實 m3u8/mp4 請求
+    function sniffStreamViaHiddenIframe(pageUrl, timeoutMs = 6500) {
+        return new Promise((resolve) => {
+            let settled = false;
+            const ifr = document.createElement('iframe');
+            ifr.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:360px;height:200px;opacity:0;pointer-events:none;z-index:-1;';
+            ifr.setAttribute('aria-hidden', 'true');
 
-            // 若抓到同源或可讀取的 iframe，再往內層追一次真實 m3u8/mp4
-            if (found && found.type === 'iframe') {
+            let pollTimer = null;
+            let hardTimer = null;
+
+            const finish = (result) => {
+                if (settled) return;
+                settled = true;
+                clearInterval(pollTimer);
+                clearTimeout(hardTimer);
                 try {
-                    const ifrRes = await fetch(found.src, { credentials: 'include' });
-                    if (ifrRes.ok) {
-                        const inner = extractMediaFromHtml(await ifrRes.text(), found.src);
-                        if (inner && inner.type === 'video') found = inner;
+                    ifr.contentDocument?.querySelectorAll('video, audio').forEach((m) => {
+                        try { m.pause(); m.muted = true; m.removeAttribute('src'); } catch {}
+                    });
+                } catch {}
+                try { ifr.src = 'about:blank'; } catch {}
+                ifr.remove();
+                resolve(result || null);
+            };
+
+            const checkUrl = (raw, base) => {
+                if (!raw || typeof raw !== 'string') return;
+                const clean = raw.replace(/\\u002f/gi, '/').replace(/\\\//g, '/').trim();
+                if (clean.startsWith('blob:') || AD_DOMAIN_RE.test(clean)) return;
+                if (/\.(?:m3u8|mp4|webm)(?:\?|$|#)/i.test(clean)) {
+                    try {
+                        const abs = new URL(clean, base || pageUrl).href;
+                        if (!AD_DOMAIN_RE.test(abs)) finish({ type: 'video', src: abs });
+                    } catch {}
+                }
+            };
+
+            const hookWindow = (win) => {
+                if (!win || win.__bnSniffHooked) return;
+                win.__bnSniffHooked = true;
+                try {
+                    if (typeof win.fetch === 'function') {
+                        const origFetch = win.fetch.bind(win);
+                        win.fetch = function (input, init) {
+                            const reqUrl = typeof input === 'string' ? input : (input?.url || '');
+                            checkUrl(reqUrl, win.location?.href || pageUrl);
+                            return origFetch(input, init);
+                        };
+                    }
+                    if (win.XMLHttpRequest && win.XMLHttpRequest.prototype) {
+                        const origOpen = win.XMLHttpRequest.prototype.open;
+                        win.XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+                            checkUrl(String(url || ''), win.location?.href || pageUrl);
+                            return origOpen.call(this, method, url, ...rest);
+                        };
                     }
                 } catch {}
-            }
+            };
 
-            if (found) {
-                streamCache.set(item.url, found);
-                return found;
+            const scanDoc = () => {
+                if (settled) return;
+                try {
+                    const win = ifr.contentWindow;
+                    const doc = ifr.contentDocument;
+                    if (win) hookWindow(win);
+                    if (!doc) return;
+
+                    doc.querySelectorAll('video, audio').forEach((m) => {
+                        m.muted = true;
+                        m.volume = 0;
+                    });
+
+                    // 1. 檢查已生成的 <video> / <source>
+                    for (const v of doc.querySelectorAll('video, video source')) {
+                        const s = v.currentSrc || v.getAttribute('src') || v.dataset?.src || '';
+                        if (s && !s.startsWith('blob:') && !AD_DOMAIN_RE.test(s)) {
+                            try {
+                                finish({ type: 'video', src: new URL(s, doc.baseURI || pageUrl).href });
+                                return;
+                            } catch {}
+                        }
+                    }
+
+                    // 2. 檢查網路資源紀錄（可抓到 hook 前或 hls.js 發出的 m3u8/mp4）
+                    if (win?.performance?.getEntriesByType) {
+                        const entries = win.performance.getEntriesByType('resource') || [];
+                        for (const entry of entries) {
+                            checkUrl(entry.name, doc.baseURI || pageUrl);
+                            if (settled) return;
+                        }
+                    }
+
+                    // 3. 若頁內出現播放器 iframe
+                    const innerIfr = Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
+                        const s = f.getAttribute('src') || '';
+                        return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s) && /player|embed|play|video|m3u8|hls/i.test(s);
+                    });
+                    if (innerIfr) {
+                        try {
+                            finish({ type: 'iframe', src: new URL(innerIfr.getAttribute('src'), doc.baseURI || pageUrl).href });
+                            return;
+                        } catch {}
+                    }
+                } catch {}
+            };
+
+            ifr.addEventListener('load', scanDoc);
+            document.body.appendChild(ifr);
+            ifr.src = pageUrl;
+
+            pollTimer = setInterval(scanDoc, 300);
+            hardTimer = setTimeout(() => {
+                try {
+                    const doc = ifr.contentDocument;
+                    const anyIfr = doc && Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
+                        const s = f.getAttribute('src') || '';
+                        return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s);
+                    });
+                    if (anyIfr) {
+                        finish({ type: 'iframe', src: new URL(anyIfr.getAttribute('src'), doc.baseURI || pageUrl).href });
+                        return;
+                    }
+                } catch {}
+                finish(null);
+            }, timeoutMs);
+        });
+    }
+
+    async function resolveStreamUrl(item, allowIframeSniff = true) {
+        if (streamCache.has(item.url)) return streamCache.get(item.url);
+
+        // 第 2 層：靜態 HTML 解析
+        try {
+            const res = await fetch(item.url, { credentials: 'include' });
+            if (res.ok) {
+                const html = await res.text();
+                let found = extractMediaFromHtml(html, item.url);
+                if (found && found.type === 'iframe') {
+                    try {
+                        const ifrRes = await fetch(found.src, { credentials: 'include' });
+                        if (ifrRes.ok) {
+                            const inner = extractMediaFromHtml(await ifrRes.text(), found.src);
+                            if (inner && inner.type === 'video') found = inner;
+                        }
+                    } catch {}
+                }
+                if (found && found.type === 'video') {
+                    streamCache.set(item.url, found);
+                    return found;
+                }
             }
         } catch {}
+
+        // 第 3 層：同源背景真實執行嗅探（僅針對目前正在看的那部）
+        if (allowIframeSniff) {
+            const sniffed = await sniffStreamViaHiddenIframe(item.url, 6500);
+            if (sniffed) {
+                streamCache.set(item.url, sniffed);
+                return sniffed;
+            }
+        }
+
         return null;
     }
 
-    async function attachStream(videoEl, streamUrl, slideIdx, onReadyPlay) {
+    async function attachStream(videoEl, streamUrl, slideIdx, onReadyPlay, onFatalError) {
         if (!videoEl || !streamUrl) return 'none';
         if (hlsInstances.has(slideIdx)) {
             try { hlsInstances.get(slideIdx).destroy(); } catch {}
             hlsInstances.delete(slideIdx);
         }
 
-        const isHls = /\.m3u8(?:\?|$)/i.test(streamUrl);
+        const isHls = /\.m3u8(?:\?|$|#)/i.test(streamUrl);
         if (isHls && !videoEl.canPlayType('application/vnd.apple.mpegurl')) {
             const HlsLib = await ensureHlsLibrary();
             if (HlsLib && HlsLib.isSupported()) {
                 const hls = new HlsLib({ enableWorker: true });
                 hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
                     if (feedOpen && slideIdx === feedIndex && typeof onReadyPlay === 'function') onReadyPlay(videoEl);
+                });
+                hls.on(HlsLib.Events.ERROR, (_evt, data) => {
+                    if (data?.fatal && feedOpen && slideIdx === feedIndex && typeof onFatalError === 'function') {
+                        onFatalError();
+                    }
                 });
                 hls.loadSource(streamUrl);
                 hls.attachMedia(videoEl);
@@ -1213,7 +1363,6 @@
         const drawerScroll = drawerEl.querySelector('#bn-drawer-scroll');
         const drawerGrid = drawerEl.querySelector('#bn-drawer-grid');
 
-        // 隔離上下控制列的觸控事件，讓兩條工具列都能順暢左右滑動
         [topbar, bottomDock].forEach((bar) => {
             ['touchstart', 'touchmove', 'touchend'].forEach((evt) => {
                 bar.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
@@ -1296,6 +1445,14 @@
             return false;
         };
 
+        const showSlideError = (slide, item, msg) => {
+            const st = slide?.querySelector('.bn-feed-status');
+            if (!st) return;
+            st.innerHTML = `${msg} <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁觀看</a>`;
+            st.style.pointerEvents = 'auto';
+            st.style.display = 'block';
+        };
+
         const buildSlide = (item, idx) => {
             const slide = document.createElement('div');
             slide.className = 'bn-feed-slide';
@@ -1318,6 +1475,11 @@
                 if (idx === feedIndex && statusEl) {
                     statusEl.textContent = '⏳ 緩衝中...';
                     statusEl.style.display = 'block';
+                }
+            });
+            video.addEventListener('error', () => {
+                if (idx === feedIndex && video.style.display !== 'none') {
+                    showSlideError(slide, item, '⚠️ 串流載入失敗');
                 }
             });
             return slide;
@@ -1475,18 +1637,15 @@
             bindProgress(video);
             if (slide.dataset.loaded !== '1') {
                 if (statusEl) {
-                    statusEl.textContent = '⏳ 正在解析影片串流...';
+                    statusEl.textContent = '⏳ 正在背景嗅探影片串流...';
+                    statusEl.style.pointerEvents = 'none';
                     statusEl.style.display = 'block';
                 }
-                const media = await resolveStreamUrl(item);
+                const media = await resolveStreamUrl(item, true);
                 if (!feedOpen || idx !== feedIndex) return;
 
                 if (!media) {
-                    if (statusEl) {
-                        statusEl.innerHTML = `⚠️ 無法直接解析串流 <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁觀看</a>`;
-                        statusEl.style.pointerEvents = 'auto';
-                        statusEl.style.display = 'block';
-                    }
+                    showSlideError(slide, item, '⚠️ 此頁無可播放串流');
                     return;
                 }
 
@@ -1501,14 +1660,17 @@
                     ifr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-presentation');
                     slide.appendChild(ifr);
                 } else {
-                    const mode = await attachStream(video, media.src, idx, tryPlayVideo);
+                    const mode = await attachStream(video, media.src, idx, tryPlayVideo, () => {
+                        showSlideError(slide, item, '⚠️ 串流播放受限');
+                    });
                     if (mode !== 'hls') tryPlayVideo(video);
                 }
             } else {
                 if (!checkOrientAndSkip(idx, video)) tryPlayVideo(video);
             }
 
-            if (idx + 1 < feedItems.length) resolveStreamUrl(feedItems[idx + 1]).catch(() => {});
+            // 預載下一部只用輕量靜態解析，避免佔用資源
+            if (idx + 1 < feedItems.length) resolveStreamUrl(feedItems[idx + 1], false).catch(() => {});
             if (idx >= feedItems.length - 3) loadMoreFeed(3);
         };
 
@@ -1733,7 +1895,7 @@
 
         panel.innerHTML = `
             <div class="bn-panel-head" id="bn-panel-head">
-                <span>⚡ Bad.news 增強 v1.1</span>
+                <span>⚡ Bad.news 增強 v1.2</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="bn-btn-feed-mini" class="bn-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="bn-panel-toggle" class="bn-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
