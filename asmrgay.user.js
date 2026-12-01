@@ -1542,6 +1542,20 @@
 
     let autoTagsCache = { key: '', pool: [], shown: [] };
 
+    // 常見 ASMR / 音訊題材關鍵字庫（繁簡雙支援，只用來比對「標題」內容）
+    const THEME_KEYWORDS = [
+        '舔耳', '掏耳', '耳語', '耳语', '哄睡', '助眠', '催眠', '按摩', '心跳', '呼吸',
+        '親吻', '亲吻', '口腔音', '喘息', '嬌喘', '娇喘', '情話', '情话', '告白', '撒嬌', '撒娇',
+        '病嬌', '病娇', '傲嬌', '傲娇', '溫柔', '温柔', '腹黑', '強勢', '强势', '強制', '强制',
+        '戀人', '恋人', '男友', '學長', '学长', '學弟', '学弟', '年下', '年上', '霸總', '霸总',
+        '忠犬', '兄弟', '師生', '师生', '醫生', '医生', '校園', '校园', '職場', '职场', '古風', '古风',
+        '吸血鬼', '獸耳', '兽耳', '惡魔', '恶魔', '天使', '觸手', '触手', '捆綁', '捆绑', '調教', '调教',
+        '懲罰', '惩罚', '監禁', '监禁', '吃醋', '安慰', '治癒', '治愈', '甜寵', '甜宠', '虐戀', '虐恋',
+        '劇情', '剧情', '劇本', '剧本', '角色扮演', '雙人', '双人', '雙聲道', '双声道', '環繞', '环绕',
+        '睡前', '晚安', '早安', '日常', '雨聲', '雨声', '白噪音', '特典', '番外', '彩蛋', '福利',
+        '中文', '日文', '粵語', '粤语', '台語', '台语', '獨佔', '独占', '寵溺', '宠溺', '誘惑', '诱惑'
+    ];
+
     function shuffleArray(arr) {
         const copy = arr.slice();
         for (let i = copy.length - 1; i > 0; i--) {
@@ -1553,22 +1567,38 @@
 
     function extractAutoTagsFromList(list, forceShuffle = false) {
         const cacheKey = `${listMode}:${list.length}:${list[0]?.id || ''}:${list[list.length - 1]?.id || ''}`;
-        const SHOW_COUNT = 18;
+        const SHOW_COUNT = 15;
 
         if (autoTagsCache.key !== cacheKey) {
+            // 1. 收集資料夾名稱作為「排除名單」（避免作者名或系列資料夾名混入標籤）
+            const folderExclude = new Set();
+            for (const item of list) {
+                if (item.folder && item.folder !== '目前資料夾') {
+                    item.folder.split('/').forEach(seg => {
+                        const s = seg.trim().toLowerCase();
+                        if (s.length >= 2) folderExclude.add(s);
+                    });
+                }
+            }
+
+            const STOP_RE = /^(?:mp3|wav|flac|m4a|ogg|aac|opus|webm|asmr|audio|track|part|vol|cd|disc|ver|full|fix|new|cv|up|by|聲優|声优|作者|出品|漢化|汉化|翻譯|翻译|字幕|無損|无损|完整版|合集|音声|音頻|音频|中文音声|rj\d+|bj\d+|vj\d+|\d+)$/i;
             const freq = new Map();
-            const STOP_RE = /^(?:mp3|wav|flac|m4a|ogg|aac|opus|webm|asmr|audio|track|part|vol|cd|disc|ver|full|fix|new|目前資料夾|未分類|音檔|合集|音声|音頻|中文音声|\d+)$/i;
 
             const addTerm = (raw, weight = 1) => {
                 const term = (raw || '').replace(/^[\s\-_—–·•|｜/\\.,!?！？:：]+|[\s\-_—–·•|｜/\\.,!?！？:：]+$/g, '').trim();
-                if (!term || term.length < 2 || term.length > 10) return;
-                if (/^\d+$/.test(term) || STOP_RE.test(term)) return;
+                if (!term || term.length < 2 || term.length > 6) return;
+                const lower = term.toLowerCase();
+                if (/^\d+$/.test(term) || STOP_RE.test(term) || /^(?:cv|by|up主)[:：\s]/i.test(term)) return;
+                if (folderExclude.has(lower)) return;
                 freq.set(term, (freq.get(term) || 0) + weight);
             };
 
             for (const item of list) {
-                const title = (item.title || '').replace(AUDIO_EXT_RE, '');
-                const folder = item.folder || '';
+                // 只看標題，完全不讀資料夾，並移除副檔名與番號
+                const title = (item.title || '')
+                    .replace(AUDIO_EXT_RE, '')
+                    .replace(/\b(?:RJ|BJ|VJ)\d+\b/gi, ' ');
+                const titleLower = title.toLowerCase();
                 const seenInItem = new Set();
 
                 const record = (raw, weight) => {
@@ -1579,24 +1609,19 @@
                     addTerm(t, weight);
                 };
 
-                // 1. 優先擷取括號內的標籤
-                const bracketRe = /[【\[「『（(]([^】\]」』）)]{2,10})[】\]」』）)]/g;
-                let m;
-                while ((m = bracketRe.exec(title)) !== null) {
-                    m[1].split(/[\s、,，/｜|・]+/).forEach(part => record(part, 3));
+                // A. 優先偵測標題內命中的題材關鍵字（高權重）
+                for (const kw of THEME_KEYWORDS) {
+                    if (titleLower.includes(kw.toLowerCase())) {
+                        record(kw, 5);
+                    }
                 }
 
-                // 2. 擷取資料夾名稱
-                if (folder && folder !== '目前資料夾') {
-                    folder.split('/').forEach(seg => {
-                        const cleanSeg = seg.replace(/[【\[「『（(].*?[】\]」』）)]/g, '').trim();
-                        record(cleanSeg || seg, 2);
-                    });
-                }
-
-                // 3. 依分隔符號拆分標題片段
-                title.split(/[\s_\-—–·•/｜|、,，!！?？【】\[\]「」『』（）()]+/).forEach(tok => {
-                    if (tok.length >= 2 && tok.length <= 6) record(tok, 1);
+                // B. 偵測標題內括號或分隔符號切出的 2~4 字中文內容詞（排除作者與無關符號）
+                const cleanTitle = title.replace(/[【\[「『（(]\s*(?:cv|聲優|声优|作者|up主)[^】\]」』）)]*[】\]」』）)]/gi, ' ');
+                cleanTitle.split(/[\s_\-—–·•/｜|、,，!！?？【】\[\]「」『』（）()]+/).forEach(tok => {
+                    if (/^[\u4e00-\u9fa5]{2,4}$/.test(tok)) {
+                        record(tok, 1);
+                    }
                 });
             }
 
@@ -1604,16 +1629,15 @@
             const candidates = Array.from(freq.entries())
                 .filter(([, score]) => score >= minScore)
                 .sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)
-                .slice(0, 120)
+                .slice(0, 100)
                 .map(([term]) => term);
 
+            // 只統計「標題」命中的首數
             const pool = candidates.map(term => {
                 const lower = term.toLowerCase();
                 let count = 0;
                 for (const item of list) {
-                    if ((item.title || '').toLowerCase().includes(lower) || (item.folder || '').toLowerCase().includes(lower)) {
-                        count++;
-                    }
+                    if ((item.title || '').toLowerCase().includes(lower)) count++;
                 }
                 return { term, count };
             }).filter(x => x.count > 0);
@@ -1664,7 +1688,7 @@
         });
         frag.appendChild(randBtn);
 
-        // 2. 重新生成一批新的推薦關鍵字
+        // 2. 重新生成一批新的標題關鍵字
         const refreshBtn = document.createElement('button');
         refreshBtn.type = 'button';
         refreshBtn.className = 'tag-pill';
@@ -1680,64 +1704,11 @@
         });
         frag.appendChild(refreshBtn);
 
-        // 3. 自動從目前列表生成的關鍵字（再點一次可取消）
+        // 3. 標題關鍵字標籤
         if (autoTags.length === 0) {
             const hint = document.createElement('span');
             hint.style.cssText = 'font-size:12px;color:#94a3b8;padding:0 4px;white-space:nowrap;';
-            hint.textContent = '掃描清單後將自動生成推薦關鍵字';
-            frag.appendChild(hint);
-        } else {
-            autoTags.forEach(({ term, count }) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = `tag-pill${currentKw === term ? ' active' : ''}`;
-                btn.textContent = `#${term} (${count})`;
-                btn.addEventListener('click', () => {
-                    if (getLiveSearchKeyword() === term) {
-                        ui.searchInput.value = '';
-                        clearSearchPlayQueue();
-                    } else {
-                        ui.searchInput.value = term;
-                    }
-                    renderPlaylistUI();
-                });
-                frag.appendChild(btn);
-            });
-        }
-
-        ui.tagBar.appendChild(frag);
-    }
-
-    function renderTagBar() {
-        if (!ui.tagBar) return;
-        const activeList = getActiveList();
-        const currentKw = getLiveSearchKeyword();
-        const autoTags = extractAutoTagsFromList(activeList);
-
-        ui.tagBar.innerHTML = '';
-        const frag = document.createDocumentFragment();
-
-        // 1. 隨機抽一首直接播放
-        const randBtn = document.createElement('button');
-        randBtn.type = 'button';
-        randBtn.className = 'tag-pill random';
-        randBtn.textContent = '🎲 隨機聽';
-        randBtn.addEventListener('click', () => {
-            if (!activeList.length) {
-                showToast('目前清單沒有可播放的音檔');
-                return;
-            }
-            const pick = activeList[Math.floor(Math.random() * activeList.length)];
-            playTrack(pick, listMode, null);
-            showToast(`🎲 隨機播放：${pick.title}`, 2400);
-        });
-        frag.appendChild(randBtn);
-
-        // 2. 自動從目前列表生成的熱門關鍵字（再點一次可取消）
-        if (autoTags.length === 0) {
-            const hint = document.createElement('span');
-            hint.style.cssText = 'font-size:12px;color:#94a3b8;padding:0 4px;white-space:nowrap;';
-            hint.textContent = '掃描清單後將自動生成推薦關鍵字';
+            hint.textContent = '掃描清單後將自動從標題生成關鍵字';
             frag.appendChild(hint);
         } else {
             autoTags.forEach(({ term, count }) => {
