@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Asmrgay 自訂強化播放器 (進退5秒 + 大標題列表 + 子資料夾斷點續掃 + 搜尋連播)
 // @namespace    https://www.asmrgay.com/
-// @version      2.3.0
+// @version      2.4.0
 // @description  為 asmrgay.com 打造手機與電腦皆適用的自訂音訊播放器，支援列表抽屜內建雙分頁（播放器／清單與掃描）、子資料夾斷點續掃與獨立儲存、搜尋相關度排序連播、進退5秒、完整多行標題大列表、倍速與睡眠定時。
 // @match        https://www.asmrgay.com/*
 // @match        https://asmrgay.com/*
