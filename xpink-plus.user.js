@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Xpink-video 全能增強：橫豎屏分類 / AI影片獨立篩選 / 封面預覽進度條 / 抖音模式
+// @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 有聲預覽 / 抖音模式
 // @namespace    https://xpink-video.com/
-// @version      1.4.0
-// @description  為 xpink-video.com 打造直接從影片偵測橫豎屏與AI分類（免標題）、無空位緊密排版、點封面一下有聲預覽再點直接從該部進抖音模式（橫滑快轉可上下調範圍）與去廣告。
+// @version      1.5.0
+// @description  為 xpink-video.com 打造已看過記錄與隱藏、移除封面下載鈕與右上角元素、直接從影片偵測橫豎屏與AI分類、無空位緊密排版、點封面一下有聲預覽再點直接進抖音模式（橫滑快轉可上下調範圍）與去廣告。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -22,12 +22,15 @@
     if (window.self !== window.top) return;
 
     const CFG_KEY = 'xpink_plus_cfg_v1';
+    const WATCHED_KEY = 'xpink_plus_watched_v1';
+    const MAX_WATCHED_ITEMS = 3000;
 
     const DEFAULT_CFG = {
         blockAds: true,
         infiniteScroll: true,
-        orientFilter: 'all', // 'all' | 'landscape' | 'portrait'
-        aiFilter: 'all',     // 'all' | 'only' | 'exclude'
+        orientFilter: 'all',  // 'all' | 'landscape' | 'portrait'
+        aiFilter: 'all',      // 'all' | 'only' | 'exclude'
+        watchedMode: 'mark',  // 'mark' | 'dim' | 'hide'
         playbackRate: 1.0,
         feedMuted: false,
         panelCollapsed: false
@@ -36,10 +39,13 @@
     // AI 影片精準偵測規則（支援無標題卡片，從網址、標籤、內頁中繼資料與帳號比對）
     const AI_DETECT_RE = /(?:^|[^a-zA-Z0-9])(?:ai|aigc|deepfake|sora|kling|runway|luma|pika|hailuo|midjourney|flux|comfyui|stable\s*diffusion)(?:[^a-zA-Z0-9]|$)|(?:ai[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]|[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]ai)|(?:(?:^|[^a-zA-Z0-9])ai[_-][a-zA-Z0-9]+|[a-zA-Z0-9]+[_-]ai(?:[^a-zA-Z0-9]|$))|(?:人工智慧|人工智能|深度偽造|深度伪造)/i;
 
+    const DOWNLOAD_ATTR_RE = /(?:download|dl[-_]?btn|save[-_]?btn|btn[-_]?dl|下載|下载|ダウンロード|保存)/i;
     const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
 
     let cfg = loadCfg();
+    let watchedSet = loadWatchedSet();
+    let watchedSaveTimer = null;
     let lastAdToastTs = 0;
     let lastTouchTs = 0;
     let lastInlineScrubTs = 0;
@@ -100,8 +106,103 @@
         try { GM_setValue(CFG_KEY, cfg); } catch {}
     }
 
+    function normalizeVideoKey(url) {
+        if (!url) return '';
+        try {
+            const u = new URL(url, location.origin);
+            u.hash = '';
+            return u.href;
+        } catch {
+            return String(url).split('#')[0];
+        }
+    }
+
+    function loadWatchedSet() {
+        try {
+            const raw = GM_getValue(WATCHED_KEY, null);
+            if (!raw) return new Set();
+            const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x) : []);
+        } catch {
+            return new Set();
+        }
+    }
+
+    function saveWatchedSet() {
+        clearTimeout(watchedSaveTimer);
+        watchedSaveTimer = setTimeout(() => {
+            try {
+                let arr = Array.from(watchedSet);
+                if (arr.length > MAX_WATCHED_ITEMS) {
+                    arr = arr.slice(arr.length - MAX_WATCHED_ITEMS);
+                    watchedSet = new Set(arr);
+                }
+                GM_setValue(WATCHED_KEY, arr);
+            } catch {}
+        }, 250);
+    }
+
+    function isWatchedUrl(url) {
+        const key = normalizeVideoKey(url);
+        return Boolean(key && watchedSet.has(key));
+    }
+
+    function applyCardWatchedUI(card) {
+        if (!card) return;
+        const watched = isWatchedUrl(card.dataset.xpUrl);
+        card.dataset.xpWatched = watched ? '1' : '0';
+
+        const mediaBox = card.querySelector('.xp-media-box');
+        if (!mediaBox) return;
+
+        let badge = mediaBox.querySelector('.xp-watched-badge');
+        if (watched) {
+            if (!badge) {
+                badge = document.createElement('span');
+                badge.className = 'xp-watched-badge';
+                badge.textContent = '✓ 已看過';
+                mediaBox.appendChild(badge);
+            }
+        } else if (badge) {
+            badge.remove();
+        }
+    }
+
+    function markAsWatched(url) {
+        const key = normalizeVideoKey(url);
+        if (!key) return;
+        const isNew = !watchedSet.has(key);
+        if (isNew) {
+            watchedSet.add(key);
+            saveWatchedSet();
+        }
+        document.querySelectorAll('.xp-card-wrap').forEach((card) => {
+            if (normalizeVideoKey(card.dataset.xpUrl) === key) {
+                applyCardWatchedUI(card);
+            }
+        });
+        if (isNew) applyRootFlags();
+    }
+
+    function clearAllWatched() {
+        if (watchedSet.size === 0) {
+            showToast('目前沒有已看過紀錄');
+            return;
+        }
+        if (!confirm(`確定要清除全部 ${watchedSet.size} 筆「已看過」紀錄嗎？`)) return;
+        watchedSet.clear();
+        try { GM_setValue(WATCHED_KEY, []); } catch {}
+        document.querySelectorAll('.xp-card-wrap').forEach((card) => applyCardWatchedUI(card));
+        applyRootFlags();
+        showToast('🗑 已清除所有已看過紀錄');
+    }
+
     function getAiCountOnPage() {
         return document.querySelectorAll('.xp-card-wrap[data-xp-ai="1"]').length;
+    }
+
+    function getWatchedCountOnPage() {
+        return document.querySelectorAll('.xp-card-wrap[data-xp-watched="1"]').length;
     }
 
     function getOrientLabel(mode = cfg.orientFilter) {
@@ -116,6 +217,14 @@
         if (mode === 'only') return `🤖 只看 AI${suffix}`;
         if (mode === 'exclude') return `🚫 排除 AI${suffix}`;
         return `🤖 全部類型${suffix}`;
+    }
+
+    function getWatchedLabel(mode = cfg.watchedMode) {
+        const cnt = getWatchedCountOnPage();
+        const suffix = cnt > 0 ? ` (${cnt})` : '';
+        if (mode === 'dim') return `🌫️ 淡化已看${suffix}`;
+        if (mode === 'hide') return `🙈 隱藏已看${suffix}`;
+        return `✓ 標記已看${suffix}`;
     }
 
     function detectIsAiVideo(text, extraUrls = []) {
@@ -165,28 +274,68 @@
             pointer-events: none !important;
         }
 
+        /* 隱藏原站封面的下載按鈕與右上角角標／功能鈕 */
+        .xp-card-wrap a[download],
+        .xp-card-wrap a[href*="download"],
+        .xp-card-wrap a[href*="/dl/"],
+        .xp-card-wrap [class*="download" i]:not([class^="xp-"]),
+        .xp-card-wrap [id*="download" i]:not([id^="xp-"]),
+        .xp-card-wrap button[title*="下載"],
+        .xp-card-wrap button[title*="下载"],
+        .xp-card-wrap button[title*="Download" i],
+        .xp-card-wrap a[title*="下載"],
+        .xp-card-wrap a[title*="下载"],
+        .xp-card-wrap a[title*="Download" i],
+        .xp-card-wrap .xp-cover-clean-hidden {
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            width: 0 !important;
+            height: 0 !important;
+            pointer-events: none !important;
+        }
+
         /* 卡片外層網格項目（直接隱藏整格不留空白空位） */
         .xp-card-wrap {
             position: relative !important;
+            transition: opacity 0.2s ease, filter 0.2s ease;
         }
         html[data-xp-orient="landscape"] .xp-card-wrap:not([data-xp-orient="landscape"]),
         html[data-xp-orient="portrait"] .xp-card-wrap:not([data-xp-orient="portrait"]),
         html[data-xp-ai="only"] .xp-card-wrap:not([data-xp-ai="1"]),
-        html[data-xp-ai="exclude"] .xp-card-wrap[data-xp-ai="1"] {
+        html[data-xp-ai="exclude"] .xp-card-wrap[data-xp-ai="1"],
+        html[data-xp-watched="hide"] .xp-card-wrap[data-xp-watched="1"]:not(.xp-previewing) {
             display: none !important;
         }
+        html[data-xp-watched="dim"] .xp-card-wrap[data-xp-watched="1"]:not(.xp-previewing) {
+            opacity: 0.42 !important;
+            filter: grayscale(0.4) !important;
+        }
+        html[data-xp-watched="dim"] .xp-card-wrap[data-xp-watched="1"]:not(.xp-previewing):hover {
+            opacity: 0.9 !important;
+            filter: none !important;
+        }
 
-        /* 橫豎屏與 AI 徽章 */
-        .xp-badge-group {
+        /* 封面左上角：已看過徽章（右上角保持完全乾淨） */
+        .xp-watched-badge {
             position: absolute !important;
             top: 7px !important;
-            right: 7px !important;
+            left: 7px !important;
             z-index: 18 !important;
-            display: flex !important;
-            align-items: center !important;
-            gap: 4px !important;
+            padding: 2px 7px !important;
+            border-radius: 6px !important;
+            background: rgba(15, 23, 42, 0.88) !important;
+            border: 1px solid rgba(52, 211, 153, 0.65) !important;
+            color: #6ee7b7 !important;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            line-height: 1.3 !important;
             pointer-events: none !important;
+            backdrop-filter: blur(4px);
+            white-space: nowrap !important;
         }
+
+        /* 抽屜標籤樣式 */
         .xp-badge {
             padding: 2px 7px !important;
             border-radius: 6px !important;
@@ -205,6 +354,11 @@
         }
         .xp-badge.ai {
             background: linear-gradient(135deg, #06b6d4, #6366f1) !important;
+            border-color: transparent !important;
+            color: #ffffff !important;
+        }
+        .xp-badge.watched {
+            background: rgba(16, 185, 129, 0.9) !important;
             border-color: transparent !important;
             color: #ffffff !important;
         }
@@ -359,6 +513,11 @@
             background: rgba(236, 72, 153, 0.32);
             border-color: rgba(244, 114, 182, 0.78);
             color: #fff;
+        }
+        .xp-btn.ok-on {
+            background: rgba(16, 185, 129, 0.28);
+            border-color: rgba(52, 211, 153, 0.75);
+            color: #ecfdf5;
         }
 
         /* ==================== 抖音模式全螢幕視窗 ==================== */
@@ -524,6 +683,11 @@
             background: linear-gradient(135deg, #06b6d4, #6366f1);
             border-color: transparent;
             color: #fff;
+        }
+        .xp-fbtn.ok-active {
+            background: rgba(16, 185, 129, 0.36);
+            border-color: #34d399;
+            color: #ecfdf5;
         }
 
         /* 底部控制列與進度條 */
@@ -705,6 +869,7 @@
             cursor: pointer !important;
         }
         .xp-drawer-item.active { border-color: #ec4899 !important; }
+        .xp-drawer-item.watched { opacity: 0.72 !important; }
         .xp-drawer-thumb {
             position: relative !important;
             display: block !important;
@@ -798,6 +963,7 @@
         root.dataset.xpInfinite = cfg.infiniteScroll ? 'true' : 'false';
         root.dataset.xpOrient = cfg.orientFilter || 'all';
         root.dataset.xpAi = cfg.aiFilter || 'all';
+        root.dataset.xpWatched = cfg.watchedMode || 'mark';
 
         const orientBtn = document.getElementById('xp-btn-orient');
         if (orientBtn) {
@@ -810,9 +976,21 @@
             aiBtn.classList.toggle('ai-on', cfg.aiFilter === 'only');
             aiBtn.classList.toggle('on', cfg.aiFilter === 'exclude');
         }
+        const watchedBtn = document.getElementById('xp-btn-watched');
+        if (watchedBtn) {
+            watchedBtn.textContent = getWatchedLabel();
+            watchedBtn.classList.toggle('ok-on', cfg.watchedMode === 'dim');
+            watchedBtn.classList.toggle('on', cfg.watchedMode === 'hide');
+        }
         const feedAiBtn = document.getElementById('xp-feed-ai-btn');
         if (feedAiBtn) {
             feedAiBtn.textContent = getAiFilterLabel();
+        }
+        const feedWatchedBtn = document.getElementById('xp-feed-watched-btn');
+        if (feedWatchedBtn) {
+            feedWatchedBtn.textContent = getWatchedLabel();
+            feedWatchedBtn.classList.toggle('ok-active', cfg.watchedMode === 'dim');
+            feedWatchedBtn.classList.toggle('active', cfg.watchedMode === 'hide');
         }
     }
 
@@ -838,7 +1016,7 @@
         }
     }
 
-    // ==================== 2. 廣告與彈層攔截 ====================
+    // ==================== 2. 廣告與封面多餘按鈕（下載鈕、右上角角標）清理 ====================
     function isExternalAdUrl(rawUrl) {
         const str = String(rawUrl || '').trim();
         if (!str || str === 'about:blank' || str.startsWith('javascript:')) return true;
@@ -920,6 +1098,69 @@
             if (getComputedStyle(document.body).overflow === 'hidden') document.body.style.overflow = '';
             if (getComputedStyle(document.documentElement).overflow === 'hidden') document.documentElement.style.overflow = '';
         }
+    }
+
+    // 隱藏原站封面的下載按鈕與右上角角標／按鈕
+    function cleanCardOverlays(card, mediaBox, coverImg) {
+        if (!card || !mediaBox || !coverImg) return;
+        const mRect = mediaBox.getBoundingClientRect();
+        const hasMediaRect = mRect.width > 30 && mRect.height > 30;
+
+        card.querySelectorAll('a, button, span, div, i').forEach((el) => {
+            if (el === card || el === mediaBox || el === coverImg) return;
+            if (el.contains(coverImg)) return;
+            if (el.classList.contains('xp-watched-badge') || el.classList.contains('xp-cover-clean-hidden')) return;
+            if (el.closest('.xp-inline-preview')) return;
+
+            const tag = el.tagName;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            const idStr = el.id || '';
+            const titleAttr = el.getAttribute('title') || '';
+            const ariaAttr = el.getAttribute('aria-label') || '';
+            const hrefAttr = el.getAttribute('href') || '';
+            const onclickAttr = el.getAttribute('onclick') || '';
+            const shortText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+
+            // 1. 移除下載按鈕或下載連結
+            const isDownloadControl =
+                el.hasAttribute('download') ||
+                DOWNLOAD_ATTR_RE.test(`${cls} ${idStr} ${titleAttr} ${ariaAttr} ${hrefAttr} ${onclickAttr}`) ||
+                ((tag === 'A' || tag === 'BUTTON') && shortText.length <= 16 && /(?:下載|下载|download|保存|儲存|dl)/i.test(shortText));
+
+            if (isDownloadControl) {
+                el.classList.add('xp-cover-clean-hidden');
+                return;
+            }
+
+            // 2. 移除疊在封面上的下載圖示按鈕與右上角所有原站元素
+            const cs = getComputedStyle(el);
+            const isOverlay = cs.position === 'absolute' || cs.position === 'fixed';
+            if (!isOverlay) return;
+
+            if (mediaBox.contains(el) && (tag === 'A' || tag === 'BUTTON')) {
+                // 封面內部額外的浮動按鈕（如無文字 SVG 下載鈕、書籤鈕、跳轉鈕）一律隱藏
+                const eRect = el.getBoundingClientRect();
+                if (!hasMediaRect || eRect.width < mRect.width * 0.75 || eRect.height < mRect.height * 0.75) {
+                    el.classList.add('xp-cover-clean-hidden');
+                    return;
+                }
+            }
+
+            if (hasMediaRect) {
+                const eRect = el.getBoundingClientRect();
+                if (eRect.width > 0 && eRect.height > 0 && (eRect.width < mRect.width * 0.8 || eRect.height < mRect.height * 0.8)) {
+                    const inTopRight =
+                        eRect.top >= mRect.top - 12 &&
+                        eRect.top <= mRect.top + mRect.height * 0.42 &&
+                        eRect.right >= mRect.left + mRect.width * 0.55 &&
+                        eRect.right <= mRect.right + 12;
+
+                    if (inTopRight) {
+                        el.classList.add('xp-cover-clean-hidden');
+                    }
+                }
+            }
+        });
     }
 
     // ==================== 3. 跨網域串流解析與直接從影片偵測方向 / AI ====================
@@ -1260,6 +1501,7 @@
     function isLikelyVideoLink(a) {
         if (!a || !a.href) return false;
         if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, header, nav, footer')) return false;
+        if (a.hasAttribute('download') || DOWNLOAD_ATTR_RE.test(a.getAttribute('href') || '')) return false;
         if (isExternalAdUrl(a.href)) return false;
         const img = a.querySelector('img');
         if (!img) return false;
@@ -1288,14 +1530,14 @@
         const textParts = [];
         const cardHrefs = [];
         card.querySelectorAll('a[href]').forEach((link) => {
-            if (link.closest('.xp-inline-preview')) return;
+            if (link.closest('.xp-inline-preview') || link.classList.contains('xp-cover-clean-hidden')) return;
             const h = link.getAttribute('href') || '';
             if (h) cardHrefs.push(h);
             const t = (link.getAttribute('title') || link.textContent || '').trim();
             if (t) textParts.push(t);
         });
         card.querySelectorAll('h1, h2, h3, h4, p, span, div').forEach((node) => {
-            if (node.closest('.xp-badge-group, .xp-inline-preview')) return;
+            if (node.closest('.xp-inline-preview') || node.classList.contains('xp-watched-badge') || node.classList.contains('xp-cover-clean-hidden')) return;
             if (node.children.length === 0) {
                 const t = (node.textContent || '').trim();
                 if (t) textParts.push(t);
@@ -1325,30 +1567,11 @@
         };
     }
 
-    function applyCardBadges(card, group, { orient, isAi }) {
-        if (!card || !group) return;
-
-        if (isAi) {
-            card.dataset.xpAi = '1';
-            if (!group.querySelector('.xp-badge.ai')) {
-                const aiBadge = document.createElement('span');
-                aiBadge.className = 'xp-badge ai';
-                aiBadge.textContent = '🤖 AI';
-                group.prepend(aiBadge);
-            }
-        }
-
-        if (orient) {
-            card.dataset.xpOrient = orient;
-            let badge = group.querySelector('.xp-badge.orient');
-            if (!badge) {
-                badge = document.createElement('span');
-                badge.className = 'xp-badge orient';
-                group.appendChild(badge);
-            }
-            badge.classList.toggle('portrait', orient === 'portrait');
-            badge.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
-        }
+    // 僅更新資料屬性供篩選與抖音模式使用，不在封面右上角疊加角標
+    function applyCardMeta(card, { orient, isAi }) {
+        if (!card) return;
+        if (isAi) card.dataset.xpAi = '1';
+        if (orient) card.dataset.xpOrient = orient;
     }
 
     function enqueueVideoProbe(task) {
@@ -1368,7 +1591,7 @@
         }
     }
 
-    async function runVideoProbe({ card, group, info }) {
+    async function runVideoProbe({ card, info }) {
         try {
             let streamUrl = info.source || '';
             let pageAi = info.isAi;
@@ -1392,7 +1615,7 @@
 
             if (pageAi) info.isAi = true;
             if (card.isConnected) {
-                applyCardBadges(card, group, { orient: info.orient, isAi: info.isAi });
+                applyCardMeta(card, { orient: info.orient, isAi: info.isAi });
                 applyRootFlags();
             }
         } catch {}
@@ -1402,6 +1625,8 @@
     function closeAllInlinePreviews(exceptContainer = null) {
         document.querySelectorAll('.xp-inline-preview').forEach((box) => {
             if (exceptContainer && box.parentElement === exceptContainer) return;
+            const parentCard = box.closest('.xp-card-wrap');
+            if (parentCard) parentCard.classList.remove('xp-previewing');
             const v = box.querySelector('video');
             if (v) {
                 try { v.pause(); v.removeAttribute('src'); v.load(); } catch {}
@@ -1410,9 +1635,11 @@
         });
     }
 
-    async function openInlineCardPreview(mediaBox, item, triggerMode = 'click') {
+    async function openInlineCardPreview(card, mediaBox, item, triggerMode = 'click') {
         if (!mediaBox || mediaBox.querySelector('.xp-inline-preview')) return;
         closeAllInlinePreviews(mediaBox);
+
+        if (card) card.classList.add('xp-previewing');
 
         const wrap = document.createElement('div');
         wrap.className = 'xp-inline-preview';
@@ -1432,14 +1659,12 @@
         const rangeEl = wrap.querySelector('.xp-inline-range');
         const timeEl = wrap.querySelector('.xp-inline-time');
 
-        // 預覽直接播聲音；點擊觸發時先同步解鎖媒體元素以保留瀏覽器有聲播放權限
         video.muted = false;
         video.volume = 1;
         if (triggerMode === 'click') {
             try { video.load(); } catch {}
         }
 
-        // 僅攔截進度條區域的操作，點擊預覽畫面本身則交由外層進入抖音模式
         ['click', 'pointerdown', 'touchstart', 'touchend'].forEach((evt) => {
             barEl.addEventListener(evt, (e) => {
                 e.stopPropagation();
@@ -1475,6 +1700,7 @@
         });
         video.addEventListener('playing', () => {
             statusEl.style.display = 'none';
+            markAsWatched(item.url);
         });
         video.addEventListener('error', () => {
             statusEl.textContent = '⚠️ 串流無法播放';
@@ -1485,7 +1711,6 @@
             v.volume = 1;
             v.play().catch((err) => {
                 if (!wrap.isConnected || (err && err.name === 'AbortError')) return;
-                // 若被瀏覽器自動播放政策阻擋（如未點擊僅滑鼠懸停），退回靜音播放保底
                 v.muted = true;
                 v.play().catch(() => {});
             });
@@ -1510,10 +1735,27 @@
             if (!isLikelyVideoLink(a)) return;
             const img = a.querySelector('img');
             const card = findGridItemContainer(a);
-            if (!card || card.dataset.xpEnhanced === '1') return;
+            if (!card) return;
+
+            const mediaBox = img.parentElement || a;
+
+            if (card.dataset.xpEnhanced === '1') {
+                cleanCardOverlays(card, mediaBox, img);
+                return;
+            }
 
             card.dataset.xpEnhanced = '1';
             card.classList.add('xp-card-wrap');
+            mediaBox.classList.add('xp-media-box');
+            if (getComputedStyle(mediaBox).position === 'static') {
+                mediaBox.style.position = 'relative';
+            }
+
+            // 清理原站封面的下載按鈕與右上角元素
+            cleanCardOverlays(card, mediaBox, img);
+            setTimeout(() => {
+                if (card.isConnected) cleanCardOverlays(card, mediaBox, img);
+            }, 400);
 
             const info = extractCardInfo(card, a, img, location.href);
             card.dataset.xpUrl = info.url;
@@ -1522,32 +1764,22 @@
             card.dataset.xpAi = info.isAi ? '1' : '0';
             if (info.source) streamCache.set(info.url, info.source);
 
-            const mediaBox = img.parentElement || a;
-            if (getComputedStyle(mediaBox).position === 'static') {
-                mediaBox.style.position = 'relative';
-            }
-
-            let group = mediaBox.querySelector('.xp-badge-group');
-            if (!group) {
-                group = document.createElement('div');
-                group.className = 'xp-badge-group';
-                mediaBox.appendChild(group);
-            }
+            applyCardWatchedUI(card);
 
             if (img.complete && img.naturalWidth > 0) {
                 const initOrient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
-                applyCardBadges(card, group, { orient: initOrient, isAi: info.isAi });
+                applyCardMeta(card, { orient: initOrient, isAi: info.isAi });
             } else {
                 img.loading = 'eager';
-                applyCardBadges(card, group, { orient: '', isAi: info.isAi });
+                applyCardMeta(card, { orient: '', isAi: info.isAi });
                 detectImageOrient(info.poster || img.src).then((imgOrient) => {
                     if (!card.dataset.xpOrient && imgOrient) {
-                        applyCardBadges(card, group, { orient: imgOrient, isAi: info.isAi });
+                        applyCardMeta(card, { orient: imgOrient, isAi: info.isAi });
                     }
                 });
             }
 
-            enqueueVideoProbe({ card, group, info });
+            enqueueVideoProbe({ card, info });
 
             // 點一下封面開始有聲預覽，再點一下直接進入抖音模式並從該部開始
             const onCoverClick = (e) => {
@@ -1560,9 +1792,8 @@
 
                 const activeWrap = mediaBox.querySelector('.xp-inline-preview');
                 if (!activeWrap) {
-                    openInlineCardPreview(mediaBox, info, 'click');
+                    openInlineCardPreview(card, mediaBox, info, 'click');
                 } else {
-                    // 更新最新偵測到的方向與 AI 狀態再進抖音模式
                     const startItem = Object.assign({}, info, {
                         orient: card.dataset.xpOrient || info.orient,
                         isAi: card.dataset.xpAi === '1' || info.isAi,
@@ -1577,13 +1808,12 @@
                 mediaBox.addEventListener('click', onCoverClick, true);
             }
 
-            // 電腦滑鼠懸停自動預覽（避開手機觸控模擬的 mouseenter）
             let hoverTimer = null;
             mediaBox.addEventListener('mouseenter', () => {
                 if (Date.now() - lastTouchTs < 800) return;
                 hoverTimer = setTimeout(() => {
                     if (!mediaBox.querySelector('.xp-inline-preview')) {
-                        openInlineCardPreview(mediaBox, info, 'hover');
+                        openInlineCardPreview(card, mediaBox, info, 'hover');
                     }
                 }, 420);
             });
@@ -1752,11 +1982,12 @@
         }
     }
 
-    // ==================== 7. 抖音模式（封面＋進度條＋橫滑快轉可上下調範圍＋指定起始影片） ====================
+    // ==================== 7. 抖音模式（已看過篩選＋橫滑快轉可上下調範圍＋指定起始影片） ====================
     function passFeedFilters(item) {
         if (cfg.aiFilter === 'only' && !item.isAi) return false;
         if (cfg.aiFilter === 'exclude' && item.isAi) return false;
         if (cfg.orientFilter !== 'all' && item.orient && item.orient !== cfg.orientFilter) return false;
+        if (cfg.watchedMode === 'hide' && isWatchedUrl(item.url)) return false;
         return true;
     }
 
@@ -1835,6 +2066,7 @@
         overlay.innerHTML = `
             <div id="xp-feed-topbar">
                 <button type="button" id="xp-feed-close" class="xp-fbtn">✕ 退出</button>
+                <button type="button" id="xp-feed-watched-btn" class="xp-fbtn ${cfg.watchedMode === 'hide' ? 'active' : (cfg.watchedMode === 'dim' ? 'ok-active' : '')}">${getWatchedLabel()}</button>
                 <button type="button" id="xp-feed-ai-btn" class="xp-fbtn ${cfg.aiFilter === 'only' ? 'ai-active' : (cfg.aiFilter === 'exclude' ? 'active' : '')}">${getAiFilterLabel()}</button>
                 <button type="button" id="xp-feed-orient-btn" class="xp-fbtn ${cfg.orientFilter !== 'all' ? 'active' : ''}">${getOrientLabel()}</button>
                 <button type="button" id="xp-feed-drawer-btn" class="xp-fbtn">☰ 選集</button>
@@ -1894,6 +2126,7 @@
         const titleEl = overlay.querySelector('#xp-feed-title');
         const rangeEl = overlay.querySelector('#xp-feed-range');
         const timeEl = overlay.querySelector('#xp-feed-time');
+        const watchedBtn = overlay.querySelector('#xp-feed-watched-btn');
         const aiBtn = overlay.querySelector('#xp-feed-ai-btn');
         const orientBtn = overlay.querySelector('#xp-feed-orient-btn');
         const seekPreviewBox = overlay.querySelector('#xp-seek-preview');
@@ -1970,6 +2203,7 @@
                 return;
             }
             const parts = [];
+            if (isWatchedUrl(item.url)) parts.push('✓ 已看過');
             if (item.isAi) parts.push('🤖 AI 影片');
             if (item.orient === 'portrait') parts.push('📱 豎屏');
             else if (item.orient === 'landscape') parts.push('📺 橫屏');
@@ -2035,6 +2269,8 @@
             video.addEventListener('playing', () => {
                 if (statusEl) statusEl.style.display = 'none';
                 if (posterEl) posterEl.style.opacity = '0';
+                markAsWatched(item.url);
+                if (idx === feedIndex) syncBottomDock(item);
             });
             video.addEventListener('waiting', () => {
                 if (idx === feedIndex && statusEl) {
@@ -2085,13 +2321,15 @@
 
             for (let idx = existingCount; idx < feedItems.length; idx++) {
                 const item = feedItems[idx];
+                const watched = isWatchedUrl(item.url);
                 const cell = document.createElement('div');
-                cell.className = `xp-drawer-item ${idx === feedIndex ? 'active' : ''}`;
+                cell.className = `xp-drawer-item ${idx === feedIndex ? 'active' : ''}${watched ? ' watched' : ''}`;
                 cell.innerHTML = `
                     <div class="xp-drawer-thumb">
                         ${item.poster ? `<img referrerpolicy="no-referrer" src="${item.poster}" loading="lazy" alt="" />` : ''}
                         <span class="xp-drawer-idx">#${idx + 1}</span>
                         <div class="xp-drawer-tags">
+                            ${watched ? '<span class="xp-badge watched">✓</span>' : ''}
                             ${item.isAi ? '<span class="xp-badge ai">AI</span>' : ''}
                             ${item.orient ? `<span class="xp-badge ${item.orient === 'portrait' ? 'portrait' : ''}">${item.orient === 'portrait' ? '豎' : '橫'}</span>` : ''}
                         </div>
@@ -2423,6 +2661,15 @@
             if (item?.url) window.open(item.url, '_blank', 'noopener');
         });
 
+        watchedBtn.addEventListener('click', () => {
+            const seq = ['mark', 'dim', 'hide'];
+            cfg.watchedMode = seq[(seq.indexOf(cfg.watchedMode) + 1) % seq.length];
+            saveCfg();
+            applyRootFlags();
+            showHud(`已看過設定：${getWatchedLabel()}`, 1000);
+            rebuildFeedList(null);
+        });
+
         aiBtn.addEventListener('click', () => {
             const seq = ['all', 'only', 'exclude'];
             cfg.aiFilter = seq[(seq.indexOf(cfg.aiFilter) + 1) % seq.length];
@@ -2510,7 +2757,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.4</span>
+                <span>⚡ Xpink 增強 v1.5</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -2521,6 +2768,8 @@
                 <div class="xp-grid-2">
                     <button type="button" id="xp-btn-ai" class="xp-btn ${cfg.aiFilter === 'only' ? 'ai-on' : (cfg.aiFilter === 'exclude' ? 'on' : '')}">${getAiFilterLabel()}</button>
                     <button type="button" id="xp-btn-orient" class="xp-btn ${cfg.orientFilter !== 'all' ? 'on' : ''}">${getOrientLabel()}</button>
+                    <button type="button" id="xp-btn-watched" class="xp-btn ${cfg.watchedMode === 'hide' ? 'on' : (cfg.watchedMode === 'dim' ? 'ok-on' : '')}">${getWatchedLabel()}</button>
+                    <button type="button" id="xp-btn-clear-watched" class="xp-btn">🗑 清除已看</button>
                     <button type="button" id="xp-btn-inf" class="xp-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
                     <button type="button" id="xp-btn-ads" class="xp-btn ${cfg.blockAds ? 'on' : ''}">🛡️ 去廣告</button>
                 </div>
@@ -2571,6 +2820,16 @@
             applyRootFlags();
             showToast(`方向篩選：${getOrientLabel()}`);
         });
+
+        panel.querySelector('#xp-btn-watched').addEventListener('click', () => {
+            const seq = ['mark', 'dim', 'hide'];
+            cfg.watchedMode = seq[(seq.indexOf(cfg.watchedMode) + 1) % seq.length];
+            saveCfg();
+            applyRootFlags();
+            showToast(`已看過設定：${getWatchedLabel()}`);
+        });
+
+        panel.querySelector('#xp-btn-clear-watched').addEventListener('click', clearAllWatched);
 
         panel.querySelector('#xp-btn-inf').addEventListener('click', (e) => {
             cfg.infiniteScroll = !cfg.infiniteScroll;
