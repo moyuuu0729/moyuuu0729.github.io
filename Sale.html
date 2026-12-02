@@ -1,9 +1,10 @@
+```html
 <!DOCTYPE html>
 <html lang="zh-Hant-TW">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>省錢雷達 Ultra v3｜AI 全網實查驗證與優惠分享站</title>
+    <title>省錢雷達 Ultra v4｜獨立自架網站完全版</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Lucide Icons -->
@@ -39,12 +40,12 @@
             0% { opacity: 0; transform: translateY(10px) scale(0.98); }
             100% { opacity: 1; transform: translateY(0) scale(1); }
         }
-        .animate-card-in { animation: cardPopIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .animate-card-in { animation: cardPopIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
         @keyframes modalIn {
             0% { opacity: 0; transform: scale(0.96); }
             100% { opacity: 1; transform: scale(1); }
         }
-        .animate-modal { animation: modalIn 0.2s ease-out forwards; }
+        .animate-modal { animation: modalIn 0.18s ease-out forwards; }
         @keyframes pulseGlow {
             0%, 100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.35); }
             50% { box-shadow: 0 0 0 5px rgba(99, 102, 241, 0); }
@@ -57,8 +58,8 @@
     <!-- ==================== 1. 頂部控制中樞 (Hero Command Bar) ==================== -->
     <header class="bg-white border-b border-slate-200/90 shadow-2xs relative z-30">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 space-y-3.5">
-            
-            <!-- 上排：品牌 Logo、統計膠囊、批量驗證與管理操作 -->
+
+            <!-- 上排：品牌 Logo、統計膠囊、API 設定快捷鍵與管理員按鈕 -->
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex flex-wrap items-center gap-3 sm:gap-4">
                     <div class="flex items-center gap-2.5">
@@ -68,24 +69,24 @@
                         <div>
                             <h1 class="text-lg sm:text-xl font-black text-slate-900 tracking-tight flex items-center gap-1.5">
                                 <span>省錢雷達</span>
-                                <span class="px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white rounded-md shadow-xs">Ultra v3</span>
+                                <span class="px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white rounded-md shadow-xs">Ultra v4</span>
                             </h1>
-                            <p class="text-[11px] text-slate-500 font-medium hidden sm:block">高清品牌圖示・AI 聯網實查驗證・LINE/PNG 圖卡分享・全網補漏掃描</p>
+                            <p class="text-[11px] text-slate-500 font-medium hidden sm:block">獨立自架完全版・AI 實查驗證・30 大品牌高清圖示・LINE/PNG 圖卡分享</p>
                         </div>
                     </div>
 
-                    <!-- 即時數字膠囊 -->
+                    <!-- 即時狀態統計膠囊 -->
                     <div class="flex items-center gap-2 bg-slate-100/90 border border-slate-200/80 px-3 py-1.5 rounded-full text-xs">
-                        <span class="flex items-center gap-1 text-emerald-700 font-semibold" title="已驗證有效">
+                        <span class="flex items-center gap-1 text-emerald-700 font-semibold" title="AI 實查有效">
                             <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                            已驗證 <strong id="stat-verified" class="font-extrabold">0</strong>
+                            有效 <strong id="stat-verified" class="font-extrabold">0</strong>
                         </span>
                         <span class="text-slate-300">|</span>
                         <span class="flex items-center gap-1 text-amber-700 font-semibold" title="待查證">
-                            待查證 <strong id="stat-unverified" class="font-extrabold">0</strong>
+                            待查 <strong id="stat-unverified" class="font-extrabold">0</strong>
                         </span>
                         <span class="text-slate-300 hidden sm:inline">|</span>
-                        <span class="hidden sm:flex items-center gap-1 text-rose-600 font-semibold" title="異常或已失效">
+                        <span class="hidden sm:flex items-center gap-1 text-rose-600 font-semibold" title="已失效或回報異常">
                             異常 <strong id="stat-invalid" class="font-extrabold">0</strong>
                         </span>
                     </div>
@@ -93,17 +94,21 @@
 
                 <!-- 右側操作按鈕 -->
                 <div class="flex flex-wrap items-center gap-2">
+                    <!-- 一鍵開啟 API 設定狀態按鈕 -->
+                    <button onclick="openApiSettingsShortcut()" id="btn-api-status" class="px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer" title="設定 Gemini API Key 或代理網址">
+                        <!-- JS 動態更新 -->
+                    </button>
+
                     <button onclick="startBatchVerify()" id="btn-batch-verify" class="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer" title="使用 AI 聯網批量查核待驗證優惠">
                         <i data-lucide="shield-check" class="w-4 h-4"></i>
-                        <span class="hidden md:inline">批量驗證有效狀態</span>
-                        <span class="md:hidden">批量驗證</span>
+                        <span class="hidden md:inline">批量驗證</span>
                     </button>
 
                     <button onclick="handleAdminButtonClick()" id="admin-status-btn" class="px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
                         <!-- JS 動態更新 -->
                     </button>
 
-                    <button onclick="openBackupModal()" class="p-2 sm:px-3 sm:py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer" title="設定與備份">
+                    <button onclick="openBackupModal()" class="p-2 sm:px-3 sm:py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer" title="資料備份與還原">
                         <i data-lucide="database" class="w-4 h-4 text-slate-500"></i>
                         <span class="hidden sm:inline">備份</span>
                     </button>
@@ -120,9 +125,28 @@
             <div id="honest-banner" class="hidden bg-amber-50 border border-amber-200/90 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
                 <div class="flex items-center gap-2">
                     <i data-lucide="info" class="w-4 h-4 text-amber-600 shrink-0"></i>
-                    <span>目前包含 <strong>內建示範範本（待查證）</strong>。建議點擊下方「⚡ 一鍵全網透徹掃描」抓取當下真實優惠，或點「🛡️ 批量驗證」即時聯網查核！</span>
+                    <span>目前包含 <strong>12 筆內建台灣示範範本（待查證）</strong>。請先設定 API Key 或代理網址，再點「⚡ 一鍵全網透徹掃描」抓取當下真實優惠！</span>
                 </div>
                 <button onclick="dismissBanner()" class="text-amber-700 hover:text-amber-900 font-bold text-[11px] underline shrink-0 cursor-pointer">我知道了</button>
+            </div>
+
+            <!-- 錯誤診斷警告橫幅（發生 400/401/403/404/429/CORS 時顯示明確原因） -->
+            <div id="api-error-banner" class="hidden bg-rose-50 border border-rose-300 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-900">
+                <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                    <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-600 shrink-0 mt-0.5"></i>
+                    <div class="space-y-0.5 min-w-0">
+                        <div class="font-extrabold text-rose-800" id="api-error-title">API 連線發生錯誤</div>
+                        <div class="text-rose-700 break-words leading-relaxed" id="api-error-desc"></div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button onclick="openApiSettingsShortcut()" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition cursor-pointer">
+                        立即前往 API 設定
+                    </button>
+                    <button onclick="hideErrorBanner()" class="p-1.5 text-rose-400 hover:text-rose-700 cursor-pointer">
+                        <i data-lucide="x" class="w-4 h-4"></i>
+                    </button>
+                </div>
             </div>
 
             <!-- 中央核心操作列：指定品牌／關鍵字漏網補掃 + 一鍵全網透徹掃描 -->
@@ -130,8 +154,8 @@
                 <div class="flex flex-col md:flex-row gap-2.5">
                     <div class="relative flex-grow flex items-center">
                         <i data-lucide="crosshair" class="w-4 h-4 text-indigo-300 absolute left-3.5 pointer-events-none"></i>
-                        <input type="text" id="ai-keyword-input" 
-                            placeholder="🎯 沒看到想找的優惠？輸入品牌或關鍵字，AI 聯網實查補漏（例：麥當勞最新優惠、必勝客隱藏代碼）..." 
+                        <input type="text" id="ai-keyword-input"
+                            placeholder="🎯 輸入品牌或關鍵字，AI 聯網實查補漏（例：麥當勞最新優惠、必勝客隱藏代碼、Uber Eats）..."
                             onkeydown="if(event.key==='Enter') startKeywordScan()"
                             class="w-full pl-10 pr-28 py-2.5 sm:py-3 bg-white/10 border border-white/15 rounded-xl text-sm text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/60 focus:bg-white/15 transition">
                         <button onclick="startKeywordScan()" id="btn-keyword-scan" class="absolute right-1.5 px-3.5 py-1.5 sm:py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 active:scale-95 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
@@ -165,14 +189,15 @@
                     <div id="scan-spinner" class="w-4 h-4 border-2 border-orange-400 border-t-transparent rounded-full animate-spin"></div>
                     <span id="scan-headline" class="text-xs sm:text-sm font-bold text-white">正在啟動 AI 聯網作業...</span>
                     <span id="scan-percent-badge" class="px-2 py-0.5 rounded-full bg-indigo-500/30 border border-indigo-400/40 text-[11px] font-mono font-bold text-indigo-200">0%</span>
+                    <span id="scan-elapsed" class="text-[11px] font-mono text-slate-300 hidden sm:inline">0.0s</span>
                 </div>
                 <div class="flex items-center gap-2">
                     <button onclick="toggleScanLogs()" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium text-slate-200 transition flex items-center gap-1 cursor-pointer">
                         <i data-lucide="terminal" class="w-3 h-3"></i>
-                        <span id="toggle-log-text">展開日誌</span>
+                        <span id="toggle-log-text">展開除錯日誌</span>
                     </button>
                     <button onclick="stopActiveScan()" id="btn-stop-scan" class="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 border border-rose-400/40 text-[11px] font-bold text-rose-200 transition flex items-center gap-1 cursor-pointer">
-                        <i data-lucide="square" class="w-3 h-3 fill-current"></i> 停止作業
+                        <i data-lucide="square" class="w-3 h-3 fill-current"></i> 停止
                     </button>
                     <button onclick="hideScanDashboard()" id="btn-close-dashboard" class="hidden px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white transition cursor-pointer">
                         收合
@@ -183,30 +208,27 @@
                 <div id="scan-progress-bar" class="h-full bg-gradient-to-r from-orange-400 via-rose-500 to-emerald-400 transition-all duration-500" style="width: 5%"></div>
             </div>
             <div id="scan-waves-grid" class="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-0.5"></div>
-            <div id="scan-log-panel" class="hidden bg-slate-950/80 border border-white/10 rounded-xl p-3 font-mono text-[11px] text-slate-300 max-h-32 overflow-y-auto space-y-1"></div>
+            <div id="scan-log-panel" class="hidden bg-slate-950/90 border border-white/10 rounded-xl p-3 font-mono text-[11px] text-slate-300 max-h-44 overflow-y-auto space-y-1"></div>
         </div>
     </div>
 
     <!-- ==================== 3. Sticky 固定導覽與極速篩選系統 ==================== -->
     <nav class="sticky top-0 z-20 bg-surface/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 space-y-2.5">
-            
             <!-- 第 1 層：大分類分頁列 -->
             <div id="category-tabs" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
 
             <!-- 第 2 層：驗證狀態快篩 + 四大優惠類型 + 本地搜尋 + 排序 + 視圖切換 -->
             <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <!-- 驗證狀態快篩 -->
                     <div id="verify-filter-chips" class="flex items-center gap-1 pr-2 mr-1 border-r border-slate-200 overflow-x-auto no-scrollbar"></div>
-                    <!-- 四大優惠類型 -->
                     <div id="promo-type-chips" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
                     <div class="relative flex-grow sm:flex-grow-0 sm:w-44">
                         <i data-lucide="filter" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-                        <input type="text" id="local-filter-input" placeholder="快篩品牌/內容/代碼..." 
+                        <input type="text" id="local-filter-input" placeholder="快篩品牌/內容/代碼..."
                             class="w-full pl-8 pr-7 py-1.5 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition">
                         <button id="clear-local-filter" onclick="clearLocalFilter()" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer">
                             <i data-lucide="x-circle" class="w-3.5 h-3.5"></i>
@@ -234,7 +256,7 @@
                 </div>
             </div>
 
-            <!-- 第 3 層：動態熱門品牌快選列（含高清小 Logo） -->
+            <!-- 第 3 層：動態熱門品牌快選列 -->
             <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5">
                 <span class="text-[11px] font-bold text-slate-400 shrink-0">品牌快選：</span>
                 <div id="brand-quick-bar" class="flex items-center gap-1.5"></div>
@@ -268,23 +290,56 @@
     <!-- 頁尾 -->
     <footer class="bg-white border-t border-slate-200/80 py-5 mt-8">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-400">
-            <p>省錢雷達 Ultra v3｜所有優惠與驗證狀態皆保存於您的本機瀏覽器中，支援一鍵匯出 JSON 備份。</p>
+            <p>省錢雷達 Ultra v4｜獨立自架靜態網站完全版・所有優惠與 API 設定皆安全保存於本機瀏覽器中。</p>
             <p>實際折扣與條件請以各品牌官方 APP、門市或外送平台結帳顯示為準。</p>
         </div>
     </footer>
 
-    <!-- ==================== Modal 1: 優惠詳情抽屜（含 72px 高清 Logo、AI 驗證報告、期間時間軸與分享） ==================== -->
+    <!-- ==================== Modal 0: 未設定 API 引導提示視窗 ==================== -->
+    <div id="api-guide-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-modal">
+            <div class="px-6 py-5 bg-gradient-to-r from-indigo-600 to-violet-600 text-white flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+                        <i data-lucide="key-round" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base font-extrabold">尚未設定 AI 掃描金鑰</h3>
+                        <p class="text-[11px] text-indigo-100">自架網站需設定 Gemini API Key 或代理網址</p>
+                    </div>
+                </div>
+                <button onclick="closeModal('api-guide-modal')" class="text-white/70 hover:text-white p-1 cursor-pointer">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <div class="p-6 space-y-4 text-xs text-slate-600 leading-relaxed">
+                <p>為了避免金鑰寫死在網頁中造成外洩，本系統採用<strong>瀏覽器本機儲存</strong>或<strong>後端代理 Proxy</strong> 模式：</p>
+                <ul class="space-y-1.5 bg-slate-50 p-3.5 rounded-2xl border border-slate-200/80">
+                    <li>🔑 <strong>直連模式</strong>：前往 Google AI Studio 免費取得 API Key，填入管理員設定（僅存於您的瀏覽器）。</li>
+                    <li>🌐 <strong>公開站代理模式</strong>：填入 Cloudflare Workers / Vercel 代理網址，讓所有訪客安全掃描。</li>
+                </ul>
+                <div class="flex flex-col gap-2 pt-1">
+                    <button onclick="closeModal('api-guide-modal'); openApiSettingsShortcut()" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+                        ⚙️ 立即前往 API 設定中心（需管理員密碼，預設 8888）
+                    </button>
+                    <button onclick="continueWithPreviewFallback()" class="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer">
+                        🧪 我正在預覽環境測試，嘗試免金鑰直接掃描
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== Modal 1: 優惠詳情抽屜 ==================== -->
     <div id="detail-modal" class="fixed inset-0 z-50 hidden items-center justify-center sm:justify-end bg-slate-900/55 backdrop-blur-xs">
         <div class="bg-white w-full sm:w-[500px] h-full max-h-[94vh] sm:max-h-full rounded-t-3xl sm:rounded-none sm:rounded-l-3xl shadow-2xl flex flex-col overflow-hidden animate-modal mt-auto sm:mt-0">
-            <div id="detail-banner" class="relative px-6 py-5 border-b border-slate-100 flex items-center justify-between gap-3">
-                <!-- JS 動態填入含 72px Logo 與品牌色漸層 -->
-            </div>
+            <div id="detail-banner" class="relative px-6 py-5 border-b border-slate-100 flex items-center justify-between gap-3"></div>
             <div class="p-6 overflow-y-auto flex-grow space-y-5" id="detail-content"></div>
             <div class="px-6 py-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2" id="detail-footer"></div>
         </div>
     </div>
 
-    <!-- ==================== Modal 2: 全方位分享彈窗（LINE / 純文字 / PNG 圖卡 / 社群） ==================== -->
+    <!-- ==================== Modal 2: 全方位分享彈窗 ==================== -->
     <div id="share-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
         <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden animate-modal">
             <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
@@ -297,7 +352,6 @@
                 </button>
             </div>
             <div class="p-5 sm:p-6 overflow-y-auto space-y-5">
-                <!-- 1. 精美 Canvas 優惠圖卡預覽與下載 -->
                 <div class="space-y-2">
                     <div class="flex items-center justify-between">
                         <span class="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
@@ -312,7 +366,6 @@
                     </div>
                 </div>
 
-                <!-- 2. 一鍵社群分享列（LINE / 原生分享 / FB / Threads / X） -->
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <button onclick="shareToLine()" class="col-span-2 py-2.5 px-4 rounded-xl bg-[#06C755] hover:brightness-105 active:scale-95 text-white font-extrabold text-xs transition flex items-center justify-center gap-2 shadow-sm cursor-pointer">
                         <i data-lucide="message-circle" class="w-4 h-4 fill-current"></i>
@@ -332,7 +385,6 @@
                     <button onclick="shareToSocial('x')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold transition cursor-pointer">X (Twitter)</button>
                 </div>
 
-                <!-- 3. 完整文字模板預覽 -->
                 <div class="space-y-1.5">
                     <label class="text-xs font-bold text-slate-500">純文字分享內容預覽（適合貼到群組）</label>
                     <textarea id="share-text-preview" rows="5" readonly class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed focus:outline-none"></textarea>
@@ -351,7 +403,7 @@
                     </div>
                     <div>
                         <h3 class="text-base font-extrabold">管理員密碼解鎖</h3>
-                        <p class="text-[11px] text-slate-300">防止陌生人隨意新增、修改或刪除資料</p>
+                        <p class="text-[11px] text-slate-300">保護 API 設定與資料編輯權限</p>
                     </div>
                 </div>
                 <button onclick="closeModal('auth-modal')" class="text-slate-400 hover:text-white p-1 cursor-pointer">
@@ -369,29 +421,107 @@
                     驗證並解鎖
                 </button>
                 <p class="text-[11px] text-slate-400 text-center">
-                    預設測試密碼：<strong class="font-mono text-slate-600">8888</strong>（解鎖後可隨時修改）
+                    預設密碼：<strong class="font-mono text-slate-600">8888</strong>（解鎖後可隨時修改）
                 </p>
             </form>
         </div>
     </div>
 
-    <!-- ==================== Modal 4: 管理員控制台 ==================== -->
+    <!-- ==================== Modal 4: 管理員控制台 & 獨立自架 API 設定中心 ==================== -->
     <div id="admin-settings-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-        <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-modal">
-            <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/70">
+        <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden animate-modal">
+            <div class="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-emerald-50/70 shrink-0">
                 <h3 class="text-base font-extrabold text-emerald-900 flex items-center gap-2">
-                    <i data-lucide="unlock" class="w-4 h-4 text-emerald-600"></i>
-                    <span>管理員控制台（已解鎖）</span>
+                    <i data-lucide="sliders-horizontal" class="w-4 h-4 text-emerald-600"></i>
+                    <span>管理員控制台 &amp; API 設定中心</span>
                 </h3>
                 <button onclick="closeModal('admin-settings-modal')" class="text-slate-400 hover:text-slate-600 p-1 cursor-pointer">
                     <i data-lucide="x" class="w-5 h-5"></i>
                 </button>
             </div>
-            <div class="p-6 space-y-4">
+
+            <div class="p-6 overflow-y-auto space-y-5">
+                <!-- 區塊 A：獨立自架 API 設定中心 -->
+                <div class="bg-indigo-50/60 p-4 rounded-2xl border border-indigo-200/80 space-y-3.5">
+                    <div class="flex items-center justify-between">
+                        <h4 class="text-sm font-extrabold text-indigo-950 flex items-center gap-1.5">
+                            <i data-lucide="cpu" class="w-4 h-4 text-indigo-600"></i> AI 連線模式與模型設定
+                        </h4>
+                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">僅存本機不外洩</span>
+                    </div>
+
+                    <!-- 連線模式選擇 -->
+                    <div class="grid grid-cols-3 gap-1.5 bg-white p-1 rounded-xl border border-indigo-200/70 text-xs font-bold">
+                        <button type="button" onclick="selectApiMode('direct')" id="mode-btn-direct" class="py-1.5 rounded-lg transition cursor-pointer">🔑 直連 API</button>
+                        <button type="button" onclick="selectApiMode('proxy')" id="mode-btn-proxy" class="py-1.5 rounded-lg transition cursor-pointer">🌐 公開代理</button>
+                        <button type="button" onclick="selectApiMode('preview')" id="mode-btn-preview" class="py-1.5 rounded-lg transition cursor-pointer">🧪 預覽免金鑰</button>
+                    </div>
+
+                    <!-- 模式 1：直連 Gemini API Key -->
+                    <div id="api-direct-box" class="space-y-1.5">
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-bold text-slate-700">Gemini API Key</label>
+                            <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="text-[11px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5">
+                                免費取得金鑰 <i data-lucide="external-link" class="w-3 h-3"></i>
+                            </a>
+                        </div>
+                        <div class="relative">
+                            <input type="password" id="cfg-api-key" placeholder="貼上 AIza... 開頭的 Gemini API Key"
+                                class="w-full pl-3.5 pr-10 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:border-indigo-500">
+                            <button type="button" onclick="toggleApiKeyVisibility()" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer" title="顯示/隱藏金鑰">
+                                <i data-lucide="eye" id="api-key-eye-icon" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 模式 2：公開站後端代理 Proxy URL -->
+                    <div id="api-proxy-box" class="hidden space-y-1.5">
+                        <label class="text-xs font-bold text-slate-700">自架後端代理網址 (Cloudflare Worker / Vercel)</label>
+                        <input type="url" id="cfg-proxy-url" placeholder="https://your-worker.your-name.workers.dev"
+                            class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:border-indigo-500">
+                        <p class="text-[11px] text-slate-500 leading-relaxed">前端將把請求（含 <code>model</code> 與 <code>payload</code>）POST 至此網址，由後端補上 API Key 轉發給 Google，訪客可安全掃描。</p>
+                    </div>
+
+                    <!-- 模式 3：預覽免金鑰說明 -->
+                    <div id="api-preview-box" class="hidden bg-white p-3 rounded-xl border border-indigo-100 text-[11px] text-slate-600 leading-relaxed">
+                        此模式會以空金鑰呼叫 Gemini API，僅適用於支援自動注入金鑰的預覽環境。若部署於 GitHub Pages / Vercel 請改用「直連 API」或「公開代理」。
+                    </div>
+
+                    <!-- 模型設定 -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 mb-1">AI 模型選擇</label>
+                            <select id="cfg-model-select" onchange="onModelSelectChange()" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold focus:outline-none focus:border-indigo-500">
+                                <option value="gemini-2.5-flash">gemini-2.5-flash (推薦)</option>
+                                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                                <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                                <option value="custom">✏️ 自訂模型名稱...</option>
+                            </select>
+                        </div>
+                        <div id="cfg-custom-model-wrap" class="hidden">
+                            <label class="block text-xs font-bold text-slate-700 mb-1">自訂模型名稱</label>
+                            <input type="text" id="cfg-custom-model" placeholder="例：gemini-2.5-flash-lite"
+                                class="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:border-indigo-500">
+                        </div>
+                    </div>
+
+                    <!-- 儲存 + 一鍵測試連線 -->
+                    <div class="flex flex-wrap items-center gap-2 pt-1">
+                        <button type="button" onclick="saveApiConfig()" class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer">
+                            💾 儲存 API 設定
+                        </button>
+                        <button type="button" onclick="testApiConnection()" id="btn-test-api" class="flex-1 py-2 px-3 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-300 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer">
+                            <i data-lucide="activity" class="w-3.5 h-3.5"></i> 一鍵測試連線
+                        </button>
+                    </div>
+                    <div id="api-test-result" class="hidden p-2.5 rounded-xl text-xs font-semibold leading-relaxed"></div>
+                </div>
+
+                <!-- 區塊 B：權限與清理 -->
                 <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200/80 flex items-center justify-between gap-3">
                     <div>
-                        <h4 class="text-sm font-bold text-slate-800">允許訪客執行 AI 全網掃描</h4>
-                        <p class="text-xs text-slate-500 mt-0.5">關閉後，訪客必須輸入密碼才能觸發掃描入庫。</p>
+                        <h4 class="text-sm font-bold text-slate-800">允許訪客執行 AI 掃描與驗證</h4>
+                        <p class="text-xs text-slate-500 mt-0.5">關閉後，訪客必須輸入管理員密碼才能觸發掃描。</p>
                     </div>
                     <label class="relative inline-flex items-center cursor-pointer shrink-0">
                         <input type="checkbox" id="toggle-guest-scan" onchange="saveGuestScanSetting()" class="sr-only peer">
@@ -402,19 +532,22 @@
                 <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200/80 flex items-center justify-between gap-3">
                     <div>
                         <h4 class="text-sm font-bold text-slate-800">一鍵清理已失效／過期優惠</h4>
-                        <p class="text-xs text-slate-500 mt-0.5">移除所有超過結束日或驗證為無效的優惠。</p>
+                        <p class="text-xs text-slate-500 mt-0.5">移除所有超過結束日或驗證為已失效的優惠。</p>
                     </div>
                     <button onclick="purgeInvalidAndExpired()" class="px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold transition cursor-pointer shrink-0">
                         立即清理
                     </button>
                 </div>
 
+                <!-- 區塊 C：修改管理員密碼 -->
                 <form onsubmit="handleChangePassword(event)" class="bg-slate-50 p-4 rounded-2xl border border-slate-200/80 space-y-2.5">
                     <h4 class="text-sm font-bold text-slate-800">修改管理員密碼</h4>
-                    <input type="password" id="new-pwd-1" required minlength="4" placeholder="輸入新密碼（至少 4 碼）"
-                        class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-indigo-500">
-                    <input type="password" id="new-pwd-2" required minlength="4" placeholder="再次確認新密碼"
-                        class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-indigo-500">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input type="password" id="new-pwd-1" required minlength="4" placeholder="輸入新密碼（至少 4 碼）"
+                            class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-indigo-500">
+                        <input type="password" id="new-pwd-2" required minlength="4" placeholder="再次確認新密碼"
+                            class="w-full px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-indigo-500">
+                    </div>
                     <button type="submit" class="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer">
                         更新密碼
                     </button>
@@ -518,7 +651,7 @@
 
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">📦 優惠包含內容 / 品項清單 <span class="text-rose-500">*</span></label>
-                    <textarea id="f-contents" rows="3" required placeholder="咔啦脆雞 × 2&#10;原味蛋撻 × 2&#10;冰無糖綠茶(小) × 1"
+                    <textarea id="f-contents" rows="3" required placeholder="每行一項，例如：&#10;咔啦脆雞 × 2&#10;原味蛋撻 × 2&#10;冰無糖綠茶(小) × 1"
                         class="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-indigo-500 focus:bg-white"></textarea>
                 </div>
 
@@ -605,50 +738,48 @@
 
     <!-- ==================== 核心 JavaScript ==================== -->
     <script>
-        const STORAGE_KEY = 'promo_radar_ultra_v3_data';
-        const SETTINGS_KEY = 'promo_radar_ultra_v3_settings';
-        const apiKey = ""; // Canvas 環境自動注入
+        const STORAGE_KEY = 'promo_radar_ultra_v4_data';
+        const SETTINGS_KEY = 'promo_radar_ultra_v4_settings';
 
         function hashPwd(str) {
             let h = 5381;
-            const s = 'ULTRA_V3_SALT_' + str + '_TW2026';
+            const s = 'ULTRA_V4_SALT_' + str + '_TW2026';
             for (let i = 0; i < s.length; i++) h = ((h << 5) + h) + s.charCodeAt(i);
-            return 'u3_' + Math.abs(h).toString(16);
+            return 'u4_' + Math.abs(h).toString(16);
         }
 
-        // ==================== 1. 超高解析度品牌視覺資產庫 (BRAND_ASSETS) ====================
-        // 包含精準品牌色、雙色/三色條紋樣式與高清 SVG 備援參數
+        // ==================== 1. 30 個台灣常見品牌超高解析度視覺資產庫 (BRAND_ASSETS) ====================
         const BRAND_ASSETS = [
             { keys: ['7-eleven', '7-11', '統一超商'], domain: '7-11.com.tw', hex1: '#F58220', hex2: '#008060', hex3: '#EE2526', textHex: '#FFFFFF', bar: 'from-[#F58220] via-[#EE2526] to-[#008060]', short: '7-11', style: 'tri' },
             { keys: ['全家', 'familymart'], domain: 'family.com.tw', hex1: '#0095D9', hex2: '#00A651', hex3: '#FFFFFF', textHex: '#FFFFFF', bar: 'from-[#0095D9] to-[#00A651]', short: '全家', style: 'dual' },
             { keys: ['萊爾富', 'hi-life', 'hilife'], domain: 'hilife.com.tw', hex1: '#E60012', hex2: '#F39800', textHex: '#FFFFFF', bar: 'from-[#E60012] to-[#F39800]', short: '萊爾富', style: 'dual' },
             { keys: ['ok超商', 'okmart', 'ok'], domain: 'okmart.com.tw', hex1: '#D7000F', hex2: '#FF7F00', textHex: '#FFFFFF', bar: 'from-[#D7000F] to-[#FF7F00]', short: 'OK', style: 'solid' },
-            { keys: ['麥當勞', 'mcdonald'], domain: 'mcdonalds.com.tw', hex1: '#DA291C', hex2: '#FFC72C', textHex: '#FFC72C', bar: 'from-[#DA291C] to-[#FFC72C]', short: 'M', style: 'mcd' },
+            { keys: ['麥當勞', 'mcdonald'], domain: 'mcdonalds.com.tw', hex1: '#DA291C', hex2: '#FFC72C', textHex: '#FFC72C', bar: 'from-[#DA291C] to-[#FFC72C]', short: 'M', style: 'solid' },
             { keys: ['肯德基', 'kfc'], domain: 'kfcclub.com.tw', hex1: '#E4002B', hex2: '#FFFFFF', textHex: '#FFFFFF', bar: 'from-[#E4002B] to-[#991B1B]', short: 'KFC', style: 'stripe' },
-            { keys: ['必勝客', 'pizza hut', 'pizzahut'], domain: 'pizzahut.com.tw', hex1: '#EE3124', hex2: '#1F2937', textHex: '#FFFFFF', bar: 'from-[#EE3124] to-[#B91C1C]', short: '必勝客', style: 'solid' },
-            { keys: ['達美樂', 'domino'], domain: 'dominos.com.tw', hex1: '#006491', hex2: '#E31837', textHex: '#FFFFFF', bar: 'from-[#006491] to-[#E31837]', short: '達美樂', style: 'dual' },
             { keys: ['漢堡王', 'burger king', 'burgerking'], domain: 'burgerking.com.tw', hex1: '#F5EBDC', hex2: '#D62300', hex3: '#FF8732', textHex: '#502314', bar: 'from-[#FF8732] to-[#D62300]', short: 'BK', style: 'bk' },
             { keys: ['摩斯', 'mos'], domain: 'mos.com.tw', hex1: '#008A45', hex2: '#E60012', textHex: '#FFFFFF', bar: 'from-[#008A45] to-[#E60012]', short: 'MOS', style: 'dual' },
+            { keys: ['必勝客', 'pizza hut', 'pizzahut'], domain: 'pizzahut.com.tw', hex1: '#EE3124', hex2: '#1F2937', textHex: '#FFFFFF', bar: 'from-[#EE3124] to-[#B91C1C]', short: '必勝客', style: 'solid' },
+            { keys: ['達美樂', 'domino'], domain: 'dominos.com.tw', hex1: '#006491', hex2: '#E31837', textHex: '#FFFFFF', bar: 'from-[#006491] to-[#E31837]', short: '達美樂', style: 'dual' },
             { keys: ['頂呱呱', 'tkk'], domain: 'tkkinc.com.tw', hex1: '#E60012', hex2: '#FFD700', textHex: '#FFFFFF', bar: 'from-[#E60012] to-[#F59E0B]', short: '頂呱呱', style: 'solid' },
             { keys: ['拿坡里', 'napoli'], domain: '0800076666.com.tw', hex1: '#C8102E', hex2: '#007A33', textHex: '#FFFFFF', bar: 'from-[#C8102E] to-[#007A33]', short: '拿坡里', style: 'dual' },
-            { keys: ['uber eats', 'ubereats', 'uber'], domain: 'ubereats.com', hex1: '#142328', hex2: '#06C167', textHex: '#06C167', bar: 'from-[#142328] to-[#06C167]', short: 'Uber', style: 'uber' },
-            { keys: ['foodpanda', '熊貓', '富胖達'], domain: 'foodpanda.com.tw', hex1: '#D70F64', hex2: '#FF2B85', textHex: '#FFFFFF', bar: 'from-[#D70F64] to-[#FF2B85]', short: 'panda', style: 'solid' },
             { keys: ['星巴克', 'starbucks'], domain: 'starbucks.com.tw', hex1: '#00704A', hex2: '#004F34', textHex: '#FFFFFF', bar: 'from-[#00704A] to-[#064E3B]', short: '星巴克', style: 'circle' },
             { keys: ['路易莎', 'louisa'], domain: 'louisacoffee.co', hex1: '#F37021', hex2: '#231F20', textHex: '#FFFFFF', bar: 'from-[#F37021] to-[#9A3412]', short: '路易莎', style: 'solid' },
             { keys: ['cama', 'cama café'], domain: 'camacafe.com', hex1: '#FFCC00', hex2: '#1F2937', textHex: '#1F2937', bar: 'from-[#FFCC00] to-[#F59E0B]', short: 'cama', style: 'solid' },
             { keys: ['50嵐'], domain: '50lan.com', hex1: '#FFD100', hex2: '#005BAC', textHex: '#005BAC', bar: 'from-[#FFD100] to-[#005BAC]', short: '50嵐', style: 'solid' },
             { keys: ['迷客夏', 'milksha'], domain: 'milksha.com', hex1: '#1E5631', hex2: '#A4DE02', textHex: '#FFFFFF', bar: 'from-[#1E5631] to-[#4D7C0F]', short: '迷客夏', style: 'solid' },
-            { keys: ['麻古', 'macu'], domain: 'macutea.com.tw', hex1: '#C8102E', hex2: '#111827', textHex: '#FFFFFF', bar: 'from-[#C8102E] to-[#991B1B]', short: '麻古', style: 'solid' },
-            { keys: ['coco', '都可'], domain: 'coco-tea.com', hex1: '#FF6B00', hex2: '#FFB800', textHex: '#FFFFFF', bar: 'from-[#FF6B00] to-[#F59E0B]', short: 'CoCo', style: 'solid' },
-            { keys: ['清心', '清心福全'], domain: 'chingshin.tw', hex1: '#007A33', hex2: '#FFD100', textHex: '#FFFFFF', bar: 'from-[#007A33] to-[#15803D]', short: '清心', style: 'solid' },
             { keys: ['可不可', 'kebuke'], domain: 'kebuke.com', hex1: '#0F2537', hex2: '#C59B27', textHex: '#E5C158', bar: 'from-[#0F2537] to-[#B45309]', short: '可不可', style: 'solid' },
+            { keys: ['麻古', 'macu'], domain: 'macutea.com.tw', hex1: '#C8102E', hex2: '#111827', textHex: '#FFFFFF', bar: 'from-[#C8102E] to-[#991B1B]', short: '麻古', style: 'solid' },
+            { keys: ['龜記', 'guiji'], domain: 'guiji-group.com', hex1: '#8B4513', hex2: '#D97706', textHex: '#FEF3C7', bar: 'from-[#8B4513] to-[#D97706]', short: '龜記', style: 'circle' },
+            { keys: ['uber eats', 'ubereats', 'uber'], domain: 'ubereats.com', hex1: '#142328', hex2: '#06C167', textHex: '#06C167', bar: 'from-[#142328] to-[#06C167]', short: 'Uber', style: 'uber' },
+            { keys: ['foodpanda', '熊貓', '富胖達'], domain: 'foodpanda.com.tw', hex1: '#D70F64', hex2: '#FF2B85', textHex: '#FFFFFF', bar: 'from-[#D70F64] to-[#FF2B85]', short: 'panda', style: 'solid' },
+            { keys: ['王品', '石二鍋', '聚', '西堤', '陶板屋', 'wowprime'], domain: 'wowprime.com', hex1: '#B91C1C', hex2: '#F97316', textHex: '#FFFFFF', bar: 'from-[#B91C1C] to-[#EA580C]', short: '王品', style: 'solid' },
+            { keys: ['藏壽司', 'kurasushi'], domain: 'kurasushi.tw', hex1: '#111827', hex2: '#D97706', textHex: '#FFFFFF', bar: 'from-[#111827] to-[#B45309]', short: '藏壽司', style: 'solid' },
             { keys: ['壽司郎', 'sushiro'], domain: 'sushiro.com.tw', hex1: '#D7000F', hex2: '#111827', textHex: '#FFFFFF', bar: 'from-[#D7000F] to-[#DC2626]', short: '壽司郎', style: 'solid' },
             { keys: ['爭鮮', 'sushi express'], domain: 'sushiexpress.com.tw', hex1: '#E60012', hex2: '#F59E0B', textHex: '#FFFFFF', bar: 'from-[#E60012] to-[#EA580C]', short: '爭鮮', style: 'solid' },
-            { keys: ['藏壽司', 'kurasushi'], domain: 'kurasushi.tw', hex1: '#111827', hex2: '#D97706', textHex: '#FFFFFF', bar: 'from-[#111827] to-[#B45309]', short: '藏壽司', style: 'solid' },
-            { keys: ['王品', '石二鍋', '聚', '西堤', '陶板屋', 'wowprime'], domain: 'wowprime.com', hex1: '#B91C1C', hex2: '#F97316', textHex: '#FFFFFF', bar: 'from-[#B91C1C] to-[#EA580C]', short: '王品', style: 'solid' },
-            { keys: ['海底撈', 'haidilao'], domain: 'haidilao.com', hex1: '#C8102E', hex2: '#1F2937', textHex: '#FFFFFF', bar: 'from-[#C8102E] to-[#991B1B]', short: '海底撈', style: 'solid' },
+            { keys: ['瓦城', 'thaitown'], domain: 'thaitown.com.tw', hex1: '#991B1B', hex2: '#D97706', textHex: '#FEF3C7', bar: 'from-[#991B1B] to-[#D97706]', short: '瓦城', style: 'circle' },
+            { keys: ['鼎泰豐', 'dintaifung'], domain: 'dintaifung.com.tw', hex1: '#B91C1C', hex2: '#7F1D1D', textHex: '#FFFFFF', bar: 'from-[#B91C1C] to-[#7F1D1D]', short: '鼎泰豐', style: 'circle' },
             { keys: ['八方雲集', '8way'], domain: '8way.com.tw', hex1: '#D97706', hex2: '#78350F', textHex: '#FFFFFF', bar: 'from-[#D97706] to-[#B45309]', short: '八方', style: 'solid' },
-            { keys: ['全聯', 'pxmart'], domain: 'pxmart.com.tw', hex1: '#004EA2', hex2: '#E60012', textHex: '#FFFFFF', bar: 'from-[#004EA2] to-[#E60012]', short: '全聯', style: 'dual' }
+            { keys: ['三商巧福', '3375'], domain: '3375.com.tw', hex1: '#C8102E', hex2: '#F59E0B', textHex: '#FFFFFF', bar: 'from-[#C8102E] to-[#F59E0B]', short: '三商', style: 'dual' }
         ];
 
         function resolveBrandAsset(brandName, customDomain = '') {
@@ -664,7 +795,6 @@
             };
         }
 
-        // 終極高清向量備援：客製化高精細 SVG 品牌徽章
         function generateBrandSvgBadge(asset) {
             const label = escapeHTML(asset.short);
             const fontSize = label.length >= 3 ? 24 : (label.length === 2 ? 32 : 44);
@@ -718,7 +848,6 @@
             `;
         }
 
-        // 高畫質多層防破圖載入器：Clearbit 256px -> Google FaviconV2 256px -> 高清客製化 SVG 品牌徽章
         window.handleBrandImgError = function(img) {
             const step = Number(img.dataset.step || '0');
             const domain = img.dataset.domain || '';
@@ -732,7 +861,6 @@
             }
         };
 
-        // 統一品牌高清圖示元件 (xs=18px, sm=36px, md=56px 卡片, lg=72px 詳情)
         function getBrandLogoHtml(brand, domain = '', customUrl = '', size = 'md') {
             const asset = resolveBrandAsset(brand, domain);
             const sizeMap = {
@@ -785,9 +913,10 @@
 
         const VERIFY_FILTERS = [
             { id: 'all', label: '全部狀態', active: 'bg-slate-800 text-white border-slate-800' },
-            { id: 'verified', label: '✅ 已驗證有效', active: 'bg-emerald-600 text-white border-emerald-600' },
+            { id: 'verified', label: '✅ 實查有效', active: 'bg-emerald-600 text-white border-emerald-600' },
             { id: 'unverified', label: '⏳ 待查證', active: 'bg-amber-500 text-white border-amber-500' },
-            { id: 'invalid', label: '❌ 異常/失效', active: 'bg-rose-600 text-white border-rose-600' }
+            { id: 'expired', label: '❌ 已失效', active: 'bg-rose-600 text-white border-rose-600' },
+            { id: 'reported', label: '🚩 回報異常', active: 'bg-orange-600 text-white border-orange-600' }
         ];
 
         const AI_QUICK_CHIPS = [
@@ -795,15 +924,9 @@
         ];
 
         function getVerifyBadgeHTML(status) {
-            if (status === 'verified') {
-                return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">✅ 已驗證有效</span>`;
-            }
-            if (status === 'warning') {
-                return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-300 text-[10px] font-extrabold">⚠️ 條件變動</span>`;
-            }
-            if (status === 'invalid') {
-                return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold">❌ 查無/已失效</span>`;
-            }
+            if (status === 'verified') return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">✅ AI 實查有效</span>`;
+            if (status === 'expired') return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold">❌ 已失效/過期</span>`;
+            if (status === 'reported') return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 border border-orange-300 text-[10px] font-extrabold">🚩 用戶回報異常</span>`;
             return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">⏳ 待查證</span>`;
         }
 
@@ -867,7 +990,7 @@
             return { status: 'active', label: `剩 ${daysLeft} 天`, shortRange, daysLeft, progress, badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold', barCls: 'bg-indigo-500' };
         }
 
-        // ==================== 3. 誠實透明的 12 筆台灣示範範本（預設標記為 unverified） ====================
+        // ==================== 3. 12 筆台灣示範範本（誠實標記 unverified） ====================
         function getPresetPromos() {
             const now = Date.now();
             const d = new Date();
@@ -879,7 +1002,7 @@
                     category: '四大超商', promoType: 'member', highlightBadge: '買 2 送 2',
                     title: 'OPENPOINT 行動隨時取：特大杯濃萃美式／拿鐵組合', code: '',
                     contents: ['CITY CAFE 特大杯濃萃美式 × 4 杯', '可跨店分次領取與轉贈好友', '自備環保杯再折 $5'],
-                    description: '內建示範範本：開啟 OPENPOINT APP 行動隨時取專區查看當週最新咖啡組合。建議點擊「🔍 驗證真實性」查詢本週確切檔期。',
+                    description: '內建示範範本：開啟 OPENPOINT APP 行動隨時取專區查看當週最新咖啡組合。建議點擊「🔍 驗證真偽」查詢本週確切檔期。',
                     howToUse: '開啟 OPENPOINT APP → 行動隨時取 → 選購咖啡組合',
                     startDate: `${ym}-01`, endDate: endOfMonth, sourceUrl: 'https://www.7-11.com.tw/',
                     verifyStatus: 'unverified', verifyNote: '內建示範範本，尚未聯網查核', verifiedAt: '', verifySources: [], verifyConfidence: null, replacementDeal: null,
@@ -912,7 +1035,7 @@
                     category: '速食餐廳', promoType: 'code', highlightBadge: '54 折',
                     title: '超值炸雞蛋撻個人／雙人套餐優惠代碼', code: '40586',
                     contents: ['咔啦脆雞 × 2 塊', '原味蛋撻 × 2 顆', '冰無糖綠茶(小) × 1 杯'],
-                    description: '內建示範範本：肯德基 5 碼優惠代碼常有異動，請點擊「🔍 驗證真實性」讓 AI 確認此代碼是否仍有效或自動找出最新可用代碼！',
+                    description: '內建示範範本：肯德基 5 碼優惠代碼常有異動，請點擊「🔍 驗證真偽」讓 AI 確認此代碼是否仍有效或自動找出最新可用代碼！',
                     howToUse: '於肯德基官網、點餐機輸入 5 碼代碼，或臨櫃報代碼',
                     startDate: `${ym}-01`, endDate: endOfMonth, sourceUrl: 'https://www.kfcclub.com.tw/',
                     verifyStatus: 'unverified', verifyNote: '內建示範範本，尚未聯網查核', verifiedAt: '', verifySources: [], verifyConfidence: null, replacementDeal: null,
@@ -956,7 +1079,7 @@
                     category: '外送平台', promoType: 'ubereats', highlightBadge: '現折 $60',
                     title: 'Uber One 會員當月美食外送滿額折扣序號', code: 'EATS60TW',
                     contents: ['美食外送滿額折抵', '可疊加 Uber One 免運費', '限輸入當月有效序號'],
-                    description: '內建示範範本：外送序號每月更新！建議點擊「🔍 驗證真實性」或「🎯 補漏掃入」抓出本月真實可用序號。',
+                    description: '內建示範範本：外送序號每月更新！建議點擊「🔍 驗證真偽」或「🎯 補漏掃入」抓出本月真實可用序號。',
                     howToUse: 'Uber Eats APP → 帳戶 → 優惠 → 輸入優惠序號',
                     startDate: `${ym}-01`, endDate: endOfMonth, sourceUrl: 'https://www.ubereats.com/tw',
                     verifyStatus: 'unverified', verifyNote: '內建示範範本，尚未聯網查核', verifiedAt: '', verifySources: [], verifyConfidence: null, replacementDeal: null,
@@ -1021,15 +1144,23 @@
             viewMode: 'card',
             isAdmin: false,
             pendingAction: null,
+            pendingApiAction: null,
             deleteId: null,
             activeSharePromoId: null,
             verifyingIds: new Set(),
             isScanning: false,
             abortScan: false,
+            scanTimer: null,
+            scanStartTs: 0,
             bannerDismissed: false,
             settings: {
                 pwdHash: hashPwd('8888'),
-                allowGuestScan: true
+                allowGuestScan: true,
+                apiMode: 'direct', // 'direct' | 'proxy' | 'preview'
+                apiKey: '',
+                proxyUrl: '',
+                model: 'gemini-2.5-flash',
+                customModel: ''
             }
         };
 
@@ -1046,10 +1177,140 @@
                 const raw = localStorage.getItem(SETTINGS_KEY);
                 if (raw) state.settings = { ...state.settings, ...JSON.parse(raw) };
             } catch (e) {}
-            document.getElementById('toggle-guest-scan').checked = state.settings.allowGuestScan !== false;
+            syncSettingsFormUI();
         }
 
-        function saveSettings() { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings)); }
+        function saveSettings() {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+            renderApiStatusBtn();
+            lucide.createIcons();
+        }
+
+        function getActiveModel() {
+            if (state.settings.model === 'custom' && state.settings.customModel.trim()) {
+                return state.settings.customModel.trim();
+            }
+            return state.settings.model === 'custom' ? 'gemini-2.5-flash' : (state.settings.model || 'gemini-2.5-flash');
+        }
+
+        function isApiConfigured() {
+            if (state.settings.apiMode === 'preview') return true;
+            if (state.settings.apiMode === 'proxy') return Boolean(state.settings.proxyUrl && state.settings.proxyUrl.trim().startsWith('http'));
+            return Boolean(state.settings.apiKey && state.settings.apiKey.trim().length > 10);
+        }
+
+        function ensureApiReady(actionFn) {
+            if (isApiConfigured()) {
+                actionFn();
+            } else {
+                state.pendingApiAction = actionFn;
+                openModal('api-guide-modal');
+                lucide.createIcons();
+            }
+        }
+
+        function continueWithPreviewFallback() {
+            state.settings.apiMode = 'preview';
+            saveSettings();
+            syncSettingsFormUI();
+            closeModal('api-guide-modal');
+            const fn = state.pendingApiAction;
+            state.pendingApiAction = null;
+            if (typeof fn === 'function') fn();
+        }
+
+        function openApiSettingsShortcut() {
+            requireAdmin(() => {
+                syncSettingsFormUI();
+                openModal('admin-settings-modal');
+                lucide.createIcons();
+            });
+        }
+
+        function syncSettingsFormUI() {
+            document.getElementById('toggle-guest-scan').checked = state.settings.allowGuestScan !== false;
+            document.getElementById('cfg-api-key').value = state.settings.apiKey || '';
+            document.getElementById('cfg-proxy-url').value = state.settings.proxyUrl || '';
+            const presetModels = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+            if (presetModels.includes(state.settings.model)) {
+                document.getElementById('cfg-model-select').value = state.settings.model;
+                document.getElementById('cfg-custom-model-wrap').classList.add('hidden');
+            } else {
+                document.getElementById('cfg-model-select').value = 'custom';
+                document.getElementById('cfg-custom-model').value = state.settings.customModel || state.settings.model || '';
+                document.getElementById('cfg-custom-model-wrap').classList.remove('hidden');
+            }
+            selectApiMode(state.settings.apiMode || 'direct', true);
+        }
+
+        function selectApiMode(mode, silent = false) {
+            state.settings.apiMode = mode;
+            ['direct', 'proxy', 'preview'].forEach(m => {
+                const btn = document.getElementById(`mode-btn-${m}`);
+                const box = document.getElementById(`api-${m}-box`);
+                if (m === mode) {
+                    btn.className = 'py-1.5 rounded-lg bg-indigo-600 text-white shadow-2xs transition cursor-pointer';
+                    box.classList.remove('hidden');
+                } else {
+                    btn.className = 'py-1.5 rounded-lg text-slate-600 hover:bg-slate-100 transition cursor-pointer';
+                    box.classList.add('hidden');
+                }
+            });
+            if (!silent) saveSettings();
+        }
+
+        function onModelSelectChange() {
+            const val = document.getElementById('cfg-model-select').value;
+            document.getElementById('cfg-custom-model-wrap').classList.toggle('hidden', val !== 'custom');
+        }
+
+        function toggleApiKeyVisibility() {
+            const inp = document.getElementById('cfg-api-key');
+            const icon = document.getElementById('api-key-eye-icon');
+            if (inp.type === 'password') {
+                inp.type = 'text';
+                icon.setAttribute('data-lucide', 'eye-off');
+            } else {
+                inp.type = 'password';
+                icon.setAttribute('data-lucide', 'eye');
+            }
+            lucide.createIcons();
+        }
+
+        function saveApiConfig() {
+            state.settings.apiKey = document.getElementById('cfg-api-key').value.trim();
+            state.settings.proxyUrl = document.getElementById('cfg-proxy-url').value.trim();
+            state.settings.model = document.getElementById('cfg-model-select').value;
+            state.settings.customModel = document.getElementById('cfg-custom-model').value.trim();
+            saveSettings();
+            hideErrorBanner();
+            showToast(`✅ API 設定已儲存（模型：${getActiveModel()}）`, 'success');
+        }
+
+        async function testApiConnection() {
+            saveApiConfig();
+            const resBox = document.getElementById('api-test-result');
+            const btn = document.getElementById('btn-test-api');
+            btn.disabled = true;
+            resBox.className = 'p-2.5 rounded-xl text-xs font-semibold bg-indigo-100 text-indigo-800';
+            resBox.textContent = '⏳ 正在發送輕量測試請求...';
+            resBox.classList.remove('hidden');
+
+            const t0 = performance.now();
+            try {
+                const res = await callGeminiAPI('請只回覆兩個字：正常', '你是連線測試機器人，只回覆「正常」。', false);
+                const ms = Math.round(performance.now() - t0);
+                const text = res?.candidates?.[0]?.content?.parts?.[0]?.text || 'OK';
+                resBox.className = 'p-2.5 rounded-xl text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200';
+                resBox.textContent = `✅ 連線成功！模型 ${getActiveModel()} 回覆「${text.trim().slice(0, 20)}」（延遲 ${ms} ms）`;
+                showToast(`連線測試成功 (${ms}ms)`, 'success');
+            } catch (err) {
+                resBox.className = 'p-2.5 rounded-xl text-xs font-semibold bg-rose-100 text-rose-800 border border-rose-200';
+                resBox.textContent = `❌ 測試失敗 [${err.codeLabel || 'ERROR'}]：${err.friendlyMessage || err.message}`;
+            } finally {
+                btn.disabled = false;
+            }
+        }
 
         function loadPromos() {
             try {
@@ -1075,75 +1336,155 @@
             document.getElementById('honest-banner').classList.add('hidden');
         }
 
-        // ==================== Gemini API 通用呼叫引擎（強制 Google Search Grounding + 指數退避） ====================
+        function showErrorBanner(title, desc) {
+            document.getElementById('api-error-title').textContent = title;
+            document.getElementById('api-error-desc').textContent = desc;
+            document.getElementById('api-error-banner').classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function hideErrorBanner() {
+            document.getElementById('api-error-banner').classList.add('hidden');
+        }
+
+        // ==================== 4. 強健 Gemini API 呼叫引擎（支援直連/代理、429 自動重試、精確錯誤診斷） ====================
+        class GeminiApiError extends Error {
+            constructor(status, codeLabel, friendlyMessage, rawDetail = '') {
+                super(friendlyMessage);
+                this.status = status;
+                this.codeLabel = codeLabel;
+                this.friendlyMessage = friendlyMessage;
+                this.rawDetail = rawDetail;
+            }
+        }
+
+        function buildFriendlyApiError(status, apiMsg) {
+            const detail = apiMsg ? `（詳細：${apiMsg}）` : '';
+            if (status === 400) return new GeminiApiError(400, '400 Bad Request', `請求格式或模型參數錯誤${detail}`, apiMsg);
+            if (status === 401 || status === 403) return new GeminiApiError(status, `${status} 權限不足`, `API Key 未填寫、無效或未啟用權限${detail}`, apiMsg);
+            if (status === 404) return new GeminiApiError(404, '404 模型不存在', `所選模型「${getActiveModel()}」不存在或已下架，請至 API 設定更換模型${detail}`, apiMsg);
+            if (status === 429) return new GeminiApiError(429, '429 頻率/額度限制', `觸發免費額度或每分鐘呼叫次數上限，請稍候片刻再試${detail}`, apiMsg);
+            return new GeminiApiError(status, `HTTP ${status}`, `API 回傳異常狀態碼 ${status}${detail}`, apiMsg);
+        }
+
         async function callGeminiAPI(promptText, systemInstructionText, useSearch = true) {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+            const model = getActiveModel();
+            // 重要：聯網搜尋模式下絕不設定 responseMimeType: "application/json"，避免 400 錯誤
             const payload = {
                 contents: [{ parts: [{ text: promptText }] }],
                 systemInstruction: { parts: [{ text: systemInstructionText }] }
             };
             if (useSearch) payload.tools = [{ google_search: {} }];
 
-            let delay = 1000;
-            for (let i = 0; i < 3; i++) {
+            const mode = state.settings.apiMode || 'direct';
+            let targetUrl = '';
+            let requestBody = null;
+
+            if (mode === 'proxy') {
+                const proxy = (state.settings.proxyUrl || '').trim();
+                if (!proxy) throw new GeminiApiError(401, '未設代理網址', '尚未填寫公開站代理網址，請先前往 API 設定。');
+                targetUrl = proxy;
+                requestBody = JSON.stringify({ model, payload });
+            } else {
+                const key = mode === 'preview' ? '' : (state.settings.apiKey || '').trim();
+                targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+                requestBody = JSON.stringify(payload);
+            }
+
+            // 最多執行 2 次（遇到 429 自動等待 2.5 秒重試一次）
+            for (let attempt = 0; attempt < 2; attempt++) {
+                let res;
                 try {
-                    const res = await fetch(url, {
+                    res = await fetch(targetUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
+                        body: requestBody
                     });
-                    if (!res.ok) {
-                        if (useSearch && res.status === 400) return await callGeminiAPI(promptText, systemInstructionText, false);
-                        throw new Error(`HTTP ${res.status}`);
-                    }
-                    return await res.json();
-                } catch (err) {
-                    if (i === 2) {
-                        if (useSearch) return await callGeminiAPI(promptText, systemInstructionText, false);
-                        throw err;
-                    }
-                    await new Promise(r => setTimeout(r, delay));
-                    delay *= 2;
+                } catch (netErr) {
+                    throw new GeminiApiError(0, '網路 / CORS 錯誤', '無法連線至 API 伺服器，請檢查網路狀態或確認代理伺服器的 CORS 標頭設定。', netErr.message);
                 }
+
+                if (res.ok) {
+                    return await res.json();
+                }
+
+                let apiErrMsg = '';
+                try {
+                    const errJson = await res.json();
+                    apiErrMsg = errJson?.error?.message || errJson?.message || '';
+                } catch (e) {}
+
+                if (res.status === 429 && attempt === 0) {
+                    addScanLog(`⚠️ 觸發 429 頻率限制，系統自動等待 2.5 秒後重試一次...`);
+                    await new Promise(r => setTimeout(r, 2500));
+                    continue;
+                }
+
+                throw buildFriendlyApiError(res.status, apiErrMsg);
             }
         }
 
+        // 同時相容 groundingChunks (新版 Gemini 2.5) 與 groundingAttributions
         function extractSources(candidate) {
-            const attrs = candidate?.groundingMetadata?.groundingAttributions || [];
+            const meta = candidate?.groundingMetadata;
+            if (!meta) return [];
             const seen = new Set();
-            return attrs
-                .map(a => ({ uri: a.web?.uri, title: a.web?.title || '查核來源網頁' }))
-                .filter(s => s.uri && !seen.has(s.uri) && seen.add(s.uri))
-                .slice(0, 4);
+            const list = [];
+
+            if (Array.isArray(meta.groundingChunks)) {
+                meta.groundingChunks.forEach(ch => {
+                    const uri = ch?.web?.uri;
+                    const title = ch?.web?.title || '查核來源網頁';
+                    if (uri && !seen.has(uri)) { seen.add(uri); list.push({ uri, title }); }
+                });
+            }
+            if (Array.isArray(meta.groundingAttributions)) {
+                meta.groundingAttributions.forEach(a => {
+                    const uri = a?.web?.uri;
+                    const title = a?.web?.title || '查核來源網頁';
+                    if (uri && !seen.has(uri)) { seen.add(uri); list.push({ uri, title }); }
+                });
+            }
+            return list.slice(0, 4);
         }
 
+        // 強健 JSON 解析器：自動擷取 ```json ... ``` 或首尾括號並清理多餘逗號
         function safeParseJSON(rawText, expectArray = true) {
             if (!rawText) return expectArray ? [] : null;
-            let cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+            let cleaned = rawText;
+            const fenceMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+            if (fenceMatch && fenceMatch[1]) {
+                cleaned = fenceMatch[1].trim();
+            } else {
+                cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+            }
+
             const openChar = expectArray ? '[' : '{';
             const closeChar = expectArray ? ']' : '}';
             const start = cleaned.indexOf(openChar);
             const end = cleaned.lastIndexOf(closeChar);
             if (start === -1) return expectArray ? [] : null;
             cleaned = end > start ? cleaned.slice(start, end + 1) : cleaned.slice(start);
+            cleaned = cleaned.replace(/,\s*([}\]])/g, '$1');
+
             try {
                 return JSON.parse(cleaned);
             } catch (e) {
                 if (expectArray) {
                     const lastObj = cleaned.lastIndexOf('}');
                     if (lastObj > 0) {
-                        try { return JSON.parse(cleaned.slice(0, lastObj + 1) + ']'); } catch (e2) {}
+                        try { return JSON.parse(cleaned.slice(0, lastObj + 1).replace(/,\s*$/, '') + ']'); } catch (e2) {}
                     }
                 }
                 return expectArray ? [] : null;
             }
         }
 
-        // ==================== 4. AI 即時真實性驗證引擎 ====================
+        // ==================== 5. AI 即時真實性驗證引擎 ====================
         const VERIFY_SYSTEM_PROMPT = `你是嚴謹的台灣優惠真實性查核專家。請務必透過 Google Search 搜尋台灣品牌官網、PTT Lifeismoney、Dcard 或近期新聞公告，核對這筆優惠在「今天這個真實日期」是否有效。
-請只回傳「純 JSON 物件」（不要任何 Markdown 以外的文字），格式如下：
+請務必只用 \`\`\`json ... \`\`\` 包覆一個純 JSON 物件輸出，格式如下：
 {
-  "status": "verified" | "warning" | "invalid",
+  "status": "verified" | "expired",
   "confidence": 0到100的整數,
   "note": "具體查核說明（30~60字，說明官網是否確有此活動、代碼是否有效、或已過期原因）",
   "replacementDeal": null 或 {
@@ -1159,10 +1500,12 @@
 }
 規則：
 - verified：確認網路上有此真實活動且今天仍在期間內。
-- warning：活動存在但條件、價格、代碼有變動或僅限特定族群。
-- invalid：查無此優惠、折扣碼已失效或活動已過期。若為 invalid 或 warning 且你查到該品牌目前有最新真實優惠，請務必填入 replacementDeal！`;
+- expired：查無此優惠、折扣碼已失效或活動已過期。若為 expired 且你查到該品牌目前有最新真實優惠，請務必填入 replacementDeal！`;
 
         async function verifySinglePromo(id, silent = false) {
+            if (!state.isAdmin && !state.settings.allowGuestScan) { requireAdmin(() => verifySinglePromo(id, silent)); return null; }
+            if (!isApiConfigured()) { ensureApiReady(() => verifySinglePromo(id, silent)); return null; }
+
             const p = state.promos.find(x => x.id === id);
             if (!p || state.verifyingIds.has(id)) return null;
 
@@ -1178,7 +1521,7 @@
 折扣碼：${p.code || '無'}
 包含內容：${(p.contents || []).join('、')}
 表定期間：${p.startDate || '即日起'} 至 ${p.endDate || '長期有效'}
-請查證官網與最新台灣優惠情報並回傳 JSON 查核報告。`;
+請查證官網與最新台灣優惠情報，並嚴格以 \`\`\`json ... \`\`\` 回傳查核報告。`;
 
             try {
                 const res = await callGeminiAPI(prompt, VERIFY_SYSTEM_PROMPT, true);
@@ -1187,10 +1530,10 @@
                 const sources = extractSources(candidate);
                 const report = safeParseJSON(rawText, false);
 
-                if (report && ['verified', 'warning', 'invalid'].includes(report.status)) {
+                if (report && ['verified', 'expired'].includes(report.status)) {
                     const now = new Date();
                     p.verifyStatus = report.status;
-                    p.verifyConfidence = typeof report.confidence === 'number' ? report.confidence : 80;
+                    p.verifyConfidence = typeof report.confidence === 'number' ? report.confidence : 85;
                     p.verifyNote = String(report.note || '已完成聯網查核').trim();
                     p.verifiedAt = `${now.getMonth() + 1}/${now.getDate()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                     p.verifySources = sources;
@@ -1199,18 +1542,22 @@
 
                     savePromos();
                     if (!silent) {
-                        const msgMap = { verified: '✅ 驗證通過：確認為有效優惠！', warning: '⚠️ 驗證提醒：條件有變動，請查看詳情', invalid: '❌ 驗證異常：查無此優惠或已失效' };
-                        showToast(msgMap[p.verifyStatus], p.verifyStatus === 'verified' ? 'success' : 'error');
+                        showToast(p.verifyStatus === 'verified' ? '✅ 驗證通過：AI 實查確認有效！' : '❌ 驗證結果：此優惠已失效或查無資料', p.verifyStatus === 'verified' ? 'success' : 'error');
                     }
                 } else {
                     if (!silent) showToast('查核回傳格式異常，請稍後再試', 'error');
                 }
             } catch (err) {
-                if (!silent) showToast('聯網驗證失敗，請檢查網路狀態', 'error');
+                const msg = err.friendlyMessage || err.message || '未知錯誤';
+                if (!silent) {
+                    showErrorBanner(`驗證失敗 [${err.codeLabel || 'ERROR'}]`, msg);
+                    showToast(`驗證失敗：${err.codeLabel || '連線異常'}`, 'error');
+                } else {
+                    addScanLog(`❌ 驗證「${p.brand}」失敗 [${err.codeLabel || 'ERROR'}]：${msg}`);
+                }
             } finally {
                 state.verifyingIds.delete(id);
                 renderAll();
-                // 若詳情視窗正開啟同一筆，同步刷新詳情
                 const detailModal = document.getElementById('detail-modal');
                 if (!detailModal.classList.contains('hidden') && detailModal.dataset.promoId === id) {
                     openDetail(id);
@@ -1219,9 +1566,11 @@
             return p.verifyStatus;
         }
 
-        // 批量驗證所有待查證優惠
         async function startBatchVerify() {
+            if (!state.isAdmin && !state.settings.allowGuestScan) { requireAdmin(() => startBatchVerify()); return; }
+            if (!isApiConfigured()) { ensureApiReady(() => startBatchVerify()); return; }
             if (state.isScanning) { showToast('目前有作業進行中，請稍候...'); return; }
+
             const targets = state.promos.filter(p => !p.verifyStatus || p.verifyStatus === 'unverified');
             if (targets.length === 0) {
                 showToast('所有優惠都已經完成查核囉！', 'success');
@@ -1231,17 +1580,17 @@
             state.isScanning = true;
             state.abortScan = false;
             setScanButtonsDisabled(true);
+            hideErrorBanner();
 
             initScanDashboard(
-                [{ id: 1, short: `待查證共 ${targets.length} 筆` }, { id: 2, short: '✅ 有效' }, { id: 3, short: '⚠️ 變動' }, { id: 4, short: '❌ 失效' }],
+                [{ id: 1, short: `待查證共 ${targets.length} 筆` }, { id: 2, short: '✅ 實查有效' }, { id: 3, short: '❌ 已失效' }],
                 `🛡️ 正在批量聯網驗證 ${targets.length} 筆優惠真實性...`
             );
             updateWavePill(1, 'running', `0 / ${targets.length}`);
             updateWavePill(2, 'done', '0 筆');
             updateWavePill(3, 'done', '0 筆');
-            updateWavePill(4, 'done', '0 筆');
 
-            let vCount = 0, wCount = 0, iCount = 0;
+            let vCount = 0, eCount = 0;
 
             for (let idx = 0; idx < targets.length; idx++) {
                 if (state.abortScan) break;
@@ -1249,24 +1598,25 @@
                 addScanLog(`正在查核 (${idx + 1}/${targets.length})：${p.brand} - ${p.title}`);
                 const st = await verifySinglePromo(p.id, true);
                 if (st === 'verified') vCount++;
-                else if (st === 'warning') wCount++;
-                else if (st === 'invalid') iCount++;
+                else if (st === 'expired') eCount++;
 
                 const pct = Math.round(((idx + 1) / targets.length) * 100);
                 document.getElementById('scan-percent-badge').textContent = `${pct}%`;
                 document.getElementById('scan-progress-bar').style.width = `${pct}%`;
                 updateWavePill(1, 'running', `${idx + 1} / ${targets.length}`);
                 updateWavePill(2, 'done', `${vCount} 筆`);
-                updateWavePill(3, 'done', `${wCount} 筆`);
-                updateWavePill(4, iCount > 0 ? 'error' : 'done', `${iCount} 筆`);
+                updateWavePill(3, eCount > 0 ? 'error' : 'done', `${eCount} 筆`);
+
+                if (idx < targets.length - 1 && !state.abortScan) {
+                    await new Promise(r => setTimeout(r, 1200));
+                }
             }
 
             updateWavePill(1, 'done', '完成');
-            finishScanUI(`🛡️ 批量驗證完成！有效 ${vCount} 筆、變動 ${wCount} 筆、失效 ${iCount} 筆`);
-            showToast(`批量驗證完成：有效 ${vCount} 筆，失效 ${iCount} 筆`, 'success');
+            finishScanUI(`🛡️ 批量驗證完成！有效 ${vCount} 筆、已失效 ${eCount} 筆`);
+            showToast(`批量驗證完成：有效 ${vCount} 筆，已失效 ${eCount} 筆`, 'success');
         }
 
-        // 一鍵套用 AI 查到的最新真實替代優惠（需管理員權限）
         function applyReplacementDeal(id) {
             requireAdmin(() => {
                 const p = state.promos.find(x => x.id === id);
@@ -1281,40 +1631,40 @@
                 if (/^\d{4}-\d{2}-\d{2}$/.test(r.startDate)) p.startDate = r.startDate;
                 if (/^\d{4}-\d{2}-\d{2}$/.test(r.endDate) || r.endDate === '') p.endDate = r.endDate;
                 p.verifyStatus = 'verified';
-                p.verifyNote = '已依據 AI 聯網實查結果更新為最新真實優惠';
+                p.verifyNote = '已依據 AI 聯網實查結果替換為最新真實優惠';
                 p.replacementDeal = null;
                 savePromos();
                 renderAll();
                 openDetail(id);
-                showToast('✨ 已更新為最新真實優惠！', 'success');
+                showToast('✨ 已替換為最新真實優惠！', 'success');
             });
         }
 
-        // 訪客/管理員一鍵回報無效
         function reportInvalid(id) {
             const p = state.promos.find(x => x.id === id);
             if (!p) return;
-            p.verifyStatus = 'invalid';
-            p.verifyNote = '由使用者回報為無效或已過期（可點擊「驗證真實性」重新聯網查核）';
+            p.verifyStatus = 'reported';
+            p.verifyNote = '由用戶回報異常或已失效（可點擊「立即聯網驗證」重新查核）';
             savePromos();
             renderAll();
             const detailModal = document.getElementById('detail-modal');
             if (!detailModal.classList.contains('hidden') && detailModal.dataset.promoId === id) {
                 openDetail(id);
             }
-            showToast('🚩 已標記為異常／失效，感謝您的回報！');
+            showToast('🚩 已標記為用戶回報異常，感謝您的回饋！');
         }
 
-        // ==================== 5. AI 四波段全網透徹掃描 & 補漏深度搜尋 ====================
+        // ==================== 6. 四波段 AI 全網透徹掃描 & 補漏深度搜尋 ====================
         const SCAN_WAVES = [
-            { id: 1, name: '波段 1｜四大超商', short: '四大超商', prompt: (d) => `今天是 ${d}。請聯網搜尋台灣目前真實進行中的「四大超商」優惠（7-ELEVEN、全家、萊爾富、OK超商），整理 5 筆確定未過期的真實優惠。` },
-            { id: 2, name: '波段 2｜速食炸雞披薩', short: '速食披薩', prompt: (d) => `今天是 ${d}。請聯網搜尋台灣目前真實進行中的「速食炸雞與披薩」優惠（麥當勞、肯德基代碼、必勝客、達美樂、漢堡王、摩斯），整理 5 筆確定未過期的真實優惠。` },
-            { id: 3, name: '波段 3｜外送雙雄折扣', short: '外送雙雄', prompt: (d) => `今天是 ${d}。請聯網搜尋台灣目前真實可用的「Uber Eats 與 foodpanda」當月優惠序號與外帶自取折扣，整理 5 筆確定有效的真實優惠。` },
-            { id: 4, name: '波段 4｜咖啡手搖與餐廳', short: '咖啡餐廳', prompt: (d) => `今天是 ${d}。請聯網搜尋台灣目前真實進行中的「星巴克、路易莎、手搖飲與連鎖餐廳（壽司郎、藏壽司、王品）」優惠，整理 5 筆確定未過期的真實優惠。` }
+            { id: 1, name: '波段 1｜四大超商', short: '四大超商', prompt: (d) => `今天真實日期是 ${d}。請透過 Google 搜尋台灣目前真實進行中的「四大超商」優惠（7-ELEVEN、全家、萊爾富、OK超商），整理 5 筆確定未過期的真實優惠，並嚴格以 \`\`\`json ... \`\`\` 陣列輸出。` },
+            { id: 2, name: '波段 2｜速食炸雞披薩', short: '速食披薩', prompt: (d) => `今天真實日期是 ${d}。請透過 Google 搜尋台灣目前真實進行中的「速食炸雞與披薩」優惠（麥當勞、肯德基、必勝客、達美樂、漢堡王、摩斯漢堡），整理 5 筆確定未過期的真實優惠，並嚴格以 \`\`\`json ... \`\`\` 陣列輸出。` },
+            { id: 3, name: '波段 3｜外送雙雄折扣', short: '外送雙雄', prompt: (d) => `今天真實日期是 ${d}。請透過 Google 搜尋台灣目前真實可用的「Uber Eats 與 foodpanda」當月優惠序號、外帶自取與會員折扣，整理 5 筆確定有效的真實優惠，並嚴格以 \`\`\`json ... \`\`\` 陣列輸出。` },
+            { id: 4, name: '波段 4｜咖啡手搖與餐廳', short: '咖啡餐廳', prompt: (d) => `今天真實日期是 ${d}。請透過 Google 搜尋台灣目前真實進行中的「星巴克、路易莎、50嵐、迷客夏與連鎖餐廳（藏壽司、壽司郎、王品）」優惠，整理 5 筆確定未過期的真實優惠，並嚴格以 \`\`\`json ... \`\`\` 陣列輸出。` }
         ];
 
         const SCAN_SYSTEM_PROMPT = `你是嚴謹的台灣省錢優惠實查爬蟲，絕對禁止編造假優惠或假折扣碼！
-請務必依據 Google Search 真實搜尋結果，只回傳「網路上真實存在、且目前日期尚未過期」的優惠，並「只回傳純 JSON 陣列」。每個物件包含：
+請務必依據 Google Search 真實搜尋結果，只回傳「網路上真實存在、且今天日期尚未過期」的優惠。
+請務必只用 \`\`\`json ... \`\`\` 包覆一個純 JSON 陣列輸出。每個物件包含：
 - brand: 品牌名稱
 - brandDomain: 品牌官方網域（如 "7-11.com.tw", "mcdonalds.com.tw"）
 - category: ["四大超商", "速食餐廳", "外送平台", "咖啡手搖", "連鎖美食", "其他生活"] 之一
@@ -1397,23 +1747,25 @@
 
         async function startFullDeepScan() {
             if (!state.isAdmin && !state.settings.allowGuestScan) { requireAdmin(() => startFullDeepScan()); return; }
+            if (!isApiConfigured()) { ensureApiReady(() => startFullDeepScan()); return; }
             if (state.isScanning) { showToast('目前有作業進行中，請稍候...'); return; }
 
             state.isScanning = true;
             state.abortScan = false;
             setScanButtonsDisabled(true);
+            hideErrorBanner();
 
             const today = getTodayStr();
-            initScanDashboard(SCAN_WAVES, `⚡ 正在執行 ${today} 四波段全網聯網實查（直接入庫）...`);
-            addScanLog(`啟動防幻覺聯網掃描，基準日期：${today}`);
+            initScanDashboard(SCAN_WAVES, `⚡ 正在執行 ${today} 四波段全網聯網實查（模型：${getActiveModel()}）...`);
+            addScanLog(`啟動防幻覺聯網掃描｜模式：${state.settings.apiMode}｜模型：${getActiveModel()}｜基準日期：${today}`);
 
-            let totalAdded = 0, totalSkipped = 0;
+            let totalAdded = 0, totalSkipped = 0, errCount = 0;
 
             for (let i = 0; i < SCAN_WAVES.length; i++) {
                 if (state.abortScan) break;
                 const wave = SCAN_WAVES[i];
                 updateWavePill(wave.id, 'running', '聯網實查...');
-                addScanLog(`執行 ${wave.name}...`);
+                addScanLog(`▶ 執行 ${wave.name}...`);
 
                 try {
                     const res = await callGeminiAPI(wave.prompt(today), SCAN_SYSTEM_PROMPT, true);
@@ -1426,26 +1778,45 @@
                     totalSkipped += skipped;
 
                     updateWavePill(wave.id, 'done', `+${added} 筆`);
-                    addScanLog(`${wave.name} 完成：新增 ${added} 筆實查優惠，略過 ${skipped} 筆重複。`);
+                    addScanLog(`✅ ${wave.name} 完成：新增 ${added} 筆實查優惠，略過 ${skipped} 筆重複（來源 ${sources.length} 筆）。`);
                     showToast(`${wave.short}實查完成：+${added} 筆`, 'success');
                 } catch (err) {
-                    updateWavePill(wave.id, 'error', '略過異常');
-                    addScanLog(`${wave.name} 連線異常，自動繼續下一波段。`);
+                    errCount++;
+                    const codeLabel = err.codeLabel || 'ERROR';
+                    const msg = err.friendlyMessage || err.message || '未知錯誤';
+                    updateWavePill(wave.id, 'error', codeLabel);
+                    addScanLog(`❌ ${wave.name} 失敗 [${codeLabel}]：${msg}`);
+                    showErrorBanner(`掃描發生錯誤 [${codeLabel}]`, msg);
+
+                    // 若為 401/403/404 屬於設定錯誤，直接中止後續波段避免浪費請求
+                    if (err.status === 401 || err.status === 403 || err.status === 404) {
+                        addScanLog(`🛑 偵測到 ${codeLabel}，已自動中止後續波段，請先檢查 API 設定。`);
+                        break;
+                    }
                 }
 
                 const pct = Math.round(((i + 1) / SCAN_WAVES.length) * 100);
                 document.getElementById('scan-percent-badge').textContent = `${pct}%`;
                 document.getElementById('scan-progress-bar').style.width = `${pct}%`;
+
+                // 波段之間自動間隔 1.5 秒，避免觸發 429 頻率限制
+                if (i < SCAN_WAVES.length - 1 && !state.abortScan) {
+                    addScanLog(`⏳ 冷卻 1.5 秒防觸發 429 頻率限制...`);
+                    await new Promise(r => setTimeout(r, 1500));
+                }
             }
 
             finishScanUI(state.abortScan
                 ? `掃描已中止：本次共入庫 ${totalAdded} 筆實查優惠`
-                : `⚡ 全網透徹實查完成！共新增 ${totalAdded} 筆優惠（略過 ${totalSkipped} 筆重複）`
+                : (errCount > 0 && totalAdded === 0
+                    ? `⚠️ 掃描未取得資料（發生 ${errCount} 次錯誤，請展開除錯日誌查看原因）`
+                    : `⚡ 全網透徹實查完成！共新增 ${totalAdded} 筆優惠（略過 ${totalSkipped} 筆重複）`)
             );
         }
 
         async function startKeywordScan(presetKw = null) {
             if (!state.isAdmin && !state.settings.allowGuestScan) { requireAdmin(() => startKeywordScan(presetKw)); return; }
+            if (!isApiConfigured()) { ensureApiReady(() => startKeywordScan(presetKw)); return; }
             if (state.isScanning) { showToast('目前有作業進行中，請稍候...'); return; }
 
             const input = document.getElementById('ai-keyword-input');
@@ -1456,14 +1827,15 @@
             state.isScanning = true;
             state.abortScan = false;
             setScanButtonsDisabled(true);
+            hideErrorBanner();
 
             const today = getTodayStr();
             initScanDashboard([{ id: 1, short: `補漏目標：${kw}` }], `🎯 正在聯網補掃「${kw}」最新真實優惠...`);
             updateWavePill(1, 'running', '聯網檢索...');
-            addScanLog(`鎖定補漏關鍵字「${kw}」（基準日期 ${today}）...`);
+            addScanLog(`鎖定補漏關鍵字「${kw}」｜模型：${getActiveModel()}｜基準日期：${today}`);
 
             try {
-                const prompt = `今天真實日期是 ${today}。請聯網搜尋台灣關於「${kw}」目前真實進行中、尚未過期的所有最新優惠（涵蓋折扣碼、會員、現場或外送），整理 5 筆最實用的真實優惠。`;
+                const prompt = `今天真實日期是 ${today}。請透過 Google 搜尋台灣關於「${kw}」目前真實進行中、尚未過期的最新優惠（涵蓋折扣碼、會員、現場或外送），整理 5 筆最實用的真實優惠，並嚴格以 \`\`\`json ... \`\`\` 陣列輸出。`;
                 const res = await callGeminiAPI(prompt, SCAN_SYSTEM_PROMPT, true);
                 const candidate = res?.candidates?.[0];
                 const rawText = candidate?.content?.parts?.[0]?.text || '';
@@ -1474,7 +1846,7 @@
                 document.getElementById('scan-percent-badge').textContent = '100%';
                 document.getElementById('scan-progress-bar').style.width = '100%';
                 updateWavePill(1, 'done', `+${added} 筆`);
-                addScanLog(`補漏掃描完成：新增 ${added} 筆，略過 ${skipped} 筆重複。`);
+                addScanLog(`✅ 補漏掃描完成：新增 ${added} 筆，略過 ${skipped} 筆重複（來源 ${sources.length} 筆）。`);
 
                 state.category = 'all';
                 state.promoType = 'all';
@@ -1488,9 +1860,13 @@
                 finishScanUI(`🎯「${kw}」補漏完成：新增 ${added} 筆真實優惠並已為您篩選！`);
                 showToast(`已補掃入庫 ${added} 筆「${kw}」優惠！`, 'success');
             } catch (err) {
-                updateWavePill(1, 'error', '掃描失敗');
-                finishScanUI('補漏掃描連線異常，請稍後再試');
-                showToast('補漏掃描連線異常，請稍後再試', 'error');
+                const codeLabel = err.codeLabel || 'ERROR';
+                const msg = err.friendlyMessage || err.message || '未知錯誤';
+                updateWavePill(1, 'error', codeLabel);
+                addScanLog(`❌ 補漏掃描失敗 [${codeLabel}]：${msg}`);
+                showErrorBanner(`補漏掃描失敗 [${codeLabel}]`, msg);
+                finishScanUI(`❌ 掃描失敗 [${codeLabel}]，請查看上方錯誤提示或除錯日誌`);
+                showToast(`掃描失敗：${codeLabel}`, 'error');
             }
         }
 
@@ -1504,6 +1880,13 @@
             document.getElementById('scan-percent-badge').textContent = '0%';
             document.getElementById('scan-progress-bar').style.width = '5%';
             document.getElementById('scan-log-panel').innerHTML = '';
+
+            state.scanStartTs = Date.now();
+            clearInterval(state.scanTimer);
+            state.scanTimer = setInterval(() => {
+                const sec = ((Date.now() - state.scanStartTs) / 1000).toFixed(1);
+                document.getElementById('scan-elapsed').textContent = `${sec}s`;
+            }, 200);
 
             document.getElementById('scan-waves-grid').innerHTML = wavesList.map(w => `
                 <div id="wave-pill-${w.id}" class="px-3 py-2 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2 text-xs transition">
@@ -1531,9 +1914,9 @@
                 dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
                 stat.className = 'text-[11px] font-mono text-emerald-300 font-bold shrink-0';
             } else if (status === 'error') {
-                pill.className = 'px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-400/40 flex items-center justify-between gap-2 text-xs transition';
+                pill.className = 'px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/50 flex items-center justify-between gap-2 text-xs transition';
                 dot.className = 'w-2 h-2 rounded-full bg-rose-400 shrink-0';
-                stat.className = 'text-[11px] font-mono text-rose-300 shrink-0';
+                stat.className = 'text-[11px] font-mono text-rose-300 font-bold shrink-0';
             }
             stat.textContent = statText;
         }
@@ -1550,7 +1933,7 @@
 
         function toggleScanLogs() {
             const hidden = document.getElementById('scan-log-panel').classList.toggle('hidden');
-            document.getElementById('toggle-log-text').textContent = hidden ? '展開日誌' : '隱藏日誌';
+            document.getElementById('toggle-log-text').textContent = hidden ? '展開除錯日誌' : '隱藏除錯日誌';
         }
 
         function stopActiveScan() {
@@ -1570,6 +1953,7 @@
 
         function finishScanUI(finalText) {
             state.isScanning = false;
+            clearInterval(state.scanTimer);
             setScanButtonsDisabled(false);
             document.getElementById('scan-spinner').classList.add('hidden');
             document.getElementById('btn-stop-scan').classList.add('hidden');
@@ -1577,11 +1961,11 @@
             document.getElementById('scan-headline').textContent = finalText;
         }
 
-        // ==================== 6. 全方位分享系統（LINE / 純文字 / Canvas PNG 圖卡 / 社群） ====================
+        // ==================== 7. 全方位分享系統（LINE / 純文字 / Canvas PNG / 社群） ====================
         function buildShareText(p) {
             const period = getPeriodInfo(p.startDate, p.endDate);
             const items = (p.contents || []).map(c => `  ✓ ${c}`).join('\n');
-            const statusText = p.verifyStatus === 'verified' ? '✅ AI 已驗證有效' : (p.verifyStatus === 'invalid' ? '❌ 注意：此優惠可能已失效' : '⏳ 待查證優惠');
+            const statusText = p.verifyStatus === 'verified' ? '✅ AI 實查有效' : (p.verifyStatus === 'expired' ? '❌ 注意：此優惠已失效' : (p.verifyStatus === 'reported' ? '🚩 注意：用戶回報異常' : '⏳ 待查證優惠'));
             return [
                 `🔥【${p.brand}｜${p.highlightBadge}】`,
                 `${p.title}`,
@@ -1590,7 +1974,7 @@
                 `📅 活動期間：${formatDateFull(p.startDate, '即日起')} ～ ${formatDateFull(p.endDate, '長期有效')}（${period.label}）`,
                 `🛡️ 狀態：${statusText}`,
                 p.sourceUrl ? `🔗 來源：${p.sourceUrl}` : '',
-                `— 來自「省錢雷達 Ultra v3」`
+                `— 來自「省錢雷達 Ultra v4」`
             ].filter(Boolean).join('\n');
         }
 
@@ -1604,7 +1988,6 @@
             lucide.createIcons();
         }
 
-        // 利用 HTML5 Canvas 繪製高解析 800×520 品牌配色優惠圖卡
         function renderShareCanvas(p) {
             const canvas = document.getElementById('share-canvas');
             const ctx = canvas.getContext('2d');
@@ -1612,29 +1995,25 @@
             const asset = resolveBrandAsset(p.brand, p.brandDomain);
             const period = getPeriodInfo(p.startDate, p.endDate);
 
-            // 背景底色
             ctx.fillStyle = '#F8FAFC';
             ctx.fillRect(0, 0, W, H);
 
-            // 頂部品牌色漸層橫幅
             const grad = ctx.createLinearGradient(0, 0, W, 150);
             grad.addColorStop(0, asset.hex1);
             grad.addColorStop(1, asset.hex2 || '#1E293B');
             ctx.fillStyle = grad;
             ctx.fillRect(0, 0, W, 138);
 
-            // 品牌名與徽章
             ctx.fillStyle = '#FFFFFF';
             ctx.font = '900 34px "Noto Sans TC", sans-serif';
             ctx.fillText(p.brand, 44, 72);
 
             ctx.font = '600 18px "Noto Sans TC", sans-serif';
             ctx.fillStyle = 'rgba(255,255,255,0.88)';
-            ctx.fillText(`省錢雷達 Ultra v3・${p.category}`, 44, 108);
+            ctx.fillText(`省錢雷達 Ultra v4・${p.category}`, 44, 108);
 
-            // 右上角驗證狀態章
-            const badgeText = p.verifyStatus === 'verified' ? '✅ AI 已驗證有效' : (p.verifyStatus === 'invalid' ? '❌ 異常/失效' : '⏳ 待查證');
-            ctx.fillStyle = p.verifyStatus === 'verified' ? '#10B981' : (p.verifyStatus === 'invalid' ? '#E11D48' : '#64748B');
+            const badgeText = p.verifyStatus === 'verified' ? '✅ AI 實查有效' : (p.verifyStatus === 'expired' ? '❌ 已失效' : (p.verifyStatus === 'reported' ? '🚩 回報異常' : '⏳ 待查證'));
+            ctx.fillStyle = p.verifyStatus === 'verified' ? '#10B981' : (p.verifyStatus === 'expired' ? '#E11D48' : (p.verifyStatus === 'reported' ? '#EA580C' : '#64748B'));
             roundRect(ctx, W - 220, 44, 176, 44, 22);
             ctx.fill();
             ctx.fillStyle = '#FFFFFF';
@@ -1643,7 +2022,6 @@
             ctx.fillText(badgeText, W - 132, 72);
             ctx.textAlign = 'left';
 
-            // 主卡片白底
             ctx.fillStyle = '#FFFFFF';
             roundRect(ctx, 32, 158, W - 64, 314, 24);
             ctx.fill();
@@ -1651,7 +2029,6 @@
             ctx.lineWidth = 2;
             ctx.stroke();
 
-            // 超大折扣短標膠囊
             ctx.fillStyle = '#FFF1F2';
             roundRect(ctx, 56, 182, 230, 52, 14);
             ctx.fill();
@@ -1661,7 +2038,6 @@
             ctx.font = '900 28px "Noto Sans TC", sans-serif';
             ctx.fillText(p.highlightBadge, 74, 218);
 
-            // 若有折扣碼，右側畫出虛線代碼框
             if (p.code) {
                 ctx.fillStyle = '#EEF2FF';
                 roundRect(ctx, 310, 182, 434, 52, 14);
@@ -1676,13 +2052,11 @@
                 ctx.fillText(`代碼：${p.code}`, 332, 217);
             }
 
-            // 優惠主標題
             ctx.fillStyle = '#0F172A';
             ctx.font = '800 24px "Noto Sans TC", sans-serif';
             const titleLines = wrapText(ctx, p.title, W - 112).slice(0, 2);
             titleLines.forEach((line, idx) => ctx.fillText(line, 56, 274 + idx * 34));
 
-            // 包含內容清單
             const items = (p.contents || []).slice(0, 3);
             let y = 342;
             ctx.font = '600 18px "Noto Sans TC", sans-serif';
@@ -1695,15 +2069,13 @@
                 y += 30;
             });
 
-            // 底部期間列
             ctx.fillStyle = '#64748B';
             ctx.font = '700 16px "JetBrains Mono", "Noto Sans TC", sans-serif';
             ctx.fillText(`📅 期間：${formatDateFull(p.startDate, '即日起')} ～ ${formatDateFull(p.endDate, '長期有效')} (${period.label})`, 56, 452);
 
-            // 頁尾浮水印
             ctx.fillStyle = '#94A3B8';
             ctx.font = '600 14px "Noto Sans TC", sans-serif';
-            ctx.fillText('省錢雷達 Ultra v3｜AI 實查驗證優惠站', 44, 500);
+            ctx.fillText('省錢雷達 Ultra v4｜獨立自架 AI 實查優惠站', 44, 500);
         }
 
         function roundRect(ctx, x, y, w, h, r) {
@@ -1720,10 +2092,8 @@
             const lines = [];
             let cur = '';
             for (const ch of String(text)) {
-                if (ctx.measureText(cur + ch).width > maxWidth) {
-                    lines.push(cur);
-                    cur = ch;
-                } else cur += ch;
+                if (ctx.measureText(cur + ch).width > maxWidth) { lines.push(cur); cur = ch; }
+                else cur += ch;
             }
             if (cur) lines.push(cur);
             return lines;
@@ -1767,17 +2137,14 @@
             if (!p) return;
             const text = buildShareText(p);
             if (navigator.share) {
-                try {
-                    await navigator.share({ title: `${p.brand} ${p.highlightBadge}`, text, url: p.sourceUrl || undefined });
-                } catch (e) {}
+                try { await navigator.share({ title: `${p.brand} ${p.highlightBadge}`, text, url: p.sourceUrl || undefined }); } catch (e) {}
             } else {
                 copyShareText();
             }
         }
 
         function copyShareText() {
-            const text = document.getElementById('share-text-preview').value;
-            copyToClipboard(text, '📋 已複製完整優惠文字，可直接貼到 LINE 群組！');
+            copyToClipboard(document.getElementById('share-text-preview').value, '📋 已複製完整優惠文字，可直接貼到 LINE 群組！');
         }
 
         // ==================== 畫面渲染 ====================
@@ -1790,6 +2157,7 @@
         }
 
         function renderAll() {
+            renderApiStatusBtn();
             renderAdminUI();
             renderStats();
             renderCategoryTabs();
@@ -1801,12 +2169,24 @@
             lucide.createIcons();
         }
 
+        function renderApiStatusBtn() {
+            const btn = document.getElementById('btn-api-status');
+            if (isApiConfigured()) {
+                const label = state.settings.apiMode === 'proxy' ? '代理已連線' : (state.settings.apiMode === 'preview' ? '預覽模式' : 'API 已就緒');
+                btn.className = 'px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer';
+                btn.innerHTML = `<i data-lucide="cpu" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">${label}</span>`;
+            } else {
+                btn.className = 'px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer animate-pulse';
+                btn.innerHTML = `<i data-lucide="key-round" class="w-3.5 h-3.5"></i><span>設定 API</span>`;
+            }
+        }
+
         function renderAdminUI() {
             const btn = document.getElementById('admin-status-btn');
             const lockIcon = document.getElementById('manual-add-lock-icon');
             if (state.isAdmin) {
                 btn.className = 'px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer';
-                btn.innerHTML = '<i data-lucide="unlock" class="w-3.5 h-3.5"></i><span>管理員已解鎖</span>';
+                btn.innerHTML = '<i data-lucide="unlock" class="w-3.5 h-3.5"></i><span>管理員</span>';
                 lockIcon.classList.add('hidden');
             } else {
                 btn.className = 'px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 hover:bg-slate-200/70 text-slate-600 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer';
@@ -1819,7 +2199,7 @@
             let v = 0, u = 0, inv = 0;
             state.promos.forEach(p => {
                 if (p.verifyStatus === 'verified') v++;
-                else if (p.verifyStatus === 'invalid') inv++;
+                else if (p.verifyStatus === 'expired' || p.verifyStatus === 'reported') inv++;
                 else u++;
             });
             document.getElementById('stat-verified').textContent = v;
@@ -1857,772 +2237,5 @@
                         class="shrink-0 px-2.5 py-1.5 rounded-full text-[11px] font-bold border transition cursor-pointer ${active ? f.active + ' shadow-2xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">
                         ${f.label}
                     </button>
-                `;
-            }).join('');
-        }
 
-        function renderPromoTypeChips() {
-            document.getElementById('promo-type-chips').innerHTML = PROMO_TYPES.map(t => {
-                const active = state.promoType === t.id;
-                return `
-                    <button onclick="selectPromoType('${t.id}')"
-                        class="shrink-0 px-2.5 py-1.5 rounded-full text-[11px] font-bold border transition flex items-center gap-1 cursor-pointer ${active ? t.active + ' shadow-2xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">
-                        ${t.emoji ? `<span>${t.emoji}</span>` : ''}
-                        <span>${t.label}</span>
-                    </button>
-                `;
-            }).join('');
-        }
-
-        function renderBrandQuickBar() {
-            const map = {};
-            state.promos.forEach(p => {
-                if (!map[p.brand]) map[p.brand] = { count: 0, domain: p.brandDomain || '', customUrl: p.customLogoUrl || '' };
-                map[p.brand].count++;
-            });
-            const sorted = Object.entries(map).sort((a, b) => b[1].count - a[1].count).slice(0, 14);
-            document.getElementById('brand-quick-bar').innerHTML = sorted.map(([brand, meta]) => {
-                const active = state.brandFilter === brand;
-                return `
-                    <button onclick="toggleBrandFilter('${escapeHTML(brand)}')"
-                        class="shrink-0 pl-1.5 pr-2.5 py-1 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 cursor-pointer ${active ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs' : 'bg-white text-slate-700 border-slate-200/90 hover:border-indigo-300 hover:text-indigo-600'}">
-                        ${getBrandLogoHtml(brand, meta.domain, meta.customUrl, 'xs')}
-                        <span>${escapeHTML(brand)}</span>
-                        <span class="opacity-65">${meta.count}</span>
-                    </button>
-                `;
-            }).join('');
-        }
-
-        function renderViewToggle() {
-            const btnCard = document.getElementById('view-btn-card');
-            const btnList = document.getElementById('view-btn-list');
-            if (state.viewMode === 'card') {
-                btnCard.className = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-white text-slate-900 shadow-2xs flex items-center gap-1 cursor-pointer';
-                btnList.className = 'px-2.5 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer';
-            } else {
-                btnList.className = 'px-2.5 py-1 rounded-lg text-xs font-bold bg-white text-slate-900 shadow-2xs flex items-center gap-1 cursor-pointer';
-                btnCard.className = 'px-2.5 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer';
-            }
-        }
-
-        function getTypeBadgeHTML(typeId) {
-            const t = PROMO_TYPES.find(x => x.id === typeId) || PROMO_TYPES[1];
-            return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${t.badge}">${t.emoji} ${t.label}</span>`;
-        }
-
-        function getFilteredPromos() {
-            let list = state.promos.filter(p => {
-                if (state.category === '__fav__' && !p.isPinned) return false;
-                else if (state.category !== 'all' && !state.category.startsWith('__') && p.category !== state.category) return false;
-
-                if (state.verifyFilter !== 'all') {
-                    const st = p.verifyStatus || 'unverified';
-                    if (state.verifyFilter === 'invalid' && st !== 'invalid' && st !== 'warning') return false;
-                    else if (state.verifyFilter !== 'invalid' && st !== state.verifyFilter) return false;
-                }
-
-                if (state.promoType !== 'all' && p.promoType !== state.promoType) return false;
-                if (state.brandFilter && p.brand !== state.brandFilter) return false;
-
-                if (state.localSearch.trim()) {
-                    const q = state.localSearch.toLowerCase().trim();
-                    const hay = `${p.brand} ${p.title} ${p.highlightBadge} ${p.code} ${(p.contents || []).join(' ')} ${p.description}`.toLowerCase();
-                    if (!hay.includes(q)) return false;
-                }
-                return true;
-            });
-
-            list.sort((a, b) => {
-                if (state.sortBy === 'pinned' && a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-                if (state.sortBy === 'verified') {
-                    const rank = s => s === 'verified' ? 0 : (s === 'warning' ? 1 : (s === 'unverified' ? 2 : 3));
-                    if (rank(a.verifyStatus) !== rank(b.verifyStatus)) return rank(a.verifyStatus) - rank(b.verifyStatus);
-                }
-                if (state.sortBy === 'brand') return a.brand.localeCompare(b.brand, 'zh-Hant');
-                if (state.sortBy === 'expiry') {
-                    const dA = getPeriodInfo(a.startDate, a.endDate).daysLeft;
-                    const dB = getPeriodInfo(b.startDate, b.endDate).daysLeft;
-                    if (dA !== dB) return dA - dB;
-                }
-                if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
-                return b.createdAt - a.createdAt;
-            });
-
-            return list;
-        }
-
-        function renderPromos() {
-            const list = getFilteredPromos();
-            const container = document.getElementById('promo-container');
-            const emptyEl = document.getElementById('empty-state');
-            const filterBar = document.getElementById('active-filter-bar');
-
-            const activeFilters = [];
-            if (state.verifyFilter !== 'all') activeFilters.push(`狀態：${VERIFY_FILTERS.find(x => x.id === state.verifyFilter)?.label}`);
-            if (state.brandFilter) activeFilters.push(`品牌：${state.brandFilter}`);
-            if (state.localSearch.trim()) activeFilters.push(`關鍵字：「${state.localSearch.trim()}」`);
-
-            if (activeFilters.length > 0) {
-                filterBar.classList.remove('hidden');
-                document.getElementById('active-filter-text').innerHTML = `<span>正在檢視 <strong>${list.length}</strong> 筆結果（${activeFilters.join(' ・ ')}）</span>`;
-            } else {
-                filterBar.classList.add('hidden');
-            }
-
-            if (list.length === 0) {
-                container.innerHTML = '';
-                emptyEl.classList.remove('hidden');
-                return;
-            }
-            emptyEl.classList.add('hidden');
-
-            if (state.viewMode === 'card') {
-                container.className = 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4';
-                container.innerHTML = list.map(renderCardHTML).join('');
-            } else {
-                container.className = 'bg-white rounded-2xl border border-slate-200/90 shadow-2xs divide-y divide-slate-100 overflow-hidden';
-                container.innerHTML = list.map(renderListRowHTML).join('');
-            }
-        }
-
-        // ==================== 直覺卡片視圖（56px 高清 Logo + 驗證徽章 + 分享/驗證操作列） ====================
-        function renderCardHTML(p) {
-            const asset = resolveBrandAsset(p.brand, p.brandDomain);
-            const period = getPeriodInfo(p.startDate, p.endDate);
-            const hasCode = p.code && p.code.trim() !== '';
-            const items = Array.isArray(p.contents) && p.contents.length > 0 ? p.contents : [p.title];
-            const previewItems = items.slice(0, 3);
-            const isVerifying = state.verifyingIds.has(p.id);
-            const isInvalid = p.verifyStatus === 'invalid';
-
-            return `
-                <article class="bg-white rounded-2xl border ${isInvalid ? 'border-rose-300 opacity-75' : (p.isNew ? 'border-indigo-300 animate-new-glow' : 'border-slate-200/90')} hover:border-indigo-400 hover:shadow-md transition-all flex flex-col justify-between overflow-hidden animate-card-in">
-                    <!-- 頂部品牌識別色帶 -->
-                    <div class="h-1.5 w-full bg-gradient-to-r ${asset.bar}"></div>
-
-                    <div class="p-4 sm:p-5 flex flex-col flex-grow justify-between gap-3.5">
-                        <div class="space-y-3">
-                            <!-- 頂部：56px 高清品牌 Logo + 品牌名 + 驗證徽章 + 收藏 -->
-                            <div class="flex items-start justify-between gap-2.5">
-                                <div class="flex items-center gap-3 min-w-0">
-                                    ${getBrandLogoHtml(p.brand, p.brandDomain, p.customLogoUrl, 'md')}
-                                    <div class="min-w-0 space-y-1">
-                                        <div class="flex items-center gap-1.5">
-                                            <span class="text-sm font-black text-slate-900 truncate">${escapeHTML(p.brand)}</span>
-                                            ${p.isNew ? '<span class="px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black">NEW</span>' : ''}
-                                        </div>
-                                        <div class="flex flex-wrap items-center gap-1">
-                                            ${getVerifyBadgeHTML(p.verifyStatus)}
-                                            ${getTypeBadgeHTML(p.promoType)}
-                                        </div>
-                                    </div>
-                                </div>
-                                <button onclick="togglePin('${p.id}')" class="p-1.5 rounded-lg transition shrink-0 cursor-pointer ${p.isPinned ? 'text-amber-400 bg-amber-50' : 'text-slate-300 hover:text-amber-400 hover:bg-slate-100'}" title="收藏">
-                                    <i data-lucide="star" class="w-4 h-4 ${p.isPinned ? 'fill-current' : ''}"></i>
-                                </button>
-                            </div>
-
-                            <!-- 超大折扣亮點 + 主標題 -->
-                            <div onclick="openDetail('${p.id}')" class="cursor-pointer group space-y-1.5">
-                                <div class="inline-block px-2.5 py-1 rounded-xl ${isInvalid ? 'bg-slate-100 text-slate-400 line-through border-slate-200' : 'bg-rose-50 text-rose-600 border-rose-200/80'} border font-black text-lg tracking-tight leading-none">
-                                    ${escapeHTML(p.highlightBadge)}
-                                </div>
-                                <h3 class="text-[15px] font-bold ${isInvalid ? 'text-slate-500 line-through' : 'text-slate-900 group-hover:text-indigo-600'} transition leading-snug line-clamp-2">
-                                    ${escapeHTML(p.title)}
-                                </h3>
-                            </div>
-
-                            <!-- 優惠包含內容明細 -->
-                            <div onclick="openDetail('${p.id}')" class="cursor-pointer bg-slate-50/90 hover:bg-indigo-50/40 border border-slate-200/70 rounded-xl p-2.5 space-y-1.5 transition">
-                                <div class="flex items-center justify-between text-[10px] font-bold text-slate-400">
-                                    <span class="flex items-center gap-1 text-slate-500"><i data-lucide="package-check" class="w-3 h-3 text-emerald-600"></i> 優惠包含內容</span>
-                                    <span>${escapeHTML(period.shortRange)}</span>
-                                </div>
-                                <ul class="space-y-1">
-                                    ${previewItems.map(item => `
-                                        <li class="text-xs text-slate-700 font-medium flex items-start gap-1.5 leading-snug">
-                                            <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5"></i>
-                                            <span class="line-clamp-1">${escapeHTML(item)}</span>
-                                        </li>
-                                    `).join('')}
-                                </ul>
-                            </div>
-                        </div>
-
-                        <!-- 底部行動區：折扣碼秒複製 + 驗證 / 分享 / 詳情 -->
-                        <div class="pt-3 border-t border-slate-100 space-y-2.5">
-                            ${hasCode ? `
-                                <div class="p-2 bg-slate-50 border border-dashed border-indigo-300 rounded-xl flex items-center justify-between gap-2">
-                                    <code class="font-mono font-extrabold text-sm text-indigo-700 tracking-wider pl-1.5 truncate select-all">${escapeHTML(p.code)}</code>
-                                    <button onclick="copyCode(this, '${escapeHTML(p.code)}')" class="shrink-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-bold transition flex items-center gap-1 cursor-pointer">
-                                        <i data-lucide="copy" class="w-3.5 h-3.5"></i> <span>複製</span>
-                                    </button>
-                                </div>
-                            ` : ''}
-
-                            <div class="flex items-center justify-between gap-1.5">
-                                <button onclick="verifySinglePromo('${p.id}')" ${isVerifying ? 'disabled' : ''} class="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer">
-                                    ${isVerifying ? '<span class="w-3 h-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin"></span> 查核中' : '<i data-lucide="search-check" class="w-3.5 h-3.5"></i> 驗證真偽'}
-                                </button>
-                                <button onclick="openShareModal('${p.id}')" class="flex-1 py-1.5 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-[11px] font-bold transition flex items-center justify-center gap-1 cursor-pointer">
-                                    <i data-lucide="share-2" class="w-3.5 h-3.5"></i> 分享
-                                </button>
-                                <button onclick="openDetail('${p.id}')" class="py-1.5 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition cursor-pointer">
-                                    詳情
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </article>
-            `;
-        }
-
-        // ==================== 極速清單視圖 ====================
-        function renderListRowHTML(p) {
-            const hasCode = p.code && p.code.trim() !== '';
-            const contentSummary = (p.contents || []).slice(0, 2).join('・');
-
-            return `
-                <div class="p-3 sm:px-5 sm:py-3.5 hover:bg-indigo-50/40 transition flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <div onclick="openDetail('${p.id}')" class="flex items-center gap-3 min-w-0 flex-grow cursor-pointer">
-                        ${getBrandLogoHtml(p.brand, p.brandDomain, p.customLogoUrl, 'sm')}
-                        <span class="shrink-0 px-2 py-1 rounded-lg bg-rose-50 text-rose-600 border border-rose-200/80 font-black text-xs min-w-[74px] text-center">
-                            ${escapeHTML(p.highlightBadge)}
-                        </span>
-                        <div class="min-w-0 flex-grow">
-                            <div class="flex flex-wrap items-center gap-1.5">
-                                <span class="text-xs font-extrabold text-slate-900 shrink-0">${escapeHTML(p.brand)}</span>
-                                ${getVerifyBadgeHTML(p.verifyStatus)}
-                                ${getTypeBadgeHTML(p.promoType)}
-                            </div>
-                            <div class="text-xs sm:text-sm font-bold text-slate-800 truncate mt-0.5">${escapeHTML(p.title)}</div>
-                            <div class="text-[11px] text-slate-500 truncate">含：${escapeHTML(contentSummary)}</div>
-                        </div>
-                    </div>
-
-                    <div class="flex items-center justify-end gap-1.5 shrink-0 pl-12 sm:pl-0">
-                        ${hasCode ? `
-                            <button onclick="copyCode(this, '${escapeHTML(p.code)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-mono font-bold transition cursor-pointer">
-                                ${escapeHTML(p.code)}
-                            </button>
-                        ` : ''}
-                        <button onclick="verifySinglePromo('${p.id}')" class="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition cursor-pointer" title="驗證真實性">
-                            <i data-lucide="search-check" class="w-4 h-4"></i>
-                        </button>
-                        <button onclick="openShareModal('${p.id}')" class="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition cursor-pointer" title="分享這筆優惠">
-                            <i data-lucide="share-2" class="w-4 h-4"></i>
-                        </button>
-                    </div>
-                </div>
-            `;
-        }
-
-        // ==================== 詳情抽屜（72px 高清 Logo + AI 驗證報告 + 智慧修復提案 + 期間時間軸 + 分享） ====================
-        function openDetail(id) {
-            const p = state.promos.find(x => x.id === id);
-            if (!p) return;
-            const modal = document.getElementById('detail-modal');
-            modal.dataset.promoId = id;
-
-            const asset = resolveBrandAsset(p.brand, p.brandDomain);
-            const period = getPeriodInfo(p.startDate, p.endDate);
-            const items = Array.isArray(p.contents) && p.contents.length > 0 ? p.contents : [p.title];
-            const isVerifying = state.verifyingIds.has(p.id);
-
-            document.getElementById('detail-banner').className = `px-6 py-5 bg-gradient-to-r ${asset.bar} text-white flex items-center justify-between gap-3`;
-            document.getElementById('detail-banner').innerHTML = `
-                <div class="flex items-center gap-3.5 min-w-0">
-                    ${getBrandLogoHtml(p.brand, p.brandDomain, p.customLogoUrl, 'lg')}
-                    <div class="min-w-0">
-                        <div class="text-lg font-black truncate drop-shadow-xs">${escapeHTML(p.brand)}</div>
-                        <div class="flex flex-wrap items-center gap-1.5 mt-1">
-                            <span class="px-2 py-0.5 rounded-md bg-black/25 text-white text-[10px] font-bold">${escapeHTML(p.category)}</span>
-                            <span class="px-2 py-0.5 rounded-md bg-white/95 text-slate-800 text-[10px] font-extrabold">${escapeHTML(p.highlightBadge)}</span>
-                        </div>
-                    </div>
-                </div>
-                <button onclick="closeModal('detail-modal')" class="p-1.5 rounded-xl bg-black/20 hover:bg-black/35 text-white transition cursor-pointer shrink-0">
-                    <i data-lucide="x" class="w-5 h-5"></i>
-                </button>
-            `;
-
-            const verifyBg = p.verifyStatus === 'verified' ? 'bg-emerald-50/80 border-emerald-200' : (p.verifyStatus === 'invalid' ? 'bg-rose-50/80 border-rose-200' : 'bg-amber-50/70 border-amber-200');
-
-            document.getElementById('detail-content').innerHTML = `
-                <!-- 標題與快捷分享列 -->
-                <div class="flex items-start justify-between gap-3">
-                    <h3 class="text-lg font-extrabold text-slate-900 leading-snug">${escapeHTML(p.title)}</h3>
-                    <button onclick="openShareModal('${p.id}')" class="shrink-0 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer">
-                        <i data-lucide="share-2" class="w-3.5 h-3.5"></i> 分享
-                    </button>
-                </div>
-
-                <!-- AI 真實性查核報告卡片 -->
-                <div class="rounded-2xl border p-4 space-y-3 ${verifyBg}">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex items-center gap-2">
-                            ${getVerifyBadgeHTML(p.verifyStatus)}
-                            ${p.verifyConfidence != null ? `<span class="text-[11px] font-mono font-bold text-slate-600">可信度 ${p.verifyConfidence}%</span>` : ''}
-                        </div>
-                        <button onclick="verifySinglePromo('${p.id}')" ${isVerifying ? 'disabled' : ''} class="px-3 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer">
-                            ${isVerifying ? '<span class="w-3 h-3 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin"></span> 聯網查核中...' : '<i data-lucide="search-check" class="w-3.5 h-3.5 text-emerald-600"></i> 立即聯網驗證'}
-                        </button>
-                    </div>
-                    <p class="text-xs text-slate-700 leading-relaxed font-medium">
-                        ${escapeHTML(p.verifyNote || '尚未進行聯網查核，點擊右上角按鈕即可透過 Google 搜尋核對官網最新資訊。')}
-                        ${p.verifiedAt ? `<span class="text-slate-400 ml-1">(${escapeHTML(p.verifiedAt)} 查核)</span>` : ''}
-                    </p>
-
-                    ${(p.verifySources && p.verifySources.length > 0) ? `
-                        <div class="pt-2 border-t border-black/5 space-y-1">
-                            <div class="text-[10px] font-bold text-slate-500">🔗 查核來源連結（點擊親眼核對）：</div>
-                            <div class="flex flex-wrap gap-1.5">
-                                ${p.verifySources.map(s => `
-                                    <a href="${escapeHTML(s.uri)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/90 hover:bg-white border border-slate-200 text-[11px] text-indigo-600 font-semibold max-w-[200px] truncate">
-                                        <i data-lucide="external-link" class="w-3 h-3 shrink-0"></i>
-                                        <span class="truncate">${escapeHTML(s.title)}</span>
-                                    </a>
-                                `).join('')}
-                            </div>
-                        </div>
-                    ` : ''}
-
-                    ${p.replacementDeal ? `
-                        <div class="bg-white rounded-xl p-3 border border-indigo-200 shadow-xs space-y-2">
-                            <div class="text-xs font-extrabold text-indigo-700 flex items-center gap-1">
-                                <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> AI 查到同品牌最新真實替代優惠：
-                            </div>
-                            <div class="text-xs font-bold text-slate-800">【${escapeHTML(p.replacementDeal.highlightBadge)}】${escapeHTML(p.replacementDeal.title)}</div>
-                            ${p.replacementDeal.code ? `<div class="text-xs font-mono text-indigo-600 font-bold">新代碼：${escapeHTML(p.replacementDeal.code)}</div>` : ''}
-                            <button onclick="applyReplacementDeal('${p.id}')" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer">
-                                ✨ 一鍵更新為此最新真實優惠
-                            </button>
-                        </div>
-                    ` : ''}
-                </div>
-
-                <!-- 優惠期間時間軸 -->
-                <div class="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-3">
-                    <div class="flex items-center justify-between gap-2">
-                        <span class="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
-                            <i data-lucide="calendar-range" class="w-4 h-4 text-indigo-600"></i> 優惠活動期間
-                        </span>
-                        <span class="px-2.5 py-0.5 rounded-full border text-[11px] ${period.badgeCls}">${period.label}</span>
-                    </div>
-                    <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 bg-white rounded-xl p-3 border border-slate-200/80">
-                        <div>
-                            <div class="text-[10px] font-bold text-slate-400">開始日期</div>
-                            <div class="text-xs sm:text-sm font-mono font-extrabold text-slate-800 mt-0.5">${formatDateFull(p.startDate, '即日起')}</div>
-                        </div>
-                        <div class="w-7 h-7 rounded-full bg-indigo-50 text-indigo-500 flex items-center justify-center">
-                            <i data-lucide="arrow-right" class="w-4 h-4"></i>
-                        </div>
-                        <div class="text-right">
-                            <div class="text-[10px] font-bold text-slate-400">結束日期</div>
-                            <div class="text-xs sm:text-sm font-mono font-extrabold text-rose-600 mt-0.5">${formatDateFull(p.endDate, '長期有效')}</div>
-                        </div>
-                    </div>
-                    <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div class="h-full ${period.barCls} rounded-full transition-all duration-500" style="width: ${period.progress}%"></div>
-                    </div>
-                </div>
-
-                ${p.code ? `
-                    <div class="p-4 bg-indigo-50/80 border-2 border-dashed border-indigo-300 rounded-2xl flex items-center justify-between gap-3">
-                        <div>
-                            <div class="text-[11px] font-bold text-indigo-600">優惠折扣碼</div>
-                            <code class="font-mono font-black text-2xl text-indigo-800 tracking-wider select-all">${escapeHTML(p.code)}</code>
-                        </div>
-                        <button onclick="copyCode(this, '${escapeHTML(p.code)}')" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
-                            複製代碼
-                        </button>
-                    </div>
-                ` : ''}
-
-                <!-- 優惠包含內容明細 -->
-                <div class="space-y-2">
-                    <h4 class="text-xs font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-                        <i data-lucide="package-check" class="w-4 h-4 text-emerald-600"></i> 優惠包含內容明細
-                    </h4>
-                    <ul class="bg-emerald-50/50 border border-emerald-200/70 rounded-2xl p-4 space-y-2">
-                        ${items.map(item => `
-                            <li class="text-sm text-slate-800 font-semibold flex items-start gap-2">
-                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5"></i>
-                                <span>${escapeHTML(item)}</span>
-                            </li>
-                        `).join('')}
-                    </ul>
-                </div>
-
-                <div class="space-y-1.5">
-                    <h4 class="text-xs font-extrabold text-slate-500 uppercase tracking-wider">活動簡介與規則</h4>
-                    <p class="text-sm text-slate-700 leading-relaxed whitespace-pre-line bg-slate-50 p-4 rounded-2xl border border-slate-200/70">${escapeHTML(p.description)}</p>
-                </div>
-
-                ${p.howToUse ? `
-                    <div class="bg-amber-50/70 border border-amber-200/80 rounded-2xl p-3.5 text-xs text-amber-900 font-semibold flex items-start gap-2">
-                        <i data-lucide="footprints" class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
-                        <div><span class="font-extrabold">使用步驟：</span>${escapeHTML(p.howToUse)}</div>
-                    </div>
-                ` : ''}
-            `;
-
-            document.getElementById('detail-footer').innerHTML = `
-                <div class="flex items-center gap-2">
-                    <button onclick="reportInvalid('${p.id}')" class="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold transition flex items-center gap-1 cursor-pointer">
-                        <i data-lucide="flag" class="w-3.5 h-3.5"></i> 回報無效
-                    </button>
-                    ${state.isAdmin ? `
-                        <button onclick="closeModal('detail-modal'); openPromoModal('${p.id}')" class="px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition cursor-pointer">編輯</button>
-                        <button onclick="closeModal('detail-modal'); askDelete('${p.id}')" class="px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold transition cursor-pointer">刪除</button>
-                    ` : ''}
-                </div>
-                <button onclick="closeModal('detail-modal')" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer">關閉</button>
-            `;
-
-            openModal('detail-modal');
-            lucide.createIcons();
-        }
-
-        // ==================== 管理員權限、CRUD 與備份 ====================
-        function handleAdminButtonClick() {
-            if (state.isAdmin) openModal('admin-settings-modal');
-            else { state.pendingAction = null; openAuthModal(); }
-        }
-
-        function requireAdmin(callback) {
-            if (state.isAdmin) callback();
-            else { state.pendingAction = callback; openAuthModal(); }
-        }
-
-        function openAuthModal() {
-            document.getElementById('auth-error').classList.add('hidden');
-            const input = document.getElementById('admin-pwd-input');
-            input.value = '';
-            openModal('auth-modal');
-            setTimeout(() => input.focus(), 80);
-        }
-
-        function handleAdminLogin(e) {
-            e.preventDefault();
-            const val = document.getElementById('admin-pwd-input').value;
-            if (hashPwd(val) === state.settings.pwdHash) {
-                state.isAdmin = true;
-                const next = state.pendingAction;
-                state.pendingAction = null;
-                closeModal('auth-modal');
-                renderAdminUI();
-                lucide.createIcons();
-                showToast('🔓 管理員模式已解鎖', 'success');
-                if (typeof next === 'function') next();
-            } else {
-                document.getElementById('auth-error').classList.remove('hidden');
-                document.getElementById('admin-pwd-input').value = '';
-            }
-        }
-
-        function saveGuestScanSetting() {
-            state.settings.allowGuestScan = document.getElementById('toggle-guest-scan').checked;
-            saveSettings();
-            showToast(state.settings.allowGuestScan ? '已允許訪客使用 AI 掃描' : '已限制僅管理員可使用 AI 掃描');
-        }
-
-        function handleChangePassword(e) {
-            e.preventDefault();
-            const p1 = document.getElementById('new-pwd-1').value;
-            const p2 = document.getElementById('new-pwd-2').value;
-            if (p1 !== p2) { showToast('兩次密碼不一致', 'error'); return; }
-            state.settings.pwdHash = hashPwd(p1);
-            saveSettings();
-            document.getElementById('new-pwd-1').value = '';
-            document.getElementById('new-pwd-2').value = '';
-            showToast('管理員密碼已更新！', 'success');
-        }
-
-        function purgeInvalidAndExpired() {
-            const before = state.promos.length;
-            state.promos = state.promos.filter(p => p.verifyStatus !== 'invalid' && getPeriodInfo(p.startDate, p.endDate).status !== 'expired');
-            const removed = before - state.promos.length;
-            savePromos();
-            renderAll();
-            showToast(removed > 0 ? `已清理 ${removed} 筆已失效／過期優惠` : '目前沒有失效或過期優惠', 'success');
-        }
-
-        function logoutAdmin() {
-            state.isAdmin = false;
-            closeModal('admin-settings-modal');
-            renderAdminUI();
-            lucide.createIcons();
-            showToast('🔒 已重新上鎖返回訪客模式');
-        }
-
-        function updateFormLogoPreview() {
-            const brand = document.getElementById('f-brand').value.trim() || '商店';
-            const domain = document.getElementById('f-domain').value.trim();
-            const customUrl = document.getElementById('f-logo-url').value.trim();
-            document.getElementById('form-logo-preview').innerHTML = getBrandLogoHtml(brand, domain, customUrl, 'lg');
-        }
-
-        function openPromoModal(editId = null) {
-            document.getElementById('promo-form').reset();
-            document.getElementById('edit-id').value = '';
-            if (editId) {
-                const p = state.promos.find(x => x.id === editId);
-                if (p) {
-                    document.getElementById('promo-modal-title').textContent = '編輯優惠資訊';
-                    document.getElementById('edit-id').value = p.id;
-                    document.getElementById('f-brand').value = p.brand;
-                    document.getElementById('f-badge').value = p.highlightBadge;
-                    document.getElementById('f-domain').value = p.brandDomain || '';
-                    document.getElementById('f-logo-url').value = p.customLogoUrl || '';
-                    document.getElementById('f-category').value = p.category;
-                    document.getElementById('f-type').value = p.promoType;
-                    document.getElementById('f-title').value = p.title;
-                    document.getElementById('f-code').value = p.code || '';
-                    document.getElementById('f-start-date').value = p.startDate || '';
-                    document.getElementById('f-end-date').value = p.endDate || '';
-                    document.getElementById('f-contents').value = (p.contents || []).join('\n');
-                    document.getElementById('f-desc').value = p.description || '';
-                    document.getElementById('f-how').value = p.howToUse || '';
-                    document.getElementById('f-url').value = p.sourceUrl || '';
-                }
-            } else {
-                document.getElementById('promo-modal-title').textContent = '手動新增優惠';
-            }
-            updateFormLogoPreview();
-            openModal('promo-modal');
-        }
-
-        function handlePromoSubmit(e) {
-            e.preventDefault();
-            const id = document.getElementById('edit-id').value;
-            const contentsArr = document.getElementById('f-contents').value.split(/\n|,|，/).map(s => s.trim()).filter(Boolean);
-
-            const payload = {
-                brand: document.getElementById('f-brand').value.trim(),
-                highlightBadge: document.getElementById('f-badge').value.trim(),
-                brandDomain: document.getElementById('f-domain').value.trim(),
-                customLogoUrl: document.getElementById('f-logo-url').value.trim(),
-                category: document.getElementById('f-category').value,
-                promoType: document.getElementById('f-type').value,
-                title: document.getElementById('f-title').value.trim(),
-                code: document.getElementById('f-code').value.trim().toUpperCase(),
-                startDate: document.getElementById('f-start-date').value || '',
-                endDate: document.getElementById('f-end-date').value || '',
-                contents: contentsArr.length > 0 ? contentsArr : [document.getElementById('f-title').value.trim()],
-                description: document.getElementById('f-desc').value.trim(),
-                howToUse: document.getElementById('f-how').value.trim(),
-                sourceUrl: document.getElementById('f-url').value.trim()
-            };
-
-            if (id) {
-                const idx = state.promos.findIndex(x => x.id === id);
-                if (idx !== -1) state.promos[idx] = { ...state.promos[idx], ...payload };
-                showToast('優惠已更新！', 'success');
-            } else {
-                state.promos.unshift({
-                    id: 'm-' + Date.now(),
-                    ...payload,
-                    verifyStatus: 'verified',
-                    verifyNote: '由管理員手動建立並確認',
-                    verifiedAt: getTodayStr(),
-                    verifySources: [],
-                    verifyConfidence: 100,
-                    replacementDeal: null,
-                    isNew: true,
-                    isPinned: false,
-                    source: 'manual',
-                    createdAt: Date.now()
-                });
-                showToast('已新增優惠！', 'success');
-            }
-            savePromos();
-            closeModal('promo-modal');
-            renderAll();
-        }
-
-        function askDelete(id) {
-            const p = state.promos.find(x => x.id === id);
-            if (!p) return;
-            state.deleteId = id;
-            document.getElementById('delete-target-label').textContent = `「${p.brand} - ${p.title}」`;
-            document.getElementById('confirm-delete-btn').onclick = () => {
-                state.promos = state.promos.filter(x => x.id !== state.deleteId);
-                savePromos();
-                closeModal('delete-modal');
-                renderAll();
-                showToast('已刪除該優惠');
-            };
-            openModal('delete-modal');
-        }
-
-        function openBackupModal() { openModal('backup-modal'); }
-
-        function exportData() {
-            const blob = new Blob([JSON.stringify(state.promos, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `省錢雷達Ultra_v3備份_${getTodayStr()}.json`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-            showToast('備份檔已開始下載', 'success');
-        }
-
-        function importData(e) {
-            const file = e.target.files[0];
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = ev => {
-                try {
-                    const arr = JSON.parse(ev.target.result);
-                    if (Array.isArray(arr)) {
-                        state.promos = arr;
-                        savePromos();
-                        renderAll();
-                        closeModal('backup-modal');
-                        showToast(`已成功匯入 ${arr.length} 筆優惠！`, 'success');
-                    } else showToast('JSON 格式不正確', 'error');
-                } catch (err) { showToast('檔案解析失敗', 'error'); }
-                e.target.value = '';
-            };
-            reader.readAsText(file);
-        }
-
-        function resetToPresets() {
-            state.promos = getPresetPromos();
-            state.bannerDismissed = false;
-            savePromos();
-            resetAllFilters();
-            closeModal('backup-modal');
-            showToast('已重置為初始 12 筆台灣示範範本', 'success');
-        }
-
-        // ==================== 互動與工具函式 ====================
-        function bindEvents() {
-            document.getElementById('local-filter-input').addEventListener('input', e => {
-                state.localSearch = e.target.value;
-                document.getElementById('clear-local-filter').classList.toggle('hidden', !state.localSearch);
-                renderPromos();
-                lucide.createIcons();
-            });
-            document.getElementById('sort-select').addEventListener('change', e => {
-                state.sortBy = e.target.value;
-                renderPromos();
-                lucide.createIcons();
-            });
-            ['detail-modal', 'share-modal', 'auth-modal', 'admin-settings-modal', 'promo-modal', 'backup-modal', 'delete-modal'].forEach(id => {
-                document.getElementById(id).addEventListener('click', e => {
-                    if (e.target.id === id) closeModal(id);
-                });
-            });
-        }
-
-        function selectCategory(id) { state.category = id; renderAll(); }
-        function selectVerifyFilter(id) { state.verifyFilter = id; renderAll(); }
-        function selectPromoType(id) { state.promoType = id; renderAll(); }
-        function toggleBrandFilter(b) { state.brandFilter = state.brandFilter === b ? '' : b; renderAll(); }
-        function setViewMode(mode) { state.viewMode = mode; renderAll(); }
-
-        function clearLocalFilter() {
-            state.localSearch = '';
-            document.getElementById('local-filter-input').value = '';
-            document.getElementById('clear-local-filter').classList.add('hidden');
-            renderPromos();
-            lucide.createIcons();
-        }
-
-        function resetAllFilters() {
-            state.category = 'all';
-            state.verifyFilter = 'all';
-            state.promoType = 'all';
-            state.brandFilter = '';
-            state.localSearch = '';
-            document.getElementById('local-filter-input').value = '';
-            document.getElementById('clear-local-filter').classList.add('hidden');
-            renderAll();
-        }
-
-        function togglePin(id) {
-            const p = state.promos.find(x => x.id === id);
-            if (p) {
-                p.isPinned = !p.isPinned;
-                savePromos();
-                renderAll();
-                showToast(p.isPinned ? '已加入我的收藏 ⭐' : '已取消收藏');
-            }
-        }
-
-        function copyToClipboard(text, successMsg) {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            try {
-                document.execCommand('copy');
-                showToast(successMsg, 'success');
-                return true;
-            } catch (e) {
-                showToast('複製失敗，請手動選取', 'error');
-                return false;
-            } finally {
-                document.body.removeChild(ta);
-            }
-        }
-
-        function copyCode(btnEl, code) {
-            if (copyToClipboard(code, `已複製折扣碼：${code}`) && btnEl) {
-                const origHTML = btnEl.innerHTML;
-                const origClass = btnEl.className;
-                btnEl.className = origClass.replace(/bg-indigo-\d+|hover:bg-indigo-\d+/g, '') + ' bg-emerald-600 text-white';
-                btnEl.innerHTML = '✓ 已複製';
-                setTimeout(() => {
-                    btnEl.className = origClass;
-                    btnEl.innerHTML = origHTML;
-                    lucide.createIcons();
-                }, 1500);
-            }
-        }
-
-        function openModal(id) {
-            const m = document.getElementById(id);
-            m.classList.remove('hidden');
-            m.classList.add('flex');
-        }
-
-        function closeModal(id) {
-            const m = document.getElementById(id);
-            m.classList.add('hidden');
-            m.classList.remove('flex');
-        }
-
-        function escapeHTML(str) {
-            if (!str) return '';
-            return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-        }
-
-        function showToast(msg, type = 'default') {
-            const container = document.getElementById('toast-container');
-            const t = document.createElement('div');
-            let bg = 'bg-slate-900 text-white';
-            if (type === 'success') bg = 'bg-emerald-600 text-white';
-            if (type === 'error') bg = 'bg-rose-600 text-white';
-            t.className = `${bg} px-4 py-2.5 rounded-2xl shadow-lg text-xs font-bold transition-all duration-300 translate-y-3 opacity-0`;
-            t.textContent = msg;
-            container.appendChild(t);
-            requestAnimationFrame(() => t.classList.remove('translate-y-3', 'opacity-0'));
-            setTimeout(() => {
-                t.classList.add('translate-y-2', 'opacity-0');
-                setTimeout(() => t.remove(), 300);
-            }, 2600);
-        }
-
-        window.addEventListener('DOMContentLoaded', init);
-    </script>
-</body>
-</html>
+```
