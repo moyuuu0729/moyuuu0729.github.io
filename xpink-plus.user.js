@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：橫豎屏分類 / AI影片獨立篩選 / 封面預覽進度條 / 抖音模式
 // @namespace    https://xpink-video.com/
-// @version      1.3.0
-// @description  為 xpink-video.com 打造直接從影片偵測橫豎屏與AI分類（免標題）、無空位緊密排版、點封面一下預覽再點開啟、全螢幕抖音連刷（橫滑快轉可上下調範圍）與去廣告。
+// @version      1.4.0
+// @description  為 xpink-video.com 打造直接從影片偵測橫豎屏與AI分類（免標題）、無空位緊密排版、點封面一下有聲預覽再點直接從該部進抖音模式（橫滑快轉可上下調範圍）與去廣告。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -42,6 +42,7 @@
     let cfg = loadCfg();
     let lastAdToastTs = 0;
     let lastTouchTs = 0;
+    let lastInlineScrubTs = 0;
     let toastTimer = null;
 
     // 無限滾動狀態
@@ -208,7 +209,7 @@
             color: #ffffff !important;
         }
 
-        /* 列表卡片內嵌預覽與進度條覆蓋層（點封面一下預覽、再點一下進入影片） */
+        /* 列表卡片內嵌預覽與進度條覆蓋層（點一下有聲預覽、再點一下直接進抖音模式） */
         .xp-inline-preview {
             position: absolute !important;
             inset: 0 !important;
@@ -1397,7 +1398,7 @@
         } catch {}
     }
 
-    // ==================== 5. 列表卡片強化與原地預覽（點一下預覽、再點一下進入影片） ====================
+    // ==================== 5. 列表卡片強化與原地有聲預覽（再點一下進抖音模式） ====================
     function closeAllInlinePreviews(exceptContainer = null) {
         document.querySelectorAll('.xp-inline-preview').forEach((box) => {
             if (exceptContainer && box.parentElement === exceptContainer) return;
@@ -1417,7 +1418,7 @@
         wrap.className = 'xp-inline-preview';
         wrap.dataset.xpTrigger = triggerMode;
         wrap.innerHTML = `
-            <video muted playsinline webkit-playsinline referrerpolicy="no-referrer" preload="metadata" loop></video>
+            <video playsinline webkit-playsinline referrerpolicy="no-referrer" preload="metadata" loop></video>
             <div class="xp-inline-status">⏳ 載入預覽...</div>
             <div class="xp-inline-bar">
                 <input type="range" class="xp-inline-range" min="0" max="1000" value="0">
@@ -1431,7 +1432,14 @@
         const rangeEl = wrap.querySelector('.xp-inline-range');
         const timeEl = wrap.querySelector('.xp-inline-time');
 
-        // 僅攔截進度條區域的點擊，點擊預覽畫面本身可穿透進入影片
+        // 預覽直接播聲音；點擊觸發時先同步解鎖媒體元素以保留瀏覽器有聲播放權限
+        video.muted = false;
+        video.volume = 1;
+        if (triggerMode === 'click') {
+            try { video.load(); } catch {}
+        }
+
+        // 僅攔截進度條區域的操作，點擊預覽畫面本身則交由外層進入抖音模式
         ['click', 'pointerdown', 'touchstart', 'touchend'].forEach((evt) => {
             barEl.addEventListener(evt, (e) => {
                 e.stopPropagation();
@@ -1454,6 +1462,7 @@
                 video.currentTime = (Number(rangeEl.value) / 1000) * video.duration;
             }
             scrubbing = false;
+            lastInlineScrubTs = Date.now();
         };
         rangeEl.addEventListener('change', commitInlineSeek);
         rangeEl.addEventListener('pointerup', commitInlineSeek);
@@ -1471,7 +1480,18 @@
             statusEl.textContent = '⚠️ 串流無法播放';
         });
 
-        const streamUrl = await resolveStreamUrl(item);
+        const playWithSound = (v) => {
+            v.muted = false;
+            v.volume = 1;
+            v.play().catch((err) => {
+                if (!wrap.isConnected || (err && err.name === 'AbortError')) return;
+                // 若被瀏覽器自動播放政策阻擋（如未點擊僅滑鼠懸停），退回靜音播放保底
+                v.muted = true;
+                v.play().catch(() => {});
+            });
+        };
+
+        const streamUrl = item.source || streamCache.get(item.url) || await resolveStreamUrl(item);
         if (!wrap.isConnected) return;
 
         if (!streamUrl) {
@@ -1479,13 +1499,9 @@
             return;
         }
 
-        const mode = await attachVideoSource(video, streamUrl, null, (v) => {
-            v.muted = true;
-            v.play().catch(() => {});
-        });
+        const mode = await attachVideoSource(video, streamUrl, null, playWithSound);
         if (mode !== 'hls') {
-            video.muted = true;
-            video.play().catch(() => {});
+            playWithSound(video);
         }
     }
 
@@ -1533,20 +1549,26 @@
 
             enqueueVideoProbe({ card, group, info });
 
-            // 點一下封面開始預覽，再點一下進入影片
+            // 點一下封面開始有聲預覽，再點一下直接進入抖音模式並從該部開始
             const onCoverClick = (e) => {
-                if (e.target.closest('.xp-inline-bar')) {
-                    e.preventDefault();
-                    e.stopPropagation();
+                e.preventDefault();
+                e.stopPropagation();
+
+                if (e.target.closest('.xp-inline-bar') || Date.now() - lastInlineScrubTs < 260) {
                     return;
                 }
+
                 const activeWrap = mediaBox.querySelector('.xp-inline-preview');
                 if (!activeWrap) {
-                    e.preventDefault();
-                    e.stopPropagation();
                     openInlineCardPreview(mediaBox, info, 'click');
-                } else if (!e.target.closest('a[href]') && info.url) {
-                    location.href = info.url;
+                } else {
+                    // 更新最新偵測到的方向與 AI 狀態再進抖音模式
+                    const startItem = Object.assign({}, info, {
+                        orient: card.dataset.xpOrient || info.orient,
+                        isAi: card.dataset.xpAi === '1' || info.isAi,
+                        source: streamCache.get(info.url) || info.source
+                    });
+                    openFeedMode(startItem);
                 }
             };
 
@@ -1730,7 +1752,7 @@
         }
     }
 
-    // ==================== 7. 抖音模式（封面＋進度條＋橫滑快轉可上下調範圍＋AI獨立篩選） ====================
+    // ==================== 7. 抖音模式（封面＋進度條＋橫滑快轉可上下調範圍＋指定起始影片） ====================
     function passFeedFilters(item) {
         if (cfg.aiFilter === 'only' && !item.isAi) return false;
         if (cfg.aiFilter === 'exclude' && item.isAi) return false;
@@ -1793,8 +1815,10 @@
             : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
-    function openFeedMode() {
+    function openFeedMode(startItem = null) {
         if (feedOpen) return;
+        const targetStart = startItem && typeof startItem === 'object' && startItem.url ? startItem : null;
+
         closeAllInlinePreviews();
         enhanceCardsOnPage();
         document.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch {} });
@@ -2121,7 +2145,7 @@
             }
         };
 
-        const rebuildFeedList = async () => {
+        const rebuildFeedList = async (preferredStartItem = null) => {
             hlsInstances.forEach((h) => { try { h.destroy(); } catch {} });
             hlsInstances.clear();
             track.innerHTML = '';
@@ -2138,6 +2162,15 @@
             feedNextUrl = infNextUrl || findNextPageUrl(document, location.href);
             feedVisitedUrls.add(location.href);
 
+            let startIdx = 0;
+            if (preferredStartItem && preferredStartItem.url) {
+                startIdx = feedItems.findIndex((it) => it.url === preferredStartItem.url);
+                if (startIdx === -1) {
+                    feedItems.unshift(Object.assign({}, preferredStartItem));
+                    startIdx = 0;
+                }
+            }
+
             if (feedItems.length === 0 && feedNextUrl) {
                 showHud('⏳ 正在跨頁搜尋符合條件的影片...', 0);
                 await loadMoreFeed(8);
@@ -2151,7 +2184,7 @@
                 showHud('⚠️ 找不到符合目前篩選條件的影片', 1800);
                 return;
             }
-            goToSlide(0);
+            goToSlide(startIdx, true);
         };
 
         const activateSlide = async (idx) => {
@@ -2187,7 +2220,7 @@
                     statusEl.style.pointerEvents = 'none';
                     statusEl.style.display = 'block';
                 }
-                const streamUrl = await resolveStreamUrl(item);
+                const streamUrl = item.source || streamCache.get(item.url) || await resolveStreamUrl(item);
                 if (!feedOpen || idx !== feedIndex) return;
 
                 if (!streamUrl) {
@@ -2205,14 +2238,21 @@
             if (idx >= feedItems.length - 3) loadMoreFeed(4);
         };
 
-        const goToSlide = (targetIdx) => {
+        const goToSlide = (targetIdx, instant = false) => {
             syncSlidesDOM();
             if (!feedItems.length) return;
             const clamped = Math.max(0, Math.min(targetIdx, feedItems.length - 1));
             if (clamped !== feedIndex) lastNavDir = clamped > feedIndex ? 1 : -1;
             feedIndex = clamped;
-            track.classList.remove('dragging');
-            track.style.transform = `translate3d(0, -${feedIndex * 100}%, 0)`;
+            if (instant) {
+                track.classList.add('dragging');
+                track.style.transform = `translate3d(0, -${feedIndex * 100}%, 0)`;
+                void track.offsetHeight;
+                track.classList.remove('dragging');
+            } else {
+                track.classList.remove('dragging');
+                track.style.transform = `translate3d(0, -${feedIndex * 100}%, 0)`;
+            }
             counterEl.textContent = `${feedIndex + 1} / ${feedItems.length}`;
             activateSlide(feedIndex);
         };
@@ -2391,7 +2431,7 @@
             aiBtn.textContent = getAiFilterLabel();
             aiBtn.classList.toggle('ai-active', cfg.aiFilter === 'only');
             aiBtn.classList.toggle('active', cfg.aiFilter === 'exclude');
-            rebuildFeedList();
+            rebuildFeedList(null);
         });
 
         orientBtn.addEventListener('click', () => {
@@ -2401,7 +2441,7 @@
             applyRootFlags();
             orientBtn.textContent = getOrientLabel();
             orientBtn.classList.toggle('active', cfg.orientFilter !== 'all');
-            rebuildFeedList();
+            rebuildFeedList(null);
         });
 
         overlay.querySelector('#xp-feed-drawer-btn').addEventListener('click', () => {
@@ -2432,7 +2472,7 @@
 
         updateFeedClock();
         feedClockTimer = setInterval(updateFeedClock, 1000);
-        rebuildFeedList();
+        rebuildFeedList(targetStart);
     }
 
     function closeFeedMode() {
@@ -2470,7 +2510,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.3</span>
+                <span>⚡ Xpink 增強 v1.4</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -2506,8 +2546,8 @@
         });
         head.addEventListener('pointerup', () => { dragging = false; });
 
-        panel.querySelector('#xp-btn-feed').addEventListener('click', openFeedMode);
-        panel.querySelector('#xp-btn-feed-mini').addEventListener('click', openFeedMode);
+        panel.querySelector('#xp-btn-feed').addEventListener('click', () => openFeedMode(null));
+        panel.querySelector('#xp-btn-feed-mini').addEventListener('click', () => openFeedMode(null));
 
         panel.querySelector('#xp-panel-toggle').addEventListener('click', () => {
             cfg.panelCollapsed = !cfg.panelCollapsed;
