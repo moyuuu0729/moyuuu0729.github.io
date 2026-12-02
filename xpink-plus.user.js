@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 有聲預覽 / 抖音模式
 // @namespace    https://xpink-video.com/
-// @version      1.5.0
-// @description  為 xpink-video.com 打造已看過記錄與隱藏、移除封面下載鈕與右上角元素、直接從影片偵測橫豎屏與AI分類、無空位緊密排版、點封面一下有聲預覽再點直接進抖音模式（橫滑快轉可上下調範圍）與去廣告。
+// @version      1.5.1
+// @description  為 xpink-video.com 打造已看過記錄與隱藏（僅抖音播放才計入、預覽不算）、移除封面下載鈕與右上角元素、直接從影片偵測橫豎屏與AI分類、無空位緊密排版、點封面一下有聲預覽再點直接進抖音模式與去廣告。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -1121,7 +1121,6 @@
             const onclickAttr = el.getAttribute('onclick') || '';
             const shortText = (el.textContent || '').replace(/\s+/g, ' ').trim();
 
-            // 1. 移除下載按鈕或下載連結
             const isDownloadControl =
                 el.hasAttribute('download') ||
                 DOWNLOAD_ATTR_RE.test(`${cls} ${idStr} ${titleAttr} ${ariaAttr} ${hrefAttr} ${onclickAttr}`) ||
@@ -1132,13 +1131,11 @@
                 return;
             }
 
-            // 2. 移除疊在封面上的下載圖示按鈕與右上角所有原站元素
             const cs = getComputedStyle(el);
             const isOverlay = cs.position === 'absolute' || cs.position === 'fixed';
             if (!isOverlay) return;
 
             if (mediaBox.contains(el) && (tag === 'A' || tag === 'BUTTON')) {
-                // 封面內部額外的浮動按鈕（如無文字 SVG 下載鈕、書籤鈕、跳轉鈕）一律隱藏
                 const eRect = el.getBoundingClientRect();
                 if (!hasMediaRect || eRect.width < mRect.width * 0.75 || eRect.height < mRect.height * 0.75) {
                     el.classList.add('xp-cover-clean-hidden');
@@ -1567,7 +1564,6 @@
         };
     }
 
-    // 僅更新資料屬性供篩選與抖音模式使用，不在封面右上角疊加角標
     function applyCardMeta(card, { orient, isAi }) {
         if (!card) return;
         if (isAi) card.dataset.xpAi = '1';
@@ -1621,7 +1617,7 @@
         } catch {}
     }
 
-    // ==================== 5. 列表卡片強化與原地有聲預覽（再點一下進抖音模式） ====================
+    // ==================== 5. 列表卡片強化與原地有聲預覽（只預覽不算已看過） ====================
     function closeAllInlinePreviews(exceptContainer = null) {
         document.querySelectorAll('.xp-inline-preview').forEach((box) => {
             if (exceptContainer && box.parentElement === exceptContainer) return;
@@ -1700,7 +1696,6 @@
         });
         video.addEventListener('playing', () => {
             statusEl.style.display = 'none';
-            markAsWatched(item.url);
         });
         video.addEventListener('error', () => {
             statusEl.textContent = '⚠️ 串流無法播放';
@@ -1751,7 +1746,6 @@
                 mediaBox.style.position = 'relative';
             }
 
-            // 清理原站封面的下載按鈕與右上角元素
             cleanCardOverlays(card, mediaBox, img);
             setTimeout(() => {
                 if (card.isConnected) cleanCardOverlays(card, mediaBox, img);
@@ -1781,7 +1775,6 @@
 
             enqueueVideoProbe({ card, info });
 
-            // 點一下封面開始有聲預覽，再點一下直接進入抖音模式並從該部開始
             const onCoverClick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2496,9 +2489,8 @@
         };
         feedGoToSlide = goToSlide;
 
-        // 橫滑快轉支援上下滑動動態調整範圍（15s ~ 600s）
         const SCRUB_RANGES = [15, 30, 60, 90, 180, 300, 600];
-        const DEFAULT_RANGE_IDX = 3; // 預設 90 秒
+        const DEFAULT_RANGE_IDX = 3;
         let scrubRangeIdx = DEFAULT_RANGE_IDX;
         let hAnchorX = 0;
         let hAnchorY = 0;
@@ -2541,7 +2533,7 @@
                     const dyStep = curY - hAnchorY;
                     const STEP_PX = 42;
                     if (Math.abs(dyStep) >= STEP_PX) {
-                        const steps = Math.trunc(-dyStep / STEP_PX); // 往上滑增加範圍，往下滑減少範圍
+                        const steps = Math.trunc(-dyStep / STEP_PX);
                         const nextIdx = Math.max(0, Math.min(SCRUB_RANGES.length - 1, scrubRangeIdx + steps));
                         if (nextIdx !== scrubRangeIdx) {
                             scrubRangeIdx = nextIdx;
@@ -2757,7 +2749,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.5</span>
+                <span>⚡ Xpink 增強 v1.5.1</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
