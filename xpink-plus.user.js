@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：橫豎屏分類 / AI影片獨立篩選 / 封面預覽進度條 / 抖音模式
 // @namespace    https://xpink-video.com/
-// @version      1.2.0
-// @description  為 xpink-video.com 打造直接從影片偵測橫豎屏與AI分類（免標題）、無空位緊密排版、封面原地預覽進度條、全螢幕抖音連刷與去廣告。
+// @version      1.3.0
+// @description  為 xpink-video.com 打造直接從影片偵測橫豎屏與AI分類（免標題）、無空位緊密排版、點封面一下預覽再點開啟、全螢幕抖音連刷（橫滑快轉可上下調範圍）與去廣告。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -41,6 +41,7 @@
 
     let cfg = loadCfg();
     let lastAdToastTs = 0;
+    let lastTouchTs = 0;
     let toastTimer = null;
 
     // 無限滾動狀態
@@ -207,27 +208,7 @@
             color: #ffffff !important;
         }
 
-        /* 列表卡片原地預覽按鈕與內嵌進度條覆蓋層 */
-        .xp-preview-trigger {
-            position: absolute !important;
-            left: 7px !important;
-            bottom: 7px !important;
-            z-index: 19 !important;
-            padding: 4px 9px !important;
-            border-radius: 999px !important;
-            background: rgba(15, 17, 23, 0.88) !important;
-            border: 1px solid rgba(236, 72, 153, 0.65) !important;
-            color: #ffffff !important;
-            font-size: 11px !important;
-            font-weight: 700 !important;
-            cursor: pointer !important;
-            line-height: 1.2 !important;
-            backdrop-filter: blur(4px);
-        }
-        .xp-preview-trigger:hover {
-            background: rgba(236, 72, 153, 0.9) !important;
-        }
-
+        /* 列表卡片內嵌預覽與進度條覆蓋層（點封面一下預覽、再點一下進入影片） */
         .xp-inline-preview {
             position: absolute !important;
             inset: 0 !important;
@@ -238,6 +219,7 @@
             justify-content: flex-end !important;
             overflow: hidden !important;
             border-radius: inherit !important;
+            cursor: pointer !important;
         }
         .xp-inline-preview video {
             position: absolute !important;
@@ -246,6 +228,7 @@
             height: 100% !important;
             object-fit: contain !important;
             background: #000 !important;
+            pointer-events: none !important;
         }
         .xp-inline-status {
             position: absolute !important;
@@ -262,20 +245,6 @@
             white-space: nowrap !important;
             pointer-events: none !important;
         }
-        .xp-inline-close {
-            position: absolute !important;
-            top: 6px !important;
-            left: 6px !important;
-            z-index: 4 !important;
-            padding: 3px 8px !important;
-            border-radius: 999px !important;
-            background: rgba(15, 17, 23, 0.85) !important;
-            border: 1px solid rgba(255, 255, 255, 0.25) !important;
-            color: #fff !important;
-            font-size: 11px !important;
-            font-weight: 700 !important;
-            cursor: pointer !important;
-        }
         .xp-inline-bar {
             position: relative !important;
             z-index: 4 !important;
@@ -284,6 +253,7 @@
             gap: 6px !important;
             padding: 6px 8px !important;
             background: linear-gradient(to top, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.45)) !important;
+            cursor: default !important;
         }
         .xp-inline-range {
             flex: 1 !important;
@@ -632,7 +602,7 @@
             flex-direction: column;
             align-items: center;
             gap: 6px;
-            padding: 8px;
+            padding: 8px 10px;
             border-radius: 12px;
             background: rgba(12, 14, 20, 0.94);
             border: 1px solid rgba(236, 72, 153, 0.65);
@@ -648,10 +618,11 @@
             object-fit: contain;
         }
         #xp-seek-label {
-            font-size: 12.5px;
+            font-size: 12px;
             font-weight: 800;
             color: #fff;
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
         }
 
         #xp-feed-hud {
@@ -969,7 +940,6 @@
         });
     }
 
-    // 從影片網址解析解析度（例如 video.twimg.com/.../2160x3840/...）
     function parseOrientFromUrl(url) {
         if (!url) return '';
         const m = String(url).match(/\/(\d{3,4})x(\d{3,4})(?:\/|\.|_|\?|$)/);
@@ -981,7 +951,6 @@
         return '';
     }
 
-    // 直接載入影片中繼資料（videoWidth × videoHeight）判斷橫豎屏
     function detectVideoStreamOrient(streamUrl) {
         if (!streamUrl) return Promise.resolve('');
         if (orientCache.has(streamUrl)) return Promise.resolve(orientCache.get(streamUrl));
@@ -1086,7 +1055,6 @@
 
         let streamUrl = '';
 
-        // 1. 優先匹配 video.twimg.com 或一般 mp4 / m3u8
         const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/gi) || [];
         const mp4Hit = directMatches.find((u) => /\.mp4(?:\?|$)/i.test(u) && !AD_DOMAIN_RE.test(u));
         if (mp4Hit) {
@@ -1104,7 +1072,6 @@
             }
         }
 
-        // 2. DOM 內 <source> / <video> / <meta> 標籤與內頁文字
         const doc = new DOMParser().parseFromString(html, 'text/html');
         if (!streamUrl) {
             const vEl = doc.querySelector('video source[src], video[data-source], video[src], [data-video-url], [data-src*=".mp4"], [data-src*=".m3u8"]');
@@ -1114,7 +1081,6 @@
             }
         }
 
-        // 3. Base64 隱藏網址
         if (!streamUrl) {
             const b64Re = /["']([A-Za-z0-9+/=]{28,})["']/g;
             let m;
@@ -1130,7 +1096,6 @@
             }
         }
 
-        // 從內頁擷取標題、關鍵字、標籤與描述來偵測是否為 AI 影片
         const metaTexts = [
             doc.title || '',
             doc.querySelector('meta[name="keywords"]')?.getAttribute('content') || '',
@@ -1195,7 +1160,6 @@
             return resObj;
         }
 
-        // 1. 優先使用 GM_xmlhttpRequest 穿透跨網域 302 轉址
         const gmRes = await resolveViaGM(pageUrl);
         if (gmRes && (gmRes.streamUrl || gmRes.isAi)) {
             if (gmRes.streamUrl) streamCache.set(pageUrl, gmRes.streamUrl);
@@ -1203,7 +1167,6 @@
             return gmRes;
         }
 
-        // 2. 備援：同源 fetch
         try {
             const res = await fetch(pageUrl, { credentials: 'include', redirect: 'follow' });
             if (res.ok) {
@@ -1277,7 +1240,6 @@
         return count;
     }
 
-    // 向上找到「多欄網格/列表容器的直接子元素」，確保隱藏時整格收起不留空位
     function findGridItemContainer(a) {
         let cur = a;
         while (cur && cur.parentElement && cur.parentElement !== document.body && cur.parentElement !== document.documentElement) {
@@ -1332,7 +1294,7 @@
             if (t) textParts.push(t);
         });
         card.querySelectorAll('h1, h2, h3, h4, p, span, div').forEach((node) => {
-            if (node.closest('.xp-badge-group, .xp-inline-preview') || node.classList.contains('xp-preview-trigger')) return;
+            if (node.closest('.xp-badge-group, .xp-inline-preview')) return;
             if (node.children.length === 0) {
                 const t = (node.textContent || '').trim();
                 if (t) textParts.push(t);
@@ -1388,7 +1350,6 @@
         }
     }
 
-    // 背景佇列：直接解析影片串流並量測真實影片長寬比與 AI 標籤
     function enqueueVideoProbe(task) {
         probeQueue.push(task);
         pumpProbeQueue();
@@ -1436,7 +1397,7 @@
         } catch {}
     }
 
-    // ==================== 5. 列表卡片強化與原地預覽進度條 ====================
+    // ==================== 5. 列表卡片強化與原地預覽（點一下預覽、再點一下進入影片） ====================
     function closeAllInlinePreviews(exceptContainer = null) {
         document.querySelectorAll('.xp-inline-preview').forEach((box) => {
             if (exceptContainer && box.parentElement === exceptContainer) return;
@@ -1448,40 +1409,39 @@
         });
     }
 
-    async function openInlineCardPreview(mediaBox, item) {
+    async function openInlineCardPreview(mediaBox, item, triggerMode = 'click') {
         if (!mediaBox || mediaBox.querySelector('.xp-inline-preview')) return;
         closeAllInlinePreviews(mediaBox);
 
         const wrap = document.createElement('div');
         wrap.className = 'xp-inline-preview';
+        wrap.dataset.xpTrigger = triggerMode;
         wrap.innerHTML = `
             <video muted playsinline webkit-playsinline referrerpolicy="no-referrer" preload="metadata" loop></video>
             <div class="xp-inline-status">⏳ 載入預覽...</div>
-            <button type="button" class="xp-inline-close">✕ 結束預覽</button>
             <div class="xp-inline-bar">
                 <input type="range" class="xp-inline-range" min="0" max="1000" value="0">
                 <span class="xp-inline-time">00:00 / 00:00</span>
             </div>
         `;
 
-        ['click', 'pointerdown', 'touchstart'].forEach((evt) => {
-            wrap.addEventListener(evt, (e) => {
-                e.preventDefault();
+        const video = wrap.querySelector('video');
+        const statusEl = wrap.querySelector('.xp-inline-status');
+        const barEl = wrap.querySelector('.xp-inline-bar');
+        const rangeEl = wrap.querySelector('.xp-inline-range');
+        const timeEl = wrap.querySelector('.xp-inline-time');
+
+        // 僅攔截進度條區域的點擊，點擊預覽畫面本身可穿透進入影片
+        ['click', 'pointerdown', 'touchstart', 'touchend'].forEach((evt) => {
+            barEl.addEventListener(evt, (e) => {
                 e.stopPropagation();
+                if (evt === 'click') e.preventDefault();
             });
         });
 
         mediaBox.appendChild(wrap);
 
-        const video = wrap.querySelector('video');
-        const statusEl = wrap.querySelector('.xp-inline-status');
-        const closeBtn = wrap.querySelector('.xp-inline-close');
-        const rangeEl = wrap.querySelector('.xp-inline-range');
-        const timeEl = wrap.querySelector('.xp-inline-time');
-
         let scrubbing = false;
-        closeBtn.addEventListener('click', () => closeAllInlinePreviews());
-
         rangeEl.addEventListener('pointerdown', () => { scrubbing = true; });
         rangeEl.addEventListener('input', () => {
             if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -1558,7 +1518,6 @@
                 mediaBox.appendChild(group);
             }
 
-            // 先依封面比例給予即時初判，隨後由影片探測佇列直接從影片覆寫為最精準的橫豎屏
             if (img.complete && img.naturalWidth > 0) {
                 const initOrient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
                 applyCardBadges(card, group, { orient: initOrient, isAi: info.isAi });
@@ -1572,38 +1531,53 @@
                 });
             }
 
-            // 排入背景影片直接探測佇列（直接量測影片解析度＋掃描內頁 AI 標籤）
             enqueueVideoProbe({ card, group, info });
 
-            if (!mediaBox.querySelector('.xp-preview-trigger')) {
-                const prevBtn = document.createElement('button');
-                prevBtn.type = 'button';
-                prevBtn.className = 'xp-preview-trigger';
-                prevBtn.textContent = '▶ 預覽';
-                prevBtn.addEventListener('click', (e) => {
+            // 點一下封面開始預覽，再點一下進入影片
+            const onCoverClick = (e) => {
+                if (e.target.closest('.xp-inline-bar')) {
                     e.preventDefault();
                     e.stopPropagation();
-                    openInlineCardPreview(mediaBox, info);
-                });
-                mediaBox.appendChild(prevBtn);
+                    return;
+                }
+                const activeWrap = mediaBox.querySelector('.xp-inline-preview');
+                if (!activeWrap) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openInlineCardPreview(mediaBox, info, 'click');
+                } else if (!e.target.closest('a[href]') && info.url) {
+                    location.href = info.url;
+                }
+            };
 
-                let hoverTimer = null;
-                mediaBox.addEventListener('mouseenter', () => {
-                    hoverTimer = setTimeout(() => openInlineCardPreview(mediaBox, info), 420);
-                });
-                mediaBox.addEventListener('mouseleave', () => {
-                    clearTimeout(hoverTimer);
-                    if (mediaBox.querySelector('.xp-inline-preview')) {
-                        closeAllInlinePreviews();
-                    }
-                });
+            a.addEventListener('click', onCoverClick, true);
+            if (!a.contains(mediaBox)) {
+                mediaBox.addEventListener('click', onCoverClick, true);
             }
+
+            // 電腦滑鼠懸停自動預覽（避開手機觸控模擬的 mouseenter）
+            let hoverTimer = null;
+            mediaBox.addEventListener('mouseenter', () => {
+                if (Date.now() - lastTouchTs < 800) return;
+                hoverTimer = setTimeout(() => {
+                    if (!mediaBox.querySelector('.xp-inline-preview')) {
+                        openInlineCardPreview(mediaBox, info, 'hover');
+                    }
+                }, 420);
+            });
+            mediaBox.addEventListener('mouseleave', () => {
+                clearTimeout(hoverTimer);
+                const activeWrap = mediaBox.querySelector('.xp-inline-preview');
+                if (activeWrap && activeWrap.dataset.xpTrigger === 'hover') {
+                    closeAllInlinePreviews();
+                }
+            });
         });
 
         applyRootFlags();
     }
 
-    // ==================== 6. 滑到底部自動載入下一頁（不顯示礙眼單頁提示） ====================
+    // ==================== 6. 滑到底部自動載入下一頁 ====================
     function findNextPageUrl(doc, baseUrl) {
         const selectors = [
             'a[rel="next"][href]',
@@ -1716,7 +1690,6 @@
             if (!infNextUrl || infVisitedUrls.has(infNextUrl)) {
                 infDone = true;
             }
-            // 載入完成後一律隱藏提示條，維持畫面乾淨
             setInfiniteBar(false);
             return true;
         } catch {
@@ -1757,7 +1730,7 @@
         }
     }
 
-    // ==================== 7. 抖音模式（封面＋進度條＋快轉畫面預覽＋AI獨立篩選） ====================
+    // ==================== 7. 抖音模式（封面＋進度條＋橫滑快轉可上下調範圍＋AI獨立篩選） ====================
     function passFeedFilters(item) {
         if (cfg.aiFilter === 'only' && !item.isAi) return false;
         if (cfg.aiFilter === 'exclude' && item.isAi) return false;
@@ -1777,7 +1750,6 @@
             if (!info.url || existingUrls.has(info.url)) return;
             existingUrls.add(info.url);
 
-            // 若目前頁面卡片已經由影片探測更新過方向或 AI 狀態，直接沿用
             if (doc === document) {
                 if (card.dataset.xpOrient) info.orient = card.dataset.xpOrient;
                 if (card.dataset.xpAi === '1') info.isAi = true;
@@ -1928,10 +1900,11 @@
             if (ms > 0) hudTimer = setTimeout(() => hud.classList.remove('show'), ms);
         };
 
-        const updateSeekPreview = (video, targetSec) => {
+        const updateSeekPreview = (video, targetSec, rangeSec = null) => {
             if (!video || !Number.isFinite(video.duration)) return;
             seekPreviewBox.classList.add('show');
-            seekLabel.textContent = `${formatSec(targetSec)} / ${formatSec(video.duration)}`;
+            const rangeSuffix = rangeSec ? ` · 範圍 ${rangeSec}s (↕調範圍)` : '';
+            seekLabel.textContent = `${formatSec(targetSec)} / ${formatSec(video.duration)}${rangeSuffix}`;
             try {
                 if (video.videoWidth > 0 && video.videoHeight > 0) {
                     seekCtx.fillStyle = '#000';
@@ -2245,6 +2218,14 @@
         };
         feedGoToSlide = goToSlide;
 
+        // 橫滑快轉支援上下滑動動態調整範圍（15s ~ 600s）
+        const SCRUB_RANGES = [15, 30, 60, 90, 180, 300, 600];
+        const DEFAULT_RANGE_IDX = 3; // 預設 90 秒
+        let scrubRangeIdx = DEFAULT_RANGE_IDX;
+        let hAnchorX = 0;
+        let hAnchorY = 0;
+        let currentScrubTarget = 0;
+
         let tStartX = 0, tStartY = 0, gesture = null, scrubStart = 0, lastTap = 0;
         track.addEventListener('touchstart', (e) => {
             if (e.touches.length !== 1) return;
@@ -2252,16 +2233,26 @@
             tStartY = e.touches[0].clientY;
             gesture = null;
             scrubStart = getCurrentVideo()?.currentTime || 0;
+            currentScrubTarget = scrubStart;
         }, { passive: true });
 
         track.addEventListener('touchmove', (e) => {
             if (e.touches.length !== 1) return;
-            const dx = e.touches[0].clientX - tStartX;
-            const dy = e.touches[0].clientY - tStartY;
+            const curX = e.touches[0].clientX;
+            const curY = e.touches[0].clientY;
+            const dx = curX - tStartX;
+            const dy = curY - tStartY;
             if (!gesture) {
                 if (Math.hypot(dx, dy) < 12) return;
                 gesture = Math.abs(dy) >= Math.abs(dx) ? 'v' : 'h';
-                if (gesture === 'v') track.classList.add('dragging');
+                if (gesture === 'v') {
+                    track.classList.add('dragging');
+                } else {
+                    scrubRangeIdx = DEFAULT_RANGE_IDX;
+                    hAnchorX = curX;
+                    hAnchorY = curY;
+                    currentScrubTarget = scrubStart;
+                }
             }
             if (gesture === 'v') {
                 const off = (feedIndex === 0 && dy > 0) || (feedIndex === feedItems.length - 1 && dy < 0) ? dy * 0.28 : dy;
@@ -2269,9 +2260,24 @@
             } else if (gesture === 'h') {
                 const v = getCurrentVideo();
                 if (v && Number.isFinite(v.duration)) {
-                    const delta = Math.round((dx / Math.max(240, window.innerWidth)) * 90);
-                    const target = Math.max(0, Math.min(v.duration, scrubStart + delta));
-                    updateSeekPreview(v, target);
+                    const dyStep = curY - hAnchorY;
+                    const STEP_PX = 42;
+                    if (Math.abs(dyStep) >= STEP_PX) {
+                        const steps = Math.trunc(-dyStep / STEP_PX); // 往上滑增加範圍，往下滑減少範圍
+                        const nextIdx = Math.max(0, Math.min(SCRUB_RANGES.length - 1, scrubRangeIdx + steps));
+                        if (nextIdx !== scrubRangeIdx) {
+                            scrubRangeIdx = nextIdx;
+                            scrubStart = currentScrubTarget;
+                            hAnchorX = curX;
+                        }
+                        hAnchorY = curY;
+                    }
+
+                    const activeRange = SCRUB_RANGES[scrubRangeIdx];
+                    const dxFromAnchor = curX - hAnchorX;
+                    const delta = Math.round((dxFromAnchor / Math.max(240, window.innerWidth)) * activeRange);
+                    currentScrubTarget = Math.max(0, Math.min(v.duration, scrubStart + delta));
+                    updateSeekPreview(v, currentScrubTarget, activeRange);
                 }
             }
         }, { passive: true });
@@ -2288,8 +2294,7 @@
                 hideSeekPreview();
                 const v = getCurrentVideo();
                 if (v && Number.isFinite(v.duration)) {
-                    const delta = Math.round((dx / Math.max(240, window.innerWidth)) * 90);
-                    if (Math.abs(delta) >= 2) v.currentTime = Math.max(0, Math.min(v.duration, scrubStart + delta));
+                    v.currentTime = currentScrubTarget;
                 }
             } else if (Math.hypot(dx, dy) < 10 && !e.target.closest('button, input, a')) {
                 const v = getCurrentVideo();
@@ -2465,7 +2470,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.2</span>
+                <span>⚡ Xpink 增強 v1.3</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -2574,6 +2579,18 @@
         enhanceCardsOnPage();
         setupInfiniteScroll();
         setInterval(cleanAdsOnPage, 1500);
+
+        document.addEventListener('touchstart', () => {
+            lastTouchTs = Date.now();
+        }, { passive: true, capture: true });
+
+        // 點擊卡片以外空白處時關閉預覽
+        document.addEventListener('click', (e) => {
+            if (feedOpen) return;
+            if (!e.target.closest('.xp-card-wrap')) {
+                closeAllInlinePreviews();
+            }
+        });
 
         let scrollThrottle = null;
         const onScroll = () => {
