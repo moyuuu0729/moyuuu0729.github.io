@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 有聲預覽 / 抖音模式
+// @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與片長標示 / AI篩選 / 有聲預覽 / 抖音模式
 // @namespace    https://xpink-video.com/
-// @version      1.5.1
-// @description  為 xpink-video.com 打造已看過記錄與隱藏（僅抖音播放才計入、預覽不算）、移除封面下載鈕與右上角元素、直接從影片偵測橫豎屏與AI分類、無空位緊密排版、點封面一下有聲預覽再點直接進抖音模式與去廣告。
+// @version      1.5.2
+// @description  為 xpink-video.com 打造已看過記錄與隱藏（僅抖音播放計入）、移除原站下載鈕與右上角雜物、封面右上角顯示橫豎屏與右下角顯示片長、直接從影片偵測方向與AI分類、無空位緊密排版、點封面有聲預覽再點進抖音模式與去廣告。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -71,12 +71,13 @@
     let feedLoadingMore = false;
     const feedVisitedUrls = new Set();
 
-    const orientCache = new Map();
-    const streamCache = new Map(); // pageUrl -> streamUrl
-    const pageMetaCache = new Map(); // pageUrl -> { streamUrl, isAi }
+    const orientCache = new Map();     // imageUrl -> 'landscape' | 'portrait'
+    const videoMetaCache = new Map();  // streamUrl -> { orient, duration }
+    const streamCache = new Map();     // pageUrl -> streamUrl
+    const pageMetaCache = new Map();   // pageUrl -> { streamUrl, isAi }
     const hlsInstances = new Map();
 
-    // 背景影片探測佇列（直接從影片串流偵測橫豎屏與 AI）
+    // 背景影片探測佇列（直接從影片串流偵測橫豎屏、片長與 AI）
     const probeQueue = [];
     let activeProbes = 0;
     const MAX_CONCURRENT_PROBES = 3;
@@ -274,7 +275,7 @@
             pointer-events: none !important;
         }
 
-        /* 隱藏原站封面的下載按鈕與右上角角標／功能鈕 */
+        /* 隱藏原站封面的下載按鈕與原站右上角雜物 */
         .xp-card-wrap a[download],
         .xp-card-wrap a[href*="download"],
         .xp-card-wrap a[href*="/dl/"],
@@ -316,7 +317,7 @@
             filter: none !important;
         }
 
-        /* 封面左上角：已看過徽章（右上角保持完全乾淨） */
+        /* 封面左上角：已看過徽章 */
         .xp-watched-badge {
             position: absolute !important;
             top: 7px !important;
@@ -330,6 +331,49 @@
             font-size: 11px !important;
             font-weight: 700 !important;
             line-height: 1.3 !important;
+            pointer-events: none !important;
+            backdrop-filter: blur(4px);
+            white-space: nowrap !important;
+        }
+
+        /* 封面右上角：橫豎屏標示 */
+        .xp-orient-badge {
+            position: absolute !important;
+            top: 7px !important;
+            right: 7px !important;
+            z-index: 18 !important;
+            padding: 2px 7px !important;
+            border-radius: 6px !important;
+            background: rgba(15, 17, 23, 0.86) !important;
+            border: 1px solid rgba(255, 255, 255, 0.22) !important;
+            color: #f8fafc !important;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            line-height: 1.3 !important;
+            pointer-events: none !important;
+            backdrop-filter: blur(4px);
+            white-space: nowrap !important;
+        }
+        .xp-orient-badge.portrait {
+            background: rgba(236, 72, 153, 0.92) !important;
+            border-color: transparent !important;
+        }
+
+        /* 封面右下角：影片片長標示 */
+        .xp-duration-badge {
+            position: absolute !important;
+            bottom: 7px !important;
+            right: 7px !important;
+            z-index: 18 !important;
+            padding: 2px 7px !important;
+            border-radius: 6px !important;
+            background: rgba(10, 12, 18, 0.86) !important;
+            border: 1px solid rgba(255, 255, 255, 0.2) !important;
+            color: #ffffff !important;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            line-height: 1.3 !important;
+            font-variant-numeric: tabular-nums !important;
             pointer-events: none !important;
             backdrop-filter: blur(4px);
             white-space: nowrap !important;
@@ -903,6 +947,17 @@
             display: flex;
             gap: 3px;
         }
+        .xp-drawer-dur {
+            position: absolute !important;
+            bottom: 4px; right: 4px; z-index: 2;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            font-size: 10px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
         .xp-drawer-caption {
             padding: 6px !important;
             font-size: 11.5px !important;
@@ -1016,7 +1071,7 @@
         }
     }
 
-    // ==================== 2. 廣告與封面多餘按鈕（下載鈕、右上角角標）清理 ====================
+    // ==================== 2. 廣告與封面多餘按鈕（下載鈕、原站右上角雜物）清理 ====================
     function isExternalAdUrl(rawUrl) {
         const str = String(rawUrl || '').trim();
         if (!str || str === 'about:blank' || str.startsWith('javascript:')) return true;
@@ -1100,7 +1155,7 @@
         }
     }
 
-    // 隱藏原站封面的下載按鈕與右上角角標／按鈕
+    // 隱藏原站封面的下載按鈕與原站右上角角標／按鈕（保留腳本自建徽章）
     function cleanCardOverlays(card, mediaBox, coverImg) {
         if (!card || !mediaBox || !coverImg) return;
         const mRect = mediaBox.getBoundingClientRect();
@@ -1109,7 +1164,7 @@
         card.querySelectorAll('a, button, span, div, i').forEach((el) => {
             if (el === card || el === mediaBox || el === coverImg) return;
             if (el.contains(coverImg)) return;
-            if (el.classList.contains('xp-watched-badge') || el.classList.contains('xp-cover-clean-hidden')) return;
+            if (Array.from(el.classList).some((c) => c.startsWith('xp-'))) return;
             if (el.closest('.xp-inline-preview')) return;
 
             const tag = el.tagName;
@@ -1160,7 +1215,7 @@
         });
     }
 
-    // ==================== 3. 跨網域串流解析與直接從影片偵測方向 / AI ====================
+    // ==================== 3. 跨網域串流解析與直接從影片偵測方向 / 片長 / AI ====================
     function ensureHlsLibrary() {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         if (window.Hls || pageWin?.Hls) return Promise.resolve(window.Hls || pageWin.Hls);
@@ -1190,15 +1245,12 @@
         return '';
     }
 
-    function detectVideoStreamOrient(streamUrl) {
-        if (!streamUrl) return Promise.resolve('');
-        if (orientCache.has(streamUrl)) return Promise.resolve(orientCache.get(streamUrl));
+    // 直接載入影片中繼資料，同時取得真實橫豎屏與片長
+    function detectVideoStreamMeta(streamUrl) {
+        if (!streamUrl) return Promise.resolve({ orient: '', duration: '' });
+        if (videoMetaCache.has(streamUrl)) return Promise.resolve(videoMetaCache.get(streamUrl));
 
-        const fromUrl = parseOrientFromUrl(streamUrl);
-        if (fromUrl) {
-            orientCache.set(streamUrl, fromUrl);
-            return Promise.resolve(fromUrl);
-        }
+        const urlOrient = parseOrientFromUrl(streamUrl);
 
         return new Promise((resolve) => {
             const v = document.createElement('video');
@@ -1207,50 +1259,60 @@
             v.playsInline = true;
             v.referrerPolicy = 'no-referrer';
 
+            let hlsObj = null;
             let done = false;
-            const finish = (val) => {
+            const finish = (orientVal, durSec) => {
                 if (done) return;
                 done = true;
                 clearTimeout(timer);
+                if (hlsObj) {
+                    try { hlsObj.destroy(); } catch {}
+                    hlsObj = null;
+                }
                 try {
                     v.pause();
                     v.removeAttribute('src');
                     v.load();
                 } catch {}
-                if (val) orientCache.set(streamUrl, val);
-                resolve(val);
+                const finalOrient = orientVal || urlOrient;
+                const finalDur = Number.isFinite(durSec) && durSec > 0 ? formatSec(durSec) : '';
+                const result = { orient: finalOrient, duration: finalDur };
+                if (finalOrient || finalDur) videoMetaCache.set(streamUrl, result);
+                resolve(result);
             };
 
-            const timer = setTimeout(() => finish(''), 5500);
+            const timer = setTimeout(() => finish(urlOrient, NaN), 6000);
             v.addEventListener('loadedmetadata', () => {
-                if (v.videoWidth > 0 && v.videoHeight > 0) {
-                    finish(v.videoWidth >= v.videoHeight ? 'landscape' : 'portrait');
-                } else {
-                    finish('');
-                }
+                const o = (v.videoWidth > 0 && v.videoHeight > 0)
+                    ? (v.videoWidth >= v.videoHeight ? 'landscape' : 'portrait')
+                    : urlOrient;
+                finish(o, v.duration);
             });
-            v.addEventListener('error', () => finish(''));
+            v.addEventListener('error', () => finish(urlOrient, NaN));
 
             if (/\.m3u8(?:\?|$|#)/i.test(streamUrl) && !v.canPlayType('application/vnd.apple.mpegurl')) {
                 ensureHlsLibrary().then((HlsLib) => {
                     if (done) return;
                     if (HlsLib && HlsLib.isSupported()) {
-                        const hls = new HlsLib({ autoStartLoad: true, maxBufferLength: 2 });
-                        hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
-                            const lvl = hls.levels?.[0];
+                        let parsedOrient = urlOrient;
+                        hlsObj = new HlsLib({ autoStartLoad: true, maxBufferLength: 2 });
+                        hlsObj.on(HlsLib.Events.MANIFEST_PARSED, () => {
+                            const lvl = hlsObj?.levels?.[0];
                             if (lvl && lvl.width > 0 && lvl.height > 0) {
-                                try { hls.destroy(); } catch {}
-                                finish(lvl.width >= lvl.height ? 'landscape' : 'portrait');
+                                parsedOrient = lvl.width >= lvl.height ? 'landscape' : 'portrait';
                             }
                         });
-                        hls.on(HlsLib.Events.ERROR, (_e, d) => {
-                            if (d?.fatal) {
-                                try { hls.destroy(); } catch {}
-                                finish('');
+                        hlsObj.on(HlsLib.Events.LEVEL_LOADED, (_e, data) => {
+                            const dur = data?.details?.totalduration;
+                            if (Number.isFinite(dur) && dur > 0) {
+                                finish(parsedOrient, dur);
                             }
                         });
-                        hls.loadSource(streamUrl);
-                        hls.attachMedia(v);
+                        hlsObj.on(HlsLib.Events.ERROR, (_e, d) => {
+                            if (d?.fatal) finish(parsedOrient, NaN);
+                        });
+                        hlsObj.loadSource(streamUrl);
+                        hlsObj.attachMedia(v);
                     } else {
                         v.src = streamUrl;
                     }
@@ -1526,6 +1588,8 @@
 
         const textParts = [];
         const cardHrefs = [];
+        let domDuration = '';
+
         card.querySelectorAll('a[href]').forEach((link) => {
             if (link.closest('.xp-inline-preview') || link.classList.contains('xp-cover-clean-hidden')) return;
             const h = link.getAttribute('href') || '';
@@ -1534,10 +1598,16 @@
             if (t) textParts.push(t);
         });
         card.querySelectorAll('h1, h2, h3, h4, p, span, div').forEach((node) => {
-            if (node.closest('.xp-inline-preview') || node.classList.contains('xp-watched-badge') || node.classList.contains('xp-cover-clean-hidden')) return;
+            if (node.closest('.xp-inline-preview')) return;
+            if (Array.from(node.classList).some((c) => c.startsWith('xp-'))) return;
             if (node.children.length === 0) {
                 const t = (node.textContent || '').trim();
-                if (t) textParts.push(t);
+                if (t) {
+                    if (!domDuration && /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(t)) {
+                        domDuration = t;
+                    }
+                    textParts.push(t);
+                }
             }
         });
 
@@ -1560,14 +1630,54 @@
             source,
             title,
             isAi,
-            orient: card.dataset?.xpOrient || ''
+            orient: card.dataset?.xpOrient || '',
+            duration: card.dataset?.xpDuration || domDuration || ''
         };
     }
 
-    function applyCardMeta(card, { orient, isAi }) {
+    // 更新卡片資料屬性與封面標示（右上角：橫豎屏、右下角：片長）
+    function applyCardMeta(card, { orient, isAi, duration } = {}) {
         if (!card) return;
+        const mediaBox = card.querySelector('.xp-media-box');
+
         if (isAi) card.dataset.xpAi = '1';
-        if (orient) card.dataset.xpOrient = orient;
+
+        if (orient) {
+            card.dataset.xpOrient = orient;
+            if (mediaBox) {
+                let ob = mediaBox.querySelector('.xp-orient-badge');
+                if (!ob) {
+                    ob = document.createElement('span');
+                    ob.className = 'xp-orient-badge';
+                    mediaBox.appendChild(ob);
+                }
+                ob.classList.toggle('portrait', orient === 'portrait');
+                ob.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
+            }
+        }
+
+        if (duration) {
+            card.dataset.xpDuration = duration;
+            if (mediaBox) {
+                let db = mediaBox.querySelector('.xp-duration-badge');
+                if (!db) {
+                    db = document.createElement('span');
+                    db.className = 'xp-duration-badge';
+                    mediaBox.appendChild(db);
+                }
+                db.textContent = duration;
+            }
+        }
+    }
+
+    function syncCardMetaByUrl(url, meta) {
+        const key = normalizeVideoKey(url);
+        if (!key) return;
+        document.querySelectorAll('.xp-card-wrap').forEach((card) => {
+            if (normalizeVideoKey(card.dataset.xpUrl) === key) {
+                applyCardMeta(card, meta);
+            }
+        });
     }
 
     function enqueueVideoProbe(task) {
@@ -1603,15 +1713,21 @@
                 streamCache.set(info.url, streamUrl);
                 if (detectIsAiVideo(streamUrl)) pageAi = true;
 
-                const videoOrient = await detectVideoStreamOrient(streamUrl);
-                if (videoOrient) {
-                    info.orient = videoOrient;
+                // 先從網址解析度立即更新一次橫豎屏，再非同步抓取真實片長與解析度
+                const quickOrient = parseOrientFromUrl(streamUrl);
+                if (quickOrient && card.isConnected) {
+                    info.orient = quickOrient;
+                    applyCardMeta(card, { orient: quickOrient, isAi: pageAi });
                 }
+
+                const vMeta = await detectVideoStreamMeta(streamUrl);
+                if (vMeta.orient) info.orient = vMeta.orient;
+                if (vMeta.duration) info.duration = vMeta.duration;
             }
 
             if (pageAi) info.isAi = true;
             if (card.isConnected) {
-                applyCardMeta(card, { orient: info.orient, isAi: info.isAi });
+                applyCardMeta(card, { orient: info.orient, isAi: info.isAi, duration: info.duration });
                 applyRootFlags();
             }
         } catch {}
@@ -1688,6 +1804,21 @@
         rangeEl.addEventListener('change', commitInlineSeek);
         rangeEl.addEventListener('pointerup', commitInlineSeek);
 
+        video.addEventListener('loadedmetadata', () => {
+            const metaUpdate = {};
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+                metaUpdate.orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
+                item.orient = metaUpdate.orient;
+            }
+            if (Number.isFinite(video.duration) && video.duration > 0) {
+                metaUpdate.duration = formatSec(video.duration);
+                item.duration = metaUpdate.duration;
+            }
+            if (card && (metaUpdate.orient || metaUpdate.duration)) {
+                applyCardMeta(card, metaUpdate);
+            }
+        });
+
         video.addEventListener('timeupdate', () => {
             if (!scrubbing && Number.isFinite(video.duration) && video.duration > 0) {
                 rangeEl.value = String(Math.round((video.currentTime / video.duration) * 1000));
@@ -1762,10 +1893,10 @@
 
             if (img.complete && img.naturalWidth > 0) {
                 const initOrient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
-                applyCardMeta(card, { orient: initOrient, isAi: info.isAi });
+                applyCardMeta(card, { orient: initOrient, isAi: info.isAi, duration: info.duration });
             } else {
                 img.loading = 'eager';
-                applyCardMeta(card, { orient: '', isAi: info.isAi });
+                applyCardMeta(card, { orient: '', isAi: info.isAi, duration: info.duration });
                 detectImageOrient(info.poster || img.src).then((imgOrient) => {
                     if (!card.dataset.xpOrient && imgOrient) {
                         applyCardMeta(card, { orient: imgOrient, isAi: info.isAi });
@@ -1789,6 +1920,7 @@
                 } else {
                     const startItem = Object.assign({}, info, {
                         orient: card.dataset.xpOrient || info.orient,
+                        duration: card.dataset.xpDuration || info.duration,
                         isAi: card.dataset.xpAi === '1' || info.isAi,
                         source: streamCache.get(info.url) || info.source
                     });
@@ -1998,6 +2130,7 @@
 
             if (doc === document) {
                 if (card.dataset.xpOrient) info.orient = card.dataset.xpOrient;
+                if (card.dataset.xpDuration) info.duration = card.dataset.xpDuration;
                 if (card.dataset.xpAi === '1') info.isAi = true;
             }
             if (streamCache.has(info.url)) info.source = streamCache.get(info.url);
@@ -2200,6 +2333,7 @@
             if (item.isAi) parts.push('🤖 AI 影片');
             if (item.orient === 'portrait') parts.push('📱 豎屏');
             else if (item.orient === 'landscape') parts.push('📺 橫屏');
+            if (item.duration) parts.push(`⏱ ${item.duration}`);
             metaEl.textContent = parts.join(' · ') || '🎬 影片';
             titleEl.textContent = item.title || '';
             rangeEl.value = '0';
@@ -2219,13 +2353,26 @@
         };
 
         const checkOrientAndSkip = (idx, video) => {
+            const item = feedItems[idx];
+            if (item) {
+                const metaUpdate = {};
+                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                    metaUpdate.orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
+                    item.orient = metaUpdate.orient;
+                }
+                if (Number.isFinite(video.duration) && video.duration > 0) {
+                    metaUpdate.duration = formatSec(video.duration);
+                    item.duration = metaUpdate.duration;
+                }
+                if (metaUpdate.orient || metaUpdate.duration) {
+                    syncCardMetaByUrl(item.url, metaUpdate);
+                    if (idx === feedIndex) syncBottomDock(item);
+                }
+            }
+
             if (!feedOpen || idx !== feedIndex || cfg.orientFilter === 'all') return false;
             if (!video.videoWidth || !video.videoHeight) return false;
             const orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
-            if (feedItems[idx]) {
-                feedItems[idx].orient = orient;
-                syncBottomDock(feedItems[idx]);
-            }
             if (orient !== cfg.orientFilter) {
                 const nextIdx = idx + (lastNavDir >= 0 ? 1 : -1);
                 if (nextIdx >= 0 && nextIdx < feedItems.length) {
@@ -2326,6 +2473,7 @@
                             ${item.isAi ? '<span class="xp-badge ai">AI</span>' : ''}
                             ${item.orient ? `<span class="xp-badge ${item.orient === 'portrait' ? 'portrait' : ''}">${item.orient === 'portrait' ? '豎' : '橫'}</span>` : ''}
                         </div>
+                        ${item.duration ? `<span class="xp-drawer-dur">${item.duration}</span>` : ''}
                     </div>
                     <div class="xp-drawer-caption"></div>
                 `;
@@ -2749,7 +2897,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.5.1</span>
+                <span>⚡ Xpink 增強 v1.5.2</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
