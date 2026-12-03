@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與片長標示 / AI篩選 / 有聲預覽 / 抖音模式
 // @namespace    https://xpink-video.com/
-// @version      1.5.2
-// @description  為 xpink-video.com 打造已看過記錄與隱藏（僅抖音播放計入）、移除原站下載鈕與右上角雜物、封面右上角顯示橫豎屏與右下角顯示片長、直接從影片偵測方向與AI分類、無空位緊密排版、點封面有聲預覽再點進抖音模式與去廣告。
+// @version      1.5.3
+// @description  為 xpink-video.com 打造已看過記錄與隱藏（僅抖音播放計入）、移除原站下載鈕與右上角雜物、封面右上角顯示橫豎屏與左下角顯示片長、直接從影片偵測方向與AI分類、無空位緊密排版、點封面有聲預覽再點進抖音模式與去廣告。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -359,11 +359,11 @@
             border-color: transparent !important;
         }
 
-        /* 封面右下角：影片片長標示 */
+        /* 封面左下角：影片片長標示 */
         .xp-duration-badge {
             position: absolute !important;
             bottom: 7px !important;
-            right: 7px !important;
+            left: 7px !important;
             z-index: 18 !important;
             padding: 2px 7px !important;
             border-radius: 6px !important;
@@ -949,7 +949,7 @@
         }
         .xp-drawer-dur {
             position: absolute !important;
-            bottom: 4px; right: 4px; z-index: 2;
+            bottom: 4px; left: 4px; z-index: 2;
             padding: 1px 5px;
             border-radius: 4px;
             background: rgba(0, 0, 0, 0.8);
@@ -1635,7 +1635,7 @@
         };
     }
 
-    // 更新卡片資料屬性與封面標示（右上角：橫豎屏、右下角：片長）
+    // 更新卡片資料屬性與封面標示（右上角：橫豎屏、左下角：片長）
     function applyCardMeta(card, { orient, isAi, duration } = {}) {
         if (!card) return;
         const mediaBox = card.querySelector('.xp-media-box');
@@ -2897,7 +2897,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.5.2</span>
+                <span>⚡ Xpink 增強 v1.5.3</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
