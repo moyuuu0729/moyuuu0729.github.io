@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與片長標示 / AI篩選 / 有聲預覽 / 抖音模式
+// @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.5.3
-// @description  為 xpink-video.com 打造已看過記錄與隱藏（僅抖音播放計入）、移除原站下載鈕與右上角雜物、封面右上角顯示橫豎屏與左下角顯示片長、直接從影片偵測方向與AI分類、無空位緊密排版、點封面有聲預覽再點進抖音模式與去廣告。
+// @version      1.6.1
+// @description  為 xpink-video.com 打造收藏頁相容播放、無限滾動持續橫豎屏/AI過濾、重載自動換片洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -23,43 +23,58 @@
 
     const CFG_KEY = 'xpink_plus_cfg_v1';
     const WATCHED_KEY = 'xpink_plus_watched_v1';
+    const PREF_KEY = 'xpink_plus_pref_v1';
+    const SHUFFLE_HIST_KEY = 'xpink_plus_shuffle_hist_v1';
     const MAX_WATCHED_ITEMS = 3000;
 
     const DEFAULT_CFG = {
         blockAds: true,
         infiniteScroll: true,
-        orientFilter: 'all',  // 'all' | 'landscape' | 'portrait'
-        aiFilter: 'all',      // 'all' | 'only' | 'exclude'
-        watchedMode: 'mark',  // 'mark' | 'dim' | 'hide'
+        shuffleOnReload: true,
+        orientFilter: 'all',   // 'all' | 'landscape' | 'portrait'
+        aiFilter: 'all',       // 'all' | 'only' | 'exclude'
+        watchedMode: 'mark',   // 'mark' | 'dim' | 'hide'
         playbackRate: 1.0,
         feedMuted: false,
         panelCollapsed: false
     };
 
-    // AI 影片精準偵測規則（支援無標題卡片，從網址、標籤、內頁中繼資料與帳號比對）
+    const DEFAULT_PREF = {
+        orient: { landscape: 0, portrait: 0 },
+        ai: { yes: 0, no: 0 },
+        tokens: {}
+    };
+
     const AI_DETECT_RE = /(?:^|[^a-zA-Z0-9])(?:ai|aigc|deepfake|sora|kling|runway|luma|pika|hailuo|midjourney|flux|comfyui|stable\s*diffusion)(?:[^a-zA-Z0-9]|$)|(?:ai[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]|[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]ai)|(?:(?:^|[^a-zA-Z0-9])ai[_-][a-zA-Z0-9]+|[a-zA-Z0-9]+[_-]ai(?:[^a-zA-Z0-9]|$))|(?:人工智慧|人工智能|深度偽造|深度伪造)/i;
 
     const DOWNLOAD_ATTR_RE = /(?:download|dl[-_]?btn|save[-_]?btn|btn[-_]?dl|下載|下载|ダウンロード|保存)/i;
+    const KEEP_CTRL_RE = /(?:fav|favorite|bookmark|like|heart|star|play|收藏|喜歡|好き)/i;
     const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
+    const STOP_TOKEN_RE = /^(?:https?|www|com|net|org|zh|tw|cn|en|jp|video|videos|watch|page|index|html|php|mp4|m3u8|影片|視頻|视频|最新|熱門|热门|推薦|推荐)$/i;
 
     let cfg = loadCfg();
     let watchedSet = loadWatchedSet();
+    let prefData = loadPrefData();
     let watchedSaveTimer = null;
+    let prefSaveTimer = null;
     let lastAdToastTs = 0;
     let lastTouchTs = 0;
     let lastInlineScrubTs = 0;
     let toastTimer = null;
 
-    // 無限滾動狀態
+    // 重載洗牌與無限滾動狀態
+    let initialShuffleTriggered = false;
+    let isRefreshingBatch = false;
     let infNextUrl = '';
     let infLoading = false;
     let infDone = false;
     let infLoadedPages = 1;
     let infObserver = null;
+    let emptyFilterPageStreak = 0;
     const infVisitedUrls = new Set();
 
-    // 抖音模式狀態
+    // 抖音模式與猜你喜歡狀態
     let feedOpen = false;
     let feedItems = [];
     let feedIndex = 0;
@@ -70,17 +85,19 @@
     let feedNextUrl = '';
     let feedLoadingMore = false;
     const feedVisitedUrls = new Set();
+    const recExtraPool = new Map();
 
-    const orientCache = new Map();     // imageUrl -> 'landscape' | 'portrait'
-    const videoMetaCache = new Map();  // streamUrl -> { orient, duration }
-    const streamCache = new Map();     // pageUrl -> streamUrl
-    const pageMetaCache = new Map();   // pageUrl -> { streamUrl, isAi }
+    const orientCache = new Map();
+    const streamCache = new Map();
+    const pageMetaCache = new Map();
     const hlsInstances = new Map();
+    const activeBlobUrls = new Set();
 
-    // 背景影片探測佇列（直接從影片串流偵測橫豎屏、片長與 AI）
+    // 背景影片探測佇列（視窗優先 + 防卡死超時）
     const probeQueue = [];
+    const queuedCardSet = new WeakSet();
     let activeProbes = 0;
-    const MAX_CONCURRENT_PROBES = 3;
+    const MAX_CONCURRENT_PROBES = 4;
 
     function injectNoReferrerMeta() {
         const head = document.head || document.documentElement;
@@ -92,6 +109,11 @@
         head.appendChild(meta);
     }
     injectNoReferrerMeta();
+
+    function isFavoritesPage() {
+        const target = `${location.pathname}${location.search}${location.hash}`;
+        return /(?:\/fav|\/favorite|\/bookmark|\/like|\/collection|\/saved|\/mylist|\/heart|favorite|bookmark)/i.test(target);
+    }
 
     function loadCfg() {
         try {
@@ -105,6 +127,70 @@
 
     function saveCfg() {
         try { GM_setValue(CFG_KEY, cfg); } catch {}
+    }
+
+    function loadPrefData() {
+        try {
+            const raw = GM_getValue(PREF_KEY, null);
+            if (!raw) return JSON.parse(JSON.stringify(DEFAULT_PREF));
+            const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return {
+                orient: Object.assign({ landscape: 0, portrait: 0 }, obj?.orient || {}),
+                ai: Object.assign({ yes: 0, no: 0 }, obj?.ai || {}),
+                tokens: Object.assign({}, obj?.tokens || {})
+            };
+        } catch {
+            return JSON.parse(JSON.stringify(DEFAULT_PREF));
+        }
+    }
+
+    function savePrefData() {
+        clearTimeout(prefSaveTimer);
+        prefSaveTimer = setTimeout(() => {
+            try {
+                const entries = Object.entries(prefData.tokens || {})
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 80);
+                prefData.tokens = Object.fromEntries(entries);
+                GM_setValue(PREF_KEY, prefData);
+            } catch {}
+        }, 400);
+    }
+
+    function extractTokens(text) {
+        if (!text) return [];
+        const out = new Set();
+        const cleaned = String(text).toLowerCase();
+        (cleaned.match(/[a-z][a-z0-9_-]{1,18}/g) || []).forEach((w) => {
+            if (!STOP_TOKEN_RE.test(w)) out.add(w);
+        });
+        const cjkChunks = cleaned.match(/[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]{2,12}/g) || [];
+        cjkChunks.forEach((chunk) => {
+            if (chunk.length <= 4) {
+                if (!STOP_TOKEN_RE.test(chunk)) out.add(chunk);
+            } else {
+                for (let i = 0; i <= chunk.length - 2 && out.size < 18; i += 2) {
+                    const seg = chunk.slice(i, i + 2);
+                    if (!STOP_TOKEN_RE.test(seg)) out.add(seg);
+                }
+            }
+        });
+        return Array.from(out).slice(0, 16);
+    }
+
+    function recordUserPreference(item) {
+        if (!item) return;
+        if (item.orient === 'landscape' || item.orient === 'portrait') {
+            prefData.orient[item.orient] = (prefData.orient[item.orient] || 0) + 1;
+        }
+        if (item.isAi) prefData.ai.yes = (prefData.ai.yes || 0) + 1;
+        else prefData.ai.no = (prefData.ai.no || 0) + 1;
+
+        const tokens = extractTokens(`${item.title || ''} ${item.url || ''}`);
+        tokens.forEach((tk) => {
+            prefData.tokens[tk] = (prefData.tokens[tk] || 0) + 1;
+        });
+        savePrefData();
     }
 
     function normalizeVideoKey(url) {
@@ -169,13 +255,14 @@
         }
     }
 
-    function markAsWatched(url) {
+    function markAsWatched(url, itemForPref = null) {
         const key = normalizeVideoKey(url);
         if (!key) return;
         const isNew = !watchedSet.has(key);
         if (isNew) {
             watchedSet.add(key);
             saveWatchedSet();
+            if (itemForPref) recordUserPreference(itemForPref);
         }
         document.querySelectorAll('.xp-card-wrap').forEach((card) => {
             if (normalizeVideoKey(card.dataset.xpUrl) === key) {
@@ -249,7 +336,6 @@
 
     // ==================== 1. 樣式注入 ====================
     const BASE_CSS = `
-        /* 廣告隱藏 */
         html[data-xp-ads="true"] [id^="ad_"],
         html[data-xp-ads="true"] [id*="_ad_"],
         html[data-xp-ads="true"] [class*="ad-banner"],
@@ -275,7 +361,6 @@
             pointer-events: none !important;
         }
 
-        /* 隱藏原站封面的下載按鈕與原站右上角雜物 */
         .xp-card-wrap a[download],
         .xp-card-wrap a[href*="download"],
         .xp-card-wrap a[href*="/dl/"],
@@ -296,7 +381,6 @@
             pointer-events: none !important;
         }
 
-        /* 卡片外層網格項目（直接隱藏整格不留空白空位） */
         .xp-card-wrap {
             position: relative !important;
             transition: opacity 0.2s ease, filter 0.2s ease;
@@ -317,7 +401,6 @@
             filter: none !important;
         }
 
-        /* 封面左上角：已看過徽章 */
         .xp-watched-badge {
             position: absolute !important;
             top: 7px !important;
@@ -336,7 +419,6 @@
             white-space: nowrap !important;
         }
 
-        /* 封面右上角：橫豎屏標示 */
         .xp-orient-badge {
             position: absolute !important;
             top: 7px !important;
@@ -359,27 +441,6 @@
             border-color: transparent !important;
         }
 
-        /* 封面左下角：影片片長標示 */
-        .xp-duration-badge {
-            position: absolute !important;
-            bottom: 7px !important;
-            left: 7px !important;
-            z-index: 18 !important;
-            padding: 2px 7px !important;
-            border-radius: 6px !important;
-            background: rgba(10, 12, 18, 0.86) !important;
-            border: 1px solid rgba(255, 255, 255, 0.2) !important;
-            color: #ffffff !important;
-            font-size: 11px !important;
-            font-weight: 700 !important;
-            line-height: 1.3 !important;
-            font-variant-numeric: tabular-nums !important;
-            pointer-events: none !important;
-            backdrop-filter: blur(4px);
-            white-space: nowrap !important;
-        }
-
-        /* 抽屜標籤樣式 */
         .xp-badge {
             padding: 2px 7px !important;
             border-radius: 6px !important;
@@ -406,8 +467,12 @@
             border-color: transparent !important;
             color: #ffffff !important;
         }
+        .xp-badge.reason {
+            background: rgba(245, 158, 11, 0.9) !important;
+            border-color: transparent !important;
+            color: #111827 !important;
+        }
 
-        /* 列表卡片內嵌預覽與進度條覆蓋層（點一下有聲預覽、再點一下直接進抖音模式） */
         .xp-inline-preview {
             position: absolute !important;
             inset: 0 !important;
@@ -444,6 +509,11 @@
             white-space: nowrap !important;
             pointer-events: none !important;
         }
+        .xp-inline-status a {
+            color: #f9a8d4 !important;
+            text-decoration: underline !important;
+            margin-left: 4px !important;
+        }
         .xp-inline-bar {
             position: relative !important;
             z-index: 4 !important;
@@ -469,7 +539,6 @@
             white-space: nowrap !important;
         }
 
-        /* 無限滾動狀態條（預設隱藏，僅載入中或錯誤重試時出現） */
         #xp-infinite-bar {
             display: none;
             align-items: center;
@@ -486,7 +555,6 @@
             font-weight: 700;
         }
 
-        /* 懸浮控制面板 */
         #xp-float-panel {
             position: fixed;
             right: 12px;
@@ -564,11 +632,12 @@
             color: #ecfdf5;
         }
 
-        /* ==================== 抖音模式全螢幕視窗 ==================== */
         #xp-feed-overlay,
         #xp-feed-overlay *,
         #xp-feed-drawer,
-        #xp-feed-drawer * {
+        #xp-feed-drawer *,
+        #xp-feed-rec-drawer,
+        #xp-feed-rec-drawer * {
             box-sizing: border-box !important;
         }
         #xp-feed-overlay {
@@ -682,7 +751,6 @@
             transform: translate(-50%, -50%) scale(1);
         }
 
-        /* 頂部工具列 */
         #xp-feed-topbar {
             position: fixed !important;
             top: calc(10px + env(safe-area-inset-top, 0px)) !important;
@@ -733,8 +801,12 @@
             border-color: #34d399;
             color: #ecfdf5;
         }
+        .xp-fbtn.rec-btn {
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.88), rgba(236, 72, 153, 0.88));
+            border-color: transparent;
+            color: #fff;
+        }
 
-        /* 底部控制列與進度條 */
         #xp-feed-bottom-dock {
             position: fixed !important;
             left: 0 !important;
@@ -800,7 +872,6 @@
             color: #fff;
         }
 
-        /* 快轉即時畫面預覽浮窗 */
         #xp-seek-preview {
             position: fixed;
             top: 38%;
@@ -855,8 +926,8 @@
         }
         #xp-feed-hud.show { opacity: 1; }
 
-        /* 選集抽屜 */
-        #xp-feed-drawer {
+        #xp-feed-drawer,
+        #xp-feed-rec-drawer {
             position: fixed !important;
             inset: 0 !important;
             width: 100% !important;
@@ -868,7 +939,8 @@
             display: none !important;
             overflow: hidden !important;
         }
-        #xp-feed-drawer.open { display: block !important; }
+        #xp-feed-drawer.open,
+        #xp-feed-rec-drawer.open { display: block !important; }
         .xp-drawer-head {
             position: absolute !important;
             top: 0; left: 0; right: 0;
@@ -877,6 +949,7 @@
             display: flex !important;
             align-items: center !important;
             justify-content: space-between !important;
+            gap: 8px !important;
             border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
             background: rgba(10, 12, 18, 0.98) !important;
             font-size: 14px !important;
@@ -947,16 +1020,9 @@
             display: flex;
             gap: 3px;
         }
-        .xp-drawer-dur {
+        .xp-drawer-reason {
             position: absolute !important;
             bottom: 4px; left: 4px; z-index: 2;
-            padding: 1px 5px;
-            border-radius: 4px;
-            background: rgba(0, 0, 0, 0.8);
-            color: #fff;
-            font-size: 10px;
-            font-weight: 700;
-            font-variant-numeric: tabular-nums;
         }
         .xp-drawer-caption {
             padding: 6px !important;
@@ -981,6 +1047,15 @@
             border: 1px solid rgba(236, 72, 153, 0.5) !important;
             border-radius: 10px !important;
             cursor: pointer !important;
+        }
+        .xp-rec-sub {
+            font-size: 12px;
+            color: #cbd5e1;
+            margin: 0 0 10px;
+            padding: 8px 10px;
+            border-radius: 9px;
+            background: rgba(245, 158, 11, 0.12);
+            border: 1px solid rgba(245, 158, 11, 0.35);
         }
 
         #xp-toast {
@@ -1037,6 +1112,11 @@
             watchedBtn.classList.toggle('ok-on', cfg.watchedMode === 'dim');
             watchedBtn.classList.toggle('on', cfg.watchedMode === 'hide');
         }
+        const shuffleBtn = document.getElementById('xp-btn-shuffle');
+        if (shuffleBtn) {
+            shuffleBtn.classList.toggle('on', Boolean(cfg.shuffleOnReload));
+            shuffleBtn.textContent = cfg.shuffleOnReload ? '🔀 重載洗牌：開' : '🔀 重載洗牌：關';
+        }
         const feedAiBtn = document.getElementById('xp-feed-ai-btn');
         if (feedAiBtn) {
             feedAiBtn.textContent = getAiFilterLabel();
@@ -1071,13 +1151,14 @@
         }
     }
 
-    // ==================== 2. 廣告與封面多餘按鈕（下載鈕、原站右上角雜物）清理 ====================
-    function isExternalAdUrl(rawUrl) {
+    // ==================== 2. 廣告與封面多餘按鈕清理 ====================
+    function isExternalAdUrl(rawUrl, baseUrl = location.origin) {
         const str = String(rawUrl || '').trim();
         if (!str || str === 'about:blank' || str.startsWith('javascript:')) return true;
         if (str.startsWith('#') || str.startsWith('blob:') || str.startsWith('data:')) return false;
+        if (/\.(?:mp4|m3u8|webm)(?:\?|$|#)/i.test(str)) return false;
         try {
-            const targetHost = new URL(str, location.origin).hostname;
+            const targetHost = new URL(str, baseUrl).hostname;
             if (AD_DOMAIN_RE.test(targetHost)) return true;
             if (/(?:twimg\.com|xpink-video\.com)$/i.test(targetHost)) return false;
             const curBase = location.hostname.split('.').slice(-2).join('.');
@@ -1127,7 +1208,7 @@
 
         document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
             if (el.id?.startsWith('xp-') || el.classList.contains('xp-ad-hidden')) return;
-            if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer')) return;
+            if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer')) return;
             if (el.querySelector('video, header, nav, main, .xp-card-wrap')) return;
 
             const cs = getComputedStyle(el);
@@ -1155,15 +1236,14 @@
         }
     }
 
-    // 隱藏原站封面的下載按鈕與原站右上角角標／按鈕（保留腳本自建徽章）
-    function cleanCardOverlays(card, mediaBox, coverImg) {
-        if (!card || !mediaBox || !coverImg) return;
+    function cleanCardOverlays(card, mediaBox, coverEl) {
+        if (!card || !mediaBox || !coverEl) return;
         const mRect = mediaBox.getBoundingClientRect();
         const hasMediaRect = mRect.width > 30 && mRect.height > 30;
 
         card.querySelectorAll('a, button, span, div, i').forEach((el) => {
-            if (el === card || el === mediaBox || el === coverImg) return;
-            if (el.contains(coverImg)) return;
+            if (el === card || el === mediaBox || el === coverEl) return;
+            if (el.contains(coverEl)) return;
             if (Array.from(el.classList).some((c) => c.startsWith('xp-'))) return;
             if (el.closest('.xp-inline-preview')) return;
 
@@ -1175,10 +1255,12 @@
             const hrefAttr = el.getAttribute('href') || '';
             const onclickAttr = el.getAttribute('onclick') || '';
             const shortText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            const metaStr = `${cls} ${idStr} ${titleAttr} ${ariaAttr} ${hrefAttr} ${onclickAttr}`;
 
+            // 1. 下載按鈕與下載連結一律移除
             const isDownloadControl =
                 el.hasAttribute('download') ||
-                DOWNLOAD_ATTR_RE.test(`${cls} ${idStr} ${titleAttr} ${ariaAttr} ${hrefAttr} ${onclickAttr}`) ||
+                DOWNLOAD_ATTR_RE.test(metaStr) ||
                 ((tag === 'A' || tag === 'BUTTON') && shortText.length <= 16 && /(?:下載|下载|download|保存|儲存|dl)/i.test(shortText));
 
             if (isDownloadControl) {
@@ -1186,17 +1268,12 @@
                 return;
             }
 
+            // 保留原本的收藏/播放按鈕（除非位於右上角雜物區）
+            const isKeepControl = KEEP_CTRL_RE.test(`${metaStr} ${shortText}`);
+
             const cs = getComputedStyle(el);
             const isOverlay = cs.position === 'absolute' || cs.position === 'fixed';
             if (!isOverlay) return;
-
-            if (mediaBox.contains(el) && (tag === 'A' || tag === 'BUTTON')) {
-                const eRect = el.getBoundingClientRect();
-                if (!hasMediaRect || eRect.width < mRect.width * 0.75 || eRect.height < mRect.height * 0.75) {
-                    el.classList.add('xp-cover-clean-hidden');
-                    return;
-                }
-            }
 
             if (hasMediaRect) {
                 const eRect = el.getBoundingClientRect();
@@ -1207,15 +1284,14 @@
                         eRect.right >= mRect.left + mRect.width * 0.55 &&
                         eRect.right <= mRect.right + 12;
 
-                    if (inTopRight) {
+                    if (inTopRight && !isKeepControl) {
                         el.classList.add('xp-cover-clean-hidden');
                     }
                 }
             }
         });
     }
-
-    // ==================== 3. 跨網域串流解析與直接從影片偵測方向 / 片長 / AI ====================
+    // ==================== 3. 跨網域串流解析、Blob 穿透播放與視窗優先探測 ====================
     function ensureHlsLibrary() {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         if (window.Hls || pageWin?.Hls) return Promise.resolve(window.Hls || pageWin.Hls);
@@ -1245,12 +1321,37 @@
         return '';
     }
 
-    // 直接載入影片中繼資料，同時取得真實橫豎屏與片長
-    function detectVideoStreamMeta(streamUrl) {
-        if (!streamUrl) return Promise.resolve({ orient: '', duration: '' });
-        if (videoMetaCache.has(streamUrl)) return Promise.resolve(videoMetaCache.get(streamUrl));
+    function isPlaceholderImgUrl(url) {
+        if (!url) return true;
+        const s = String(url).trim();
+        return /^data:image\//i.test(s) || /(?:placeholder|blank|loading|spinner|spacer|transparent|1x1)/i.test(s);
+    }
 
-        const urlOrient = parseOrientFromUrl(streamUrl);
+    function getImgRealSrc(img, baseUrl = location.href) {
+        if (!img) return '';
+        const candidates = [
+            img.dataset?.src,
+            img.getAttribute('data-src'),
+            img.dataset?.original,
+            img.getAttribute('data-original'),
+            img.getAttribute('data-lazy-src'),
+            img.getAttribute('data-thumb'),
+            img.getAttribute('src')
+        ];
+        let picked = candidates.find((u) => u && !isPlaceholderImgUrl(u)) || candidates.find(Boolean) || '';
+        if (!picked) return '';
+        try { return new URL(picked, baseUrl).href; } catch { return picked; }
+    }
+
+    function detectVideoStreamOrient(streamUrl) {
+        if (!streamUrl) return Promise.resolve('');
+        if (orientCache.has(streamUrl)) return Promise.resolve(orientCache.get(streamUrl));
+
+        const fromUrl = parseOrientFromUrl(streamUrl);
+        if (fromUrl) {
+            orientCache.set(streamUrl, fromUrl);
+            return Promise.resolve(fromUrl);
+        }
 
         return new Promise((resolve) => {
             const v = document.createElement('video');
@@ -1261,7 +1362,7 @@
 
             let hlsObj = null;
             let done = false;
-            const finish = (orientVal, durSec) => {
+            const finish = (val) => {
                 if (done) return;
                 done = true;
                 clearTimeout(timer);
@@ -1274,42 +1375,33 @@
                     v.removeAttribute('src');
                     v.load();
                 } catch {}
-                const finalOrient = orientVal || urlOrient;
-                const finalDur = Number.isFinite(durSec) && durSec > 0 ? formatSec(durSec) : '';
-                const result = { orient: finalOrient, duration: finalDur };
-                if (finalOrient || finalDur) videoMetaCache.set(streamUrl, result);
-                resolve(result);
+                if (val) orientCache.set(streamUrl, val);
+                resolve(val);
             };
 
-            const timer = setTimeout(() => finish(urlOrient, NaN), 6000);
+            const timer = setTimeout(() => finish(''), 5500);
             v.addEventListener('loadedmetadata', () => {
-                const o = (v.videoWidth > 0 && v.videoHeight > 0)
-                    ? (v.videoWidth >= v.videoHeight ? 'landscape' : 'portrait')
-                    : urlOrient;
-                finish(o, v.duration);
+                if (v.videoWidth > 0 && v.videoHeight > 0) {
+                    finish(v.videoWidth >= v.videoHeight ? 'landscape' : 'portrait');
+                } else {
+                    finish('');
+                }
             });
-            v.addEventListener('error', () => finish(urlOrient, NaN));
+            v.addEventListener('error', () => finish(''));
 
             if (/\.m3u8(?:\?|$|#)/i.test(streamUrl) && !v.canPlayType('application/vnd.apple.mpegurl')) {
                 ensureHlsLibrary().then((HlsLib) => {
                     if (done) return;
                     if (HlsLib && HlsLib.isSupported()) {
-                        let parsedOrient = urlOrient;
                         hlsObj = new HlsLib({ autoStartLoad: true, maxBufferLength: 2 });
                         hlsObj.on(HlsLib.Events.MANIFEST_PARSED, () => {
                             const lvl = hlsObj?.levels?.[0];
                             if (lvl && lvl.width > 0 && lvl.height > 0) {
-                                parsedOrient = lvl.width >= lvl.height ? 'landscape' : 'portrait';
-                            }
-                        });
-                        hlsObj.on(HlsLib.Events.LEVEL_LOADED, (_e, data) => {
-                            const dur = data?.details?.totalduration;
-                            if (Number.isFinite(dur) && dur > 0) {
-                                finish(parsedOrient, dur);
+                                finish(lvl.width >= lvl.height ? 'landscape' : 'portrait');
                             }
                         });
                         hlsObj.on(HlsLib.Events.ERROR, (_e, d) => {
-                            if (d?.fatal) finish(parsedOrient, NaN);
+                            if (d?.fatal) finish('');
                         });
                         hlsObj.loadSource(streamUrl);
                         hlsObj.attachMedia(v);
@@ -1324,7 +1416,7 @@
     }
 
     function detectImageOrient(url) {
-        if (!url) return Promise.resolve('');
+        if (!url || isPlaceholderImgUrl(url)) return Promise.resolve('');
         if (orientCache.has(url)) return Promise.resolve(orientCache.get(url));
         return new Promise((resolve) => {
             const img = new Image();
@@ -1333,19 +1425,42 @@
             const finish = (val) => {
                 if (done) return;
                 done = true;
+                clearTimeout(timer);
                 if (val) orientCache.set(url, val);
                 resolve(val);
             };
-            const timer = setTimeout(() => finish(''), 2500);
+            const timer = setTimeout(() => finish(''), 3000);
             img.onload = () => {
-                clearTimeout(timer);
-                if (img.naturalWidth && img.naturalHeight) {
+                if (img.naturalWidth > 40 && img.naturalHeight > 40) {
                     finish(img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait');
                 } else finish('');
             };
-            img.onerror = () => { clearTimeout(timer); finish(''); };
+            img.onerror = () => finish('');
             img.src = url;
         });
+    }
+
+    function pickBestVideoUrl(candidates, baseUrl) {
+        const valid = [];
+        for (const raw of candidates) {
+            if (!raw || raw.startsWith('blob:') || AD_DOMAIN_RE.test(raw)) continue;
+            try {
+                const abs = new URL(raw, baseUrl).href;
+                if (!AD_DOMAIN_RE.test(abs)) valid.push(abs);
+            } catch {}
+        }
+        if (!valid.length) return '';
+
+        const midMp4 = valid.find((u) => /\.mp4(?:\?|$)/i.test(u) && /(?:720x|x720|1080x|x1080|640x|x640)/i.test(u));
+        if (midMp4) return midMp4;
+
+        const non4kMp4 = valid.find((u) => /\.mp4(?:\?|$)/i.test(u) && !/(?:2160x|x2160|3840x|x3840)/i.test(u));
+        if (non4kMp4) return non4kMp4;
+
+        const anyMp4 = valid.find((u) => /\.mp4(?:\?|$)/i.test(u));
+        if (anyMp4) return anyMp4;
+
+        return valid[0];
     }
 
     function extractStreamAndMetaFromHtml(html, baseUrl) {
@@ -1354,48 +1469,27 @@
             .replace(/\\\//g, '/')
             .replace(/&amp;/g, '&');
 
-        let streamUrl = '';
-
+        const candidates = [];
         const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/gi) || [];
-        const mp4Hit = directMatches.find((u) => /\.mp4(?:\?|$)/i.test(u) && !AD_DOMAIN_RE.test(u));
-        if (mp4Hit) {
-            try { streamUrl = new URL(mp4Hit, baseUrl).href; } catch {}
-        }
-        if (!streamUrl) {
-            for (const u of directMatches) {
-                try {
-                    const abs = new URL(u, baseUrl).href;
-                    if (!AD_DOMAIN_RE.test(abs)) {
-                        streamUrl = abs;
-                        break;
-                    }
-                } catch {}
-            }
-        }
+        candidates.push(...directMatches);
 
         const doc = new DOMParser().parseFromString(html, 'text/html');
-        if (!streamUrl) {
-            const vEl = doc.querySelector('video source[src], video[data-source], video[src], [data-video-url], [data-src*=".mp4"], [data-src*=".m3u8"]');
-            const vSrc = vEl?.getAttribute('src') || vEl?.getAttribute('data-source') || vEl?.getAttribute('data-video-url') || vEl?.getAttribute('data-src') || '';
-            if (vSrc && !vSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(vSrc)) {
-                try { streamUrl = new URL(vSrc, baseUrl).href; } catch {}
-            }
+        doc.querySelectorAll('video source[src], video[data-source], video[src], [data-video-url], [data-video], [data-mp4], [data-src*=".mp4"], [data-src*=".m3u8"]').forEach((vEl) => {
+            const vSrc = vEl.getAttribute('src') || vEl.getAttribute('data-source') || vEl.getAttribute('data-video-url') || vEl.getAttribute('data-video') || vEl.getAttribute('data-mp4') || vEl.getAttribute('data-src') || '';
+            if (vSrc) candidates.push(vSrc);
+        });
+
+        const b64Re = /["']([A-Za-z0-9+/=]{28,})["']/g;
+        let m;
+        while ((m = b64Re.exec(html)) !== null) {
+            try {
+                const dec = atob(m[1]);
+                const hit = dec.match(/https?:\/\/[^\s"'<>]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>]*)?/i);
+                if (hit) candidates.push(hit[0]);
+            } catch {}
         }
 
-        if (!streamUrl) {
-            const b64Re = /["']([A-Za-z0-9+/=]{28,})["']/g;
-            let m;
-            while ((m = b64Re.exec(html)) !== null) {
-                try {
-                    const dec = atob(m[1]);
-                    const hit = dec.match(/https?:\/\/[^\s"'<>]+\.(?:mp4|m3u8|webm)(?:\?[^\s"'<>]*)?/i);
-                    if (hit && !AD_DOMAIN_RE.test(hit[0])) {
-                        streamUrl = hit[0];
-                        break;
-                    }
-                } catch {}
-            }
-        }
+        const streamUrl = pickBestVideoUrl(candidates, baseUrl);
 
         const metaTexts = [
             doc.title || '',
@@ -1407,7 +1501,24 @@
         const hrefs = Array.from(doc.querySelectorAll('a[href]')).map((a) => a.getAttribute('href') || '');
         const isAi = detectIsAiVideo(`${metaTexts} ${baseUrl}`, hrefs);
 
-        return { streamUrl, isAi };
+        const selfKey = normalizeVideoKey(baseUrl);
+        const relatedSeen = new Set([selfKey]);
+        const related = [];
+        doc.querySelectorAll('a[href]').forEach((a) => {
+            if (!isLikelyVideoLink(a, baseUrl)) return;
+            const img = a.querySelector('img');
+            const card = findGridItemContainer(a, baseUrl);
+            if (!card) return;
+            const info = extractCardInfo(card, a, img, baseUrl);
+            const k = normalizeVideoKey(info.url);
+            if (!k || relatedSeen.has(k)) return;
+            relatedSeen.add(k);
+            info.fromRelated = true;
+            related.push(info);
+            recExtraPool.set(k, info);
+        });
+
+        return { streamUrl, isAi, related };
     }
 
     function resolveViaGM(targetUrl) {
@@ -1417,93 +1528,168 @@
                 return;
             }
             let settled = false;
+            let req = null;
             const done = (val) => {
                 if (settled) return;
                 settled = true;
+                clearTimeout(guardTimer);
                 resolve(val);
             };
 
-            const req = GM_xmlhttpRequest({
-                method: 'GET',
-                url: targetUrl,
-                headers: { 'Referer': '' },
-                timeout: 8000,
-                onreadystatechange(res) {
-                    const fUrl = res.finalUrl || '';
-                    if (fUrl && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(fUrl)) {
-                        try { req.abort(); } catch {}
-                        done({ streamUrl: fUrl, isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`) });
-                    }
-                },
-                onload(res) {
-                    const fUrl = res.finalUrl || targetUrl;
-                    if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(fUrl)) {
-                        done({ streamUrl: fUrl, isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`) });
-                        return;
-                    }
-                    const parsed = extractStreamAndMetaFromHtml(res.responseText || '', fUrl);
-                    done(parsed);
-                },
-                onerror() { done(null); },
-                ontimeout() { done(null); }
-            });
+            const guardTimer = setTimeout(() => {
+                try { req?.abort(); } catch {}
+                done(null);
+            }, 8500);
+
+            const isSameOrigin = (() => {
+                try { return new URL(targetUrl, location.origin).origin === location.origin; } catch { return false; }
+            })();
+
+            try {
+                req = GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: targetUrl,
+                    headers: isSameOrigin ? {} : { 'Referer': '' },
+                    timeout: 8000,
+                    onreadystatechange(res) {
+                        const fUrl = res.finalUrl || '';
+                        if (fUrl && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(fUrl)) {
+                            try { req?.abort(); } catch {}
+                            done({ streamUrl: fUrl, isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`), related: [] });
+                        }
+                    },
+                    onload(res) {
+                        const fUrl = res.finalUrl || targetUrl;
+                        if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(fUrl)) {
+                            done({ streamUrl: fUrl, isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`), related: [] });
+                            return;
+                        }
+                        const parsed = extractStreamAndMetaFromHtml(res.responseText || '', fUrl);
+                        done(parsed);
+                    },
+                    onerror() { done(null); },
+                    ontimeout() { done(null); }
+                });
+            } catch {
+                done(null);
+            }
         });
     }
 
     async function resolvePageMetaAndStream(pageUrl) {
-        if (!pageUrl) return { streamUrl: '', isAi: false };
+        if (!pageUrl) return { streamUrl: '', isAi: false, related: [] };
         if (pageMetaCache.has(pageUrl)) return pageMetaCache.get(pageUrl);
 
         if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(pageUrl)) {
-            const resObj = { streamUrl: pageUrl, isAi: detectIsAiVideo(pageUrl) };
+            const resObj = { streamUrl: pageUrl, isAi: detectIsAiVideo(pageUrl), related: [] };
             streamCache.set(pageUrl, pageUrl);
             pageMetaCache.set(pageUrl, resObj);
             return resObj;
         }
 
+        let merged = { streamUrl: '', isAi: detectIsAiVideo(pageUrl), related: [] };
+
+        // 1. 先以 GM_xmlhttpRequest 穿透跨網域 302 轉址
         const gmRes = await resolveViaGM(pageUrl);
-        if (gmRes && (gmRes.streamUrl || gmRes.isAi)) {
-            if (gmRes.streamUrl) streamCache.set(pageUrl, gmRes.streamUrl);
-            pageMetaCache.set(pageUrl, gmRes);
-            return gmRes;
+        if (gmRes) {
+            if (gmRes.streamUrl) merged.streamUrl = gmRes.streamUrl;
+            if (gmRes.isAi) merged.isAi = true;
+            if (Array.isArray(gmRes.related) && gmRes.related.length) merged.related = gmRes.related;
         }
 
-        try {
-            const res = await fetch(pageUrl, { credentials: 'include', redirect: 'follow' });
-            if (res.ok) {
-                const finalUrl = res.url || pageUrl;
-                if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(finalUrl)) {
-                    const resObj = { streamUrl: finalUrl, isAi: detectIsAiVideo(`${pageUrl} ${finalUrl}`) };
-                    streamCache.set(pageUrl, finalUrl);
-                    pageMetaCache.set(pageUrl, resObj);
-                    return resObj;
+        // 2. 若尚未拿到 streamUrl，改用帶完整 Cookie 的同源 fetch 補抓（相容收藏頁與登入態頁面）
+        if (!merged.streamUrl) {
+            try {
+                const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+                const t = ctrl ? setTimeout(() => ctrl.abort(), 7500) : null;
+                const res = await fetch(pageUrl, { credentials: 'include', redirect: 'follow', signal: ctrl?.signal });
+                if (t) clearTimeout(t);
+                if (res.ok) {
+                    const finalUrl = res.url || pageUrl;
+                    if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(finalUrl)) {
+                        merged.streamUrl = finalUrl;
+                    } else {
+                        const html = await res.text();
+                        const parsed = extractStreamAndMetaFromHtml(html, finalUrl);
+                        if (parsed.streamUrl) merged.streamUrl = parsed.streamUrl;
+                        if (parsed.isAi) merged.isAi = true;
+                        if (parsed.related.length && !merged.related.length) merged.related = parsed.related;
+                    }
                 }
-                const html = await res.text();
-                const parsed = extractStreamAndMetaFromHtml(html, finalUrl);
-                if (parsed.streamUrl) streamCache.set(pageUrl, parsed.streamUrl);
-                pageMetaCache.set(pageUrl, parsed);
-                return parsed;
-            }
-        } catch {}
+            } catch {}
+        }
 
-        const empty = { streamUrl: '', isAi: detectIsAiVideo(pageUrl) };
-        pageMetaCache.set(pageUrl, empty);
-        return empty;
+        if (merged.streamUrl) {
+            streamCache.set(pageUrl, merged.streamUrl);
+            pageMetaCache.set(pageUrl, merged);
+        }
+        return merged;
     }
 
     async function resolveStreamUrl(item) {
+        if (!item) return '';
         if (item.source) return item.source;
-        if (streamCache.has(item.url)) return streamCache.get(item.url);
+        if (item.url && streamCache.has(item.url)) return streamCache.get(item.url);
+        if (!item.url) return '';
         const meta = await resolvePageMetaAndStream(item.url);
         return meta.streamUrl || '';
     }
 
-    async function attachVideoSource(videoEl, streamUrl, keyId = null, onReadyPlay = null) {
+    function fetchBlobViaGM(url, timeoutMs = 15000) {
+        return new Promise((resolve) => {
+            if (!url || typeof GM_xmlhttpRequest !== 'function') {
+                resolve(null);
+                return;
+            }
+            let settled = false;
+            let req = null;
+            const done = (val) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guard);
+                resolve(val);
+            };
+            const guard = setTimeout(() => {
+                try { req?.abort(); } catch {}
+                done(null);
+            }, timeoutMs + 1000);
+            try {
+                req = GM_xmlhttpRequest({
+                    method: 'GET',
+                    url,
+                    responseType: 'blob',
+                    headers: { 'Referer': '' },
+                    timeout: timeoutMs,
+                    onload(res) {
+                        if (res.status >= 200 && res.status < 400 && res.response) done(res.response);
+                        else done(null);
+                    },
+                    onerror() { done(null); },
+                    ontimeout() { done(null); }
+                });
+            } catch {
+                done(null);
+            }
+        });
+    }
+
+    function revokeVideoBlob(videoEl) {
+        if (!videoEl) return;
+        const bUrl = videoEl.dataset.xpBlobUrl;
+        if (bUrl) {
+            try { URL.revokeObjectURL(bUrl); } catch {}
+            activeBlobUrls.delete(bUrl);
+            delete videoEl.dataset.xpBlobUrl;
+        }
+    }
+
+    async function attachVideoSource(videoEl, streamUrl, keyId = null, onReadyPlay = null, onFatalError = null) {
         if (!videoEl || !streamUrl) return 'none';
         if (keyId !== null && hlsInstances.has(keyId)) {
             try { hlsInstances.get(keyId).destroy(); } catch {}
             hlsInstances.delete(keyId);
         }
+        revokeVideoBlob(videoEl);
 
         videoEl.referrerPolicy = 'no-referrer';
         videoEl.removeAttribute('crossorigin');
@@ -1516,80 +1702,163 @@
                 hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
                     if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
                 });
+                hls.on(HlsLib.Events.ERROR, (_e, data) => {
+                    if (data?.fatal && typeof onFatalError === 'function') onFatalError();
+                });
                 hls.loadSource(streamUrl);
                 hls.attachMedia(videoEl);
                 if (keyId !== null) hlsInstances.set(keyId, hls);
                 return 'hls';
             }
         }
+
+        let triedBlob = false;
+        const onDirectError = async () => {
+            if (triedBlob || !videoEl.isConnected) {
+                if (typeof onFatalError === 'function') onFatalError();
+                return;
+            }
+            triedBlob = true;
+            const blob = await fetchBlobViaGM(streamUrl, 15000);
+            if (!videoEl.isConnected) return;
+            if (!blob) {
+                if (typeof onFatalError === 'function') onFatalError();
+                return;
+            }
+            const typed = blob.type && blob.type.startsWith('video/')
+                ? blob
+                : new Blob([blob], { type: 'video/mp4' });
+            const bUrl = URL.createObjectURL(typed);
+            activeBlobUrls.add(bUrl);
+            videoEl.dataset.xpBlobUrl = bUrl;
+            videoEl.addEventListener('error', () => {
+                if (typeof onFatalError === 'function') onFatalError();
+            }, { once: true });
+            videoEl.src = bUrl;
+            videoEl.load();
+            if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
+        };
+
+        videoEl.addEventListener('error', onDirectError, { once: true });
         videoEl.src = streamUrl;
         videoEl.load();
         return 'native';
     }
 
-    // ==================== 4. 完整網格卡片定位與直接從影片偵測 ====================
-    function countVideoLinks(el) {
+    // ==================== 4. 完整網格卡片定位、收藏頁多來源解析與視窗優先探測 ====================
+    function countVideoLinks(el, baseUrl = location.href) {
         let count = 0;
         for (const a of el.querySelectorAll('a[href]')) {
-            if (isExternalAdUrl(a.href)) continue;
+            const raw = (a.getAttribute('href') || '').trim();
+            if (raw && !raw.startsWith('#') && !raw.startsWith('javascript:')) {
+                if (isExternalAdUrl(raw, baseUrl)) continue;
+            }
             const img = a.querySelector('img');
-            if (!img) continue;
-            const rect = img.getBoundingClientRect();
-            if (rect.width === 0 || rect.width >= 60) count++;
+            const vid = a.querySelector('video');
+            if (!img && !vid) continue;
+            if (img && img.complete && img.naturalWidth > 0 && img.naturalWidth < 60) continue;
+            count++;
             if (count > 1) return count;
         }
         return count;
     }
 
-    function findGridItemContainer(a) {
-        let cur = a;
+    function findGridItemContainer(anchorOrEl, baseUrl = location.href) {
+        let cur = anchorOrEl;
         while (cur && cur.parentElement && cur.parentElement !== document.body && cur.parentElement !== document.documentElement) {
             const parent = cur.parentElement;
             const pTag = parent.tagName;
             if (pTag === 'MAIN' || pTag === 'SECTION' || pTag === 'HEADER' || pTag === 'NAV' || pTag === 'FOOTER') {
                 break;
             }
-            if (countVideoLinks(parent) > 1) {
+            if (countVideoLinks(parent, baseUrl) > 1) {
                 return cur;
             }
             cur = parent;
         }
-        return a.closest('article, .card, .item, .video-item, .twi, li') || a.parentElement || a;
+        return anchorOrEl.closest('article, .card, .item, .video-item, .twi, li') || anchorOrEl.parentElement || anchorOrEl;
     }
 
-    function isLikelyVideoLink(a) {
-        if (!a || !a.href) return false;
-        if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, header, nav, footer')) return false;
-        if (a.hasAttribute('download') || DOWNLOAD_ATTR_RE.test(a.getAttribute('href') || '')) return false;
-        if (isExternalAdUrl(a.href)) return false;
+    function extractUrlFromAttrs(el, baseUrl = location.href) {
+        if (!el) return { url: '', source: '' };
+        let url = '';
+        let source = '';
+        const attrNames = ['data-video', 'data-video-url', 'data-mp4', 'data-source', 'data-src', 'data-url', 'data-href', 'data-link', 'onclick'];
+
+        for (const name of attrNames) {
+            const val = el.getAttribute?.(name);
+            if (!val) continue;
+            const mediaMatch = val.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/i);
+            if (mediaMatch && !AD_DOMAIN_RE.test(mediaMatch[0])) {
+                try { source = new URL(mediaMatch[0], baseUrl).href; } catch {}
+                if (source) return { url: source, source };
+            }
+            const urlMatch = val.match(/(?:https?:\/\/[^"'\s<>]+|\/[a-zA-Z0-9/_-]{3,}(?:\?[^"'\s<>]*)?)/);
+            if (urlMatch && !AD_DOMAIN_RE.test(urlMatch[0])) {
+                try {
+                    const abs = new URL(urlMatch[0], baseUrl).href;
+                    if (!isExternalAdUrl(abs, baseUrl)) url = abs;
+                } catch {}
+            }
+        }
+        return { url, source };
+    }
+
+    function isLikelyVideoLink(a, baseUrl = location.href) {
+        if (!a) return false;
+        if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, header, nav, footer')) return false;
+        const rawHref = (a.getAttribute('href') || '').trim();
+        if (a.hasAttribute('download') || DOWNLOAD_ATTR_RE.test(rawHref)) return false;
+
         const img = a.querySelector('img');
-        if (!img) return false;
-        const rect = img.getBoundingClientRect();
-        if (rect.width > 0 && rect.width < 60) return false;
+        const vid = a.querySelector('video');
+        if (!img && !vid) return false;
+        if (img && img.complete && img.naturalWidth > 0 && img.naturalWidth < 60) return false;
+
+        if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) {
+            // 收藏頁常見無 href 連結：僅在身上或父卡片帶有實際影片位址時才納入，否則放行原站處理
+            const selfHint = extractUrlFromAttrs(a, baseUrl);
+            const imgHint = extractUrlFromAttrs(img, baseUrl);
+            const hasVidSrc = Boolean(vid && (vid.getAttribute('src') || vid.getAttribute('data-source') || vid.querySelector('source[src]')));
+            return Boolean(selfHint.source || selfHint.url || imgHint.source || imgHint.url || hasVidSrc);
+        }
+
+        if (isExternalAdUrl(rawHref, baseUrl)) return false;
         return true;
     }
 
     function extractCardInfo(card, a, img, baseUrl = location.href) {
         let url = '';
-        try { url = new URL(a.getAttribute('href'), baseUrl).href; } catch {}
-
-        const rawPoster = img.getAttribute('src') || img.dataset?.src || img.getAttribute('data-src') || img.dataset?.original || '';
-        let poster = '';
-        if (rawPoster) {
-            try { poster = new URL(rawPoster, baseUrl).href; } catch { poster = rawPoster; }
-        }
+        let source = '';
 
         const inlineVideo = card.querySelector('video[data-source], video source[src], video[src]');
-        const rawSource = inlineVideo?.getAttribute('data-source') || inlineVideo?.getAttribute('src') || a.dataset?.video || card.dataset?.video || '';
-        let source = '';
+        const rawSource = inlineVideo?.getAttribute('data-source') || inlineVideo?.getAttribute('src') || '';
         if (rawSource && !rawSource.startsWith('blob:')) {
             try { source = new URL(rawSource, baseUrl).href; } catch { source = rawSource; }
         }
 
+        const rawHref = (a?.getAttribute('href') || '').trim();
+        if (rawHref && rawHref !== '#' && !rawHref.startsWith('javascript:')) {
+            try { url = new URL(rawHref, baseUrl).href; } catch {}
+        }
+
+        // 若連結本身為 # 或空值（例如收藏頁卡片），從元素 data-* / onclick 撈出真實影片位址
+        if (!source || !url) {
+            for (const target of [a, img, card]) {
+                const hint = extractUrlFromAttrs(target, baseUrl);
+                if (!source && hint.source) source = hint.source;
+                if (!url && hint.url) url = hint.url;
+            }
+        }
+        if (!url && source) url = source;
+        if (!source && url && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(url)) source = url;
+
+        const poster = img
+            ? getImgRealSrc(img, baseUrl)
+            : (inlineVideo?.getAttribute('poster') ? (() => { try { return new URL(inlineVideo.getAttribute('poster'), baseUrl).href; } catch { return ''; } })() : '');
+
         const textParts = [];
         const cardHrefs = [];
-        let domDuration = '';
-
         card.querySelectorAll('a[href]').forEach((link) => {
             if (link.closest('.xp-inline-preview') || link.classList.contains('xp-cover-clean-hidden')) return;
             const h = link.getAttribute('href') || '';
@@ -1602,26 +1871,21 @@
             if (Array.from(node.classList).some((c) => c.startsWith('xp-'))) return;
             if (node.children.length === 0) {
                 const t = (node.textContent || '').trim();
-                if (t) {
-                    if (!domDuration && /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(t)) {
-                        domDuration = t;
-                    }
-                    textParts.push(t);
-                }
+                if (t) textParts.push(t);
             }
         });
 
         const titleEl = card.querySelector('h1, h2, h3, h4, .title, [class*="title"]');
         const title = (
-            a.getAttribute('title') ||
+            a?.getAttribute('title') ||
             titleEl?.textContent ||
             textParts.find((t) => t.length >= 2 && !/^\d{1,2}:\d{2}/.test(t)) ||
-            img.getAttribute('alt') ||
+            img?.getAttribute('alt') ||
             url.split('/').filter(Boolean).pop() ||
             '影片'
         ).replace(/\s+/g, ' ').trim();
 
-        const combinedText = `${title} ${textParts.join(' ')} ${img.getAttribute('alt') || ''} ${url}`;
+        const combinedText = `${title} ${textParts.join(' ')} ${img?.getAttribute('alt') || ''} ${url}`;
         const isAi = detectIsAiVideo(combinedText, cardHrefs);
 
         return {
@@ -1630,17 +1894,16 @@
             source,
             title,
             isAi,
-            orient: card.dataset?.xpOrient || '',
-            duration: card.dataset?.xpDuration || domDuration || ''
+            orient: card.dataset?.xpOrient || ''
         };
     }
 
-    // 更新卡片資料屬性與封面標示（右上角：橫豎屏、左下角：片長）
-    function applyCardMeta(card, { orient, isAi, duration } = {}) {
+    function applyCardMeta(card, { orient, isAi, verified } = {}) {
         if (!card) return;
         const mediaBox = card.querySelector('.xp-media-box');
 
         if (isAi) card.dataset.xpAi = '1';
+        if (verified) card.dataset.xpOrientVerified = '1';
 
         if (orient) {
             card.dataset.xpOrient = orient;
@@ -1653,19 +1916,6 @@
                 }
                 ob.classList.toggle('portrait', orient === 'portrait');
                 ob.textContent = orient === 'portrait' ? '📱 豎屏' : '📺 橫屏';
-            }
-        }
-
-        if (duration) {
-            card.dataset.xpDuration = duration;
-            if (mediaBox) {
-                let db = mediaBox.querySelector('.xp-duration-badge');
-                if (!db) {
-                    db = document.createElement('span');
-                    db.className = 'xp-duration-badge';
-                    mediaBox.appendChild(db);
-                }
-                db.textContent = duration;
             }
         }
     }
@@ -1681,17 +1931,46 @@
     }
 
     function enqueueVideoProbe(task) {
+        if (!task?.card || queuedCardSet.has(task.card)) return;
+        queuedCardSet.add(task.card);
         probeQueue.push(task);
         pumpProbeQueue();
     }
 
+    // 視窗優先挑選：優先探測距離目前畫面最近的卡片，避免後面載入的影片排隊卡死
+    function popNextProbeTask() {
+        while (probeQueue.length > 0 && !probeQueue[0]?.card?.isConnected) {
+            probeQueue.shift();
+        }
+        if (probeQueue.length <= 1) return probeQueue.shift() || null;
+
+        const vh = window.innerHeight || 800;
+        const centerY = vh * 0.5;
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        const scanLimit = Math.min(probeQueue.length, 40);
+
+        for (let i = 0; i < scanLimit; i++) {
+            const c = probeQueue[i]?.card;
+            if (!c || !c.isConnected) continue;
+            const r = c.getBoundingClientRect();
+            const dist = (r.width === 0 && r.height === 0) ? 99999 : Math.abs((r.top + r.bottom) * 0.5 - centerY);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+            }
+        }
+        return probeQueue.splice(bestIdx, 1)[0] || null;
+    }
+
     function pumpProbeQueue() {
         while (activeProbes < MAX_CONCURRENT_PROBES && probeQueue.length > 0) {
-            const task = probeQueue.shift();
+            const task = popNextProbeTask();
             if (!task || !task.card?.isConnected) continue;
             activeProbes++;
-            runVideoProbe(task).finally(() => {
-                activeProbes--;
+            const hardTimeout = new Promise((res) => setTimeout(res, 12000));
+            Promise.race([runVideoProbe(task), hardTimeout]).finally(() => {
+                activeProbes = Math.max(0, activeProbes - 1);
                 pumpProbeQueue();
             });
         }
@@ -1699,38 +1978,218 @@
 
     async function runVideoProbe({ card, info }) {
         try {
-            let streamUrl = info.source || '';
+            let streamUrl = info.source || streamCache.get(info.url) || '';
             let pageAi = info.isAi;
 
-            if (!streamUrl) {
+            if (!streamUrl && info.url) {
                 const meta = await resolvePageMetaAndStream(info.url);
                 streamUrl = meta.streamUrl || '';
                 if (meta.isAi) pageAi = true;
             }
 
+            let verified = false;
             if (streamUrl) {
                 info.source = streamUrl;
-                streamCache.set(info.url, streamUrl);
+                if (info.url) streamCache.set(info.url, streamUrl);
                 if (detectIsAiVideo(streamUrl)) pageAi = true;
 
-                // 先從網址解析度立即更新一次橫豎屏，再非同步抓取真實片長與解析度
-                const quickOrient = parseOrientFromUrl(streamUrl);
-                if (quickOrient && card.isConnected) {
-                    info.orient = quickOrient;
-                    applyCardMeta(card, { orient: quickOrient, isAi: pageAi });
+                const videoOrient = await detectVideoStreamOrient(streamUrl);
+                if (videoOrient) {
+                    info.orient = videoOrient;
+                    verified = true;
                 }
+            }
 
-                const vMeta = await detectVideoStreamMeta(streamUrl);
-                if (vMeta.orient) info.orient = vMeta.orient;
-                if (vMeta.duration) info.duration = vMeta.duration;
+            // 若串流無結果但有封面原圖，再補測一次封面原圖比例
+            if (!info.orient && info.poster) {
+                const imgOrient = await detectImageOrient(info.poster);
+                if (imgOrient) info.orient = imgOrient;
             }
 
             if (pageAi) info.isAi = true;
             if (card.isConnected) {
-                applyCardMeta(card, { orient: info.orient, isAi: info.isAi, duration: info.duration });
+                applyCardMeta(card, { orient: info.orient, isAi: info.isAi, verified });
                 applyRootFlags();
             }
         } catch {}
+    }
+
+    // ===== 重載自動刷新其他分頁影片＋隨機洗牌打亂 =====
+    function shuffleArray(arr) {
+        const out = arr.slice();
+        for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [out[i], out[j]] = [out[j], out[i]];
+        }
+        return out;
+    }
+
+    function shuffleCardsInContainer(listContainer) {
+        if (!listContainer) return;
+        const cards = Array.from(listContainer.children).filter((el) => el.classList.contains('xp-card-wrap'));
+        if (cards.length < 2) return;
+        const anchor = cards[cards.length - 1].nextSibling;
+        const shuffled = shuffleArray(cards);
+        const frag = document.createDocumentFragment();
+        shuffled.forEach((c) => frag.appendChild(c));
+        listContainer.insertBefore(frag, anchor);
+    }
+
+    function discoverRandomOtherPageUrls(doc, baseUrl, count = 2) {
+        const concretePages = new Map();
+        let patternFn = null;
+        let maxPage = 1;
+
+        const curUrlObj = new URL(baseUrl);
+        let curPage = 1;
+        const curPathM = curUrlObj.pathname.match(/\/page[-/](\d+)/i);
+        if (curPathM) curPage = parseInt(curPathM[1], 10) || 1;
+        else if (curUrlObj.searchParams.get('page')) curPage = parseInt(curUrlObj.searchParams.get('page'), 10) || 1;
+
+        const inspectHref = (rawHref) => {
+            if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) return;
+            let abs = '';
+            try { abs = new URL(rawHref, baseUrl).href; } catch { return; }
+            if (isExternalAdUrl(abs, baseUrl)) return;
+
+            let m = abs.match(/([?&]page=)(\d+)/i);
+            if (m) {
+                const n = parseInt(m[2], 10);
+                if (n > 0) {
+                    concretePages.set(n, abs);
+                    if (n > maxPage) maxPage = n;
+                    if (!patternFn) patternFn = (p) => abs.replace(/([?&]page=)\d+/i, `$1${p}`);
+                }
+                return;
+            }
+            m = abs.match(/(\/page[-/])(\d+)(\/?(?:\?.*)?)$/i);
+            if (m) {
+                const n = parseInt(m[2], 10);
+                if (n > 0) {
+                    concretePages.set(n, abs);
+                    if (n > maxPage) maxPage = n;
+                    if (!patternFn) patternFn = (p) => abs.replace(/(\/page[-/])\d+/i, `$1${p}`);
+                }
+            }
+        };
+
+        doc.querySelectorAll('.pagination a[href], a[rel="next"][href], a.next[href], a.next-page[href], a[href*="page"]').forEach((a) => {
+            inspectHref(a.getAttribute('href'));
+        });
+
+        const nextUrl = findNextPageUrl(doc, baseUrl);
+        if (nextUrl) inspectHref(nextUrl);
+
+        if (!patternFn && concretePages.size === 0) return [];
+
+        const upperBound = Math.min(Math.max(maxPage, 12), 35);
+        let recentUsed = [];
+        try {
+            const saved = GM_getValue(SHUFFLE_HIST_KEY, []);
+            recentUsed = Array.isArray(saved) ? saved : [];
+        } catch {}
+
+        const candidates = [];
+        for (let p = 1; p <= upperBound; p++) {
+            if (p === curPage) continue;
+            const url = concretePages.get(p) || (patternFn ? patternFn(p) : '');
+            if (url && !infVisitedUrls.has(url)) {
+                candidates.push({ p, url, fresh: !recentUsed.includes(p) });
+            }
+        }
+
+        const freshPool = shuffleArray(candidates.filter((c) => c.fresh));
+        const fallbackPool = shuffleArray(candidates.filter((c) => !c.fresh));
+        const picked = [...freshPool, ...fallbackPool].slice(0, count);
+
+        if (picked.length > 0) {
+            const nextHist = [...recentUsed, ...picked.map((x) => x.p)].slice(-10);
+            try { GM_setValue(SHUFFLE_HIST_KEY, nextHist); } catch {}
+        }
+        return picked.map((x) => x.url);
+    }
+
+    async function refreshAndShuffleVideoList(manual = false) {
+        if (isRefreshingBatch || feedOpen) return;
+        if (!manual && isFavoritesPage()) return;
+
+        const firstCard = document.querySelector('.xp-card-wrap');
+        const listContainer = firstCard?.parentElement;
+        if (!listContainer) return;
+
+        const currentCards = Array.from(listContainer.children).filter((el) => el.classList.contains('xp-card-wrap'));
+        if (currentCards.length < 4) return;
+
+        isRefreshingBatch = true;
+        closeAllInlinePreviews();
+        shuffleCardsInContainer(listContainer);
+
+        try {
+            const otherPageUrls = isFavoritesPage() ? [] : discoverRandomOtherPageUrls(document, location.href, 2);
+            if (otherPageUrls.length === 0) {
+                if (manual) showToast('🔀 已重新打亂目前列表影片');
+                return;
+            }
+
+            if (manual) showToast('🎲 正在抽取其他分頁新影片並洗牌...');
+
+            const existingUrls = new Set(
+                Array.from(document.querySelectorAll('.xp-card-wrap'))
+                    .map((el) => normalizeVideoKey(el.dataset.xpUrl))
+                    .filter(Boolean)
+            );
+
+            const results = await Promise.all(otherPageUrls.map(async (targetUrl) => {
+                try {
+                    const res = await fetch(targetUrl, { credentials: 'include' });
+                    if (!res.ok) return [];
+                    const html = await res.text();
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    infVisitedUrls.add(targetUrl);
+
+                    const cards = [];
+                    doc.querySelectorAll('a[href]').forEach((a) => {
+                        if (!isLikelyVideoLink(a, targetUrl)) return;
+                        const card = findGridItemContainer(a, targetUrl);
+                        if (!card || cards.includes(card)) return;
+                        const info = extractCardInfo(card, a, a.querySelector('img'), targetUrl);
+                        const key = normalizeVideoKey(info.url);
+                        if (key && !existingUrls.has(key)) {
+                            existingUrls.add(key);
+                            cards.push(card);
+                        }
+                    });
+                    return cards;
+                } catch {
+                    return [];
+                }
+            }));
+
+            const freshCards = results.flat();
+            if (freshCards.length > 0 && listContainer.isConnected) {
+                const existingList = Array.from(listContainer.children).filter((el) => el.classList.contains('xp-card-wrap'));
+                const anchor = existingList.length > 0 ? existingList[existingList.length - 1].nextSibling : null;
+
+                const importedFresh = freshCards.map((c) => document.importNode(c, true));
+                const keptOld = shuffleArray(existingList);
+                const maxKeepOld = manual ? Math.min(keptOld.length, Math.max(8, Math.floor(importedFresh.length * 0.6))) : keptOld.length;
+                keptOld.slice(maxKeepOld).forEach((el) => el.remove());
+
+                const combined = shuffleArray([...importedFresh, ...keptOld.slice(0, maxKeepOld)]);
+                const frag = document.createDocumentFragment();
+                combined.forEach((c) => frag.appendChild(c));
+                listContainer.insertBefore(frag, anchor);
+
+                cleanAdsOnPage();
+                enhanceCardsOnPage();
+                if (manual) showToast(`🎲 已換入 ${importedFresh.length} 部新影片並完成洗牌`);
+                else showToast(`🔀 已自動刷新 ${importedFresh.length} 部其他影片並洗牌`);
+            } else if (manual) {
+                showToast('🔀 已重新打亂目前列表影片');
+            }
+        } finally {
+            isRefreshingBatch = false;
+        }
     }
 
     // ==================== 5. 列表卡片強化與原地有聲預覽（只預覽不算已看過） ====================
@@ -1741,7 +2200,7 @@
             if (parentCard) parentCard.classList.remove('xp-previewing');
             const v = box.querySelector('video');
             if (v) {
-                try { v.pause(); v.removeAttribute('src'); v.load(); } catch {}
+                try { v.pause(); revokeVideoBlob(v); v.removeAttribute('src'); v.load(); } catch {}
             }
             box.remove();
         });
@@ -1805,17 +2264,10 @@
         rangeEl.addEventListener('pointerup', commitInlineSeek);
 
         video.addEventListener('loadedmetadata', () => {
-            const metaUpdate = {};
             if (video.videoWidth > 0 && video.videoHeight > 0) {
-                metaUpdate.orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
-                item.orient = metaUpdate.orient;
-            }
-            if (Number.isFinite(video.duration) && video.duration > 0) {
-                metaUpdate.duration = formatSec(video.duration);
-                item.duration = metaUpdate.duration;
-            }
-            if (card && (metaUpdate.orient || metaUpdate.duration)) {
-                applyCardMeta(card, metaUpdate);
+                const orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
+                item.orient = orient;
+                if (card) applyCardMeta(card, { orient, verified: true });
             }
         });
 
@@ -1828,9 +2280,14 @@
         video.addEventListener('playing', () => {
             statusEl.style.display = 'none';
         });
-        video.addEventListener('error', () => {
-            statusEl.textContent = '⚠️ 串流無法播放';
-        });
+
+        const showInlineErr = (msg) => {
+            if (!wrap.isConnected) return;
+            statusEl.style.pointerEvents = 'auto';
+            statusEl.innerHTML = item.url
+                ? `${msg} <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁開啟</a>`
+                : msg;
+        };
 
         const playWithSound = (v) => {
             v.muted = false;
@@ -1846,11 +2303,17 @@
         if (!wrap.isConnected) return;
 
         if (!streamUrl) {
-            statusEl.textContent = '⚠️ 無法解析串流';
+            showInlineErr('⚠️ 無法解析串流');
             return;
         }
 
-        const mode = await attachVideoSource(video, streamUrl, null, playWithSound);
+        const mode = await attachVideoSource(
+            video,
+            streamUrl,
+            null,
+            playWithSound,
+            () => showInlineErr('⚠️ 串流無法播放')
+        );
         if (mode !== 'hls') {
             playWithSound(video);
         }
@@ -1858,17 +2321,47 @@
 
     function enhanceCardsOnPage() {
         document.querySelectorAll('a[href]').forEach((a) => {
-            if (!isLikelyVideoLink(a)) return;
+            if (!isLikelyVideoLink(a, location.href)) return;
             const img = a.querySelector('img');
-            const card = findGridItemContainer(a);
-            if (!card) return;
+            const vid = a.querySelector('video');
+            const coverEl = img || vid;
+            const card = findGridItemContainer(a, location.href);
+            if (!card || !coverEl) return;
 
-            const mediaBox = img.parentElement || a;
+            const mediaBox = coverEl.parentElement || a;
 
             if (card.dataset.xpEnhanced === '1') {
-                cleanCardOverlays(card, mediaBox, img);
+                cleanCardOverlays(card, mediaBox, coverEl);
+                // 補測之前未完成或懶加載晚到的橫豎屏狀態，確保後面載入的卡片絕不漏濾
+                if (card.dataset.xpOrientVerified !== '1') {
+                    const realPoster = img ? getImgRealSrc(img, location.href) : '';
+                    if (!card.dataset.xpOrient && img && img.complete && img.naturalWidth > 40 && !isPlaceholderImgUrl(img.currentSrc || img.src)) {
+                        applyCardMeta(card, { orient: img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait' });
+                    } else if (!card.dataset.xpOrient && realPoster) {
+                        detectImageOrient(realPoster).then((o) => {
+                            if (o && card.isConnected && !card.dataset.xpOrient) applyCardMeta(card, { orient: o });
+                        });
+                    }
+                    if (!queuedCardSet.has(card) && card.dataset.xpUrl) {
+                        enqueueVideoProbe({
+                            card,
+                            info: {
+                                url: card.dataset.xpUrl,
+                                poster: card.dataset.xpPoster || realPoster,
+                                source: streamCache.get(card.dataset.xpUrl) || '',
+                                title: card.dataset.xpTitle || '',
+                                isAi: card.dataset.xpAi === '1',
+                                orient: card.dataset.xpOrient || ''
+                            }
+                        });
+                    }
+                }
                 return;
             }
+
+            const info = extractCardInfo(card, a, img, location.href);
+            // 若卡片既沒有有效網址也沒有直接串流（例如收藏頁純 JS 控制項），不強制劫持點擊
+            const canEnhancePlayback = Boolean(info.source || info.url);
 
             card.dataset.xpEnhanced = '1';
             card.classList.add('xp-card-wrap');
@@ -1877,36 +2370,60 @@
                 mediaBox.style.position = 'relative';
             }
 
-            cleanCardOverlays(card, mediaBox, img);
+            cleanCardOverlays(card, mediaBox, coverEl);
             setTimeout(() => {
-                if (card.isConnected) cleanCardOverlays(card, mediaBox, img);
+                if (card.isConnected) cleanCardOverlays(card, mediaBox, coverEl);
             }, 400);
 
-            const info = extractCardInfo(card, a, img, location.href);
             card.dataset.xpUrl = info.url;
             card.dataset.xpTitle = info.title;
             card.dataset.xpPoster = info.poster;
             card.dataset.xpAi = info.isAi ? '1' : '0';
-            if (info.source) streamCache.set(info.url, info.source);
+            if (info.source && info.url) streamCache.set(info.url, info.source);
 
             applyCardWatchedUI(card);
 
-            if (img.complete && img.naturalWidth > 0) {
+            const urlOrient = parseOrientFromUrl(info.source || info.url);
+            if (urlOrient) {
+                info.orient = urlOrient;
+                applyCardMeta(card, { orient: urlOrient, isAi: info.isAi, verified: true });
+            } else if (img && img.complete && img.naturalWidth > 40 && !isPlaceholderImgUrl(img.currentSrc || img.src)) {
                 const initOrient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
-                applyCardMeta(card, { orient: initOrient, isAi: info.isAi, duration: info.duration });
+                info.orient = initOrient;
+                applyCardMeta(card, { orient: initOrient, isAi: info.isAi });
+            } else if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) {
+                const initOrient = vid.videoWidth >= vid.videoHeight ? 'landscape' : 'portrait';
+                info.orient = initOrient;
+                applyCardMeta(card, { orient: initOrient, isAi: info.isAi, verified: true });
             } else {
-                img.loading = 'eager';
-                applyCardMeta(card, { orient: '', isAi: info.isAi, duration: info.duration });
-                detectImageOrient(info.poster || img.src).then((imgOrient) => {
-                    if (!card.dataset.xpOrient && imgOrient) {
-                        applyCardMeta(card, { orient: imgOrient, isAi: info.isAi });
-                    }
-                });
+                if (img) img.loading = 'eager';
+                applyCardMeta(card, { orient: '', isAi: info.isAi });
+                if (info.poster) {
+                    detectImageOrient(info.poster).then((imgOrient) => {
+                        if (card.isConnected && !card.dataset.xpOrient && imgOrient) {
+                            info.orient = imgOrient;
+                            applyCardMeta(card, { orient: imgOrient, isAi: info.isAi });
+                        }
+                    });
+                }
             }
 
-            enqueueVideoProbe({ card, info });
+            if (canEnhancePlayback && card.dataset.xpOrientVerified !== '1') {
+                enqueueVideoProbe({ card, info });
+            }
+
+            if (!canEnhancePlayback) return;
 
             const onCoverClick = (e) => {
+                // 點擊原本的收藏/愛心按鈕時放行給原站，不攔截
+                const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart');
+                if (clickedCtrl && !clickedCtrl.closest('.xp-inline-preview')) return;
+
+                if (e.target.closest('.xp-inline-status a')) {
+                    e.stopPropagation();
+                    return;
+                }
+
                 e.preventDefault();
                 e.stopPropagation();
 
@@ -1920,7 +2437,6 @@
                 } else {
                     const startItem = Object.assign({}, info, {
                         orient: card.dataset.xpOrient || info.orient,
-                        duration: card.dataset.xpDuration || info.duration,
                         isAi: card.dataset.xpAi === '1' || info.isAi,
                         source: streamCache.get(info.url) || info.source
                     });
@@ -2014,6 +2530,10 @@
         if (!listContainer) return false;
 
         if (!infNextUrl) infNextUrl = findNextPageUrl(document, location.href);
+        if (infNextUrl && infVisitedUrls.has(infNextUrl) && !isFavoritesPage()) {
+            const alt = discoverRandomOtherPageUrls(document, location.href, 1)[0];
+            if (alt) infNextUrl = alt;
+        }
         if (!infNextUrl || infVisitedUrls.has(infNextUrl)) {
             infDone = true;
             setInfiniteBar(false);
@@ -2031,18 +2551,20 @@
             const doc = new DOMParser().parseFromString(html, 'text/html');
 
             const existingUrls = new Set(
-                Array.from(document.querySelectorAll('.xp-card-wrap')).map((el) => el.dataset.xpUrl).filter(Boolean)
+                Array.from(document.querySelectorAll('.xp-card-wrap'))
+                    .map((el) => normalizeVideoKey(el.dataset.xpUrl))
+                    .filter(Boolean)
             );
 
             const candidateCards = [];
             doc.querySelectorAll('a[href]').forEach((a) => {
-                if (!isLikelyVideoLink(a)) return;
-                const card = findGridItemContainer(a);
+                if (!isLikelyVideoLink(a, targetUrl)) return;
+                const card = findGridItemContainer(a, targetUrl);
                 if (!card || candidateCards.includes(card)) return;
-                let abs = '';
-                try { abs = new URL(a.getAttribute('href'), targetUrl).href; } catch {}
-                if (abs && !existingUrls.has(abs)) {
-                    existingUrls.add(abs);
+                const info = extractCardInfo(card, a, a.querySelector('img'), targetUrl);
+                const key = normalizeVideoKey(info.url);
+                if (key && !existingUrls.has(key)) {
+                    existingUrls.add(key);
                     candidateCards.push(card);
                 }
             });
@@ -2053,8 +2575,9 @@
                 return false;
             }
 
+            const toAppend = (cfg.shuffleOnReload && !isFavoritesPage()) ? shuffleArray(candidateCards) : candidateCards;
             const frag = document.createDocumentFragment();
-            candidateCards.forEach((c) => frag.appendChild(document.importNode(c, true)));
+            toAppend.forEach((c) => frag.appendChild(document.importNode(c, true)));
             listContainer.appendChild(frag);
 
             infVisitedUrls.add(targetUrl);
@@ -2063,11 +2586,23 @@
 
             cleanAdsOnPage();
             enhanceCardsOnPage();
+            pumpProbeQueue();
 
             if (!infNextUrl || infVisitedUrls.has(infNextUrl)) {
-                infDone = true;
+                const alt = isFavoritesPage() ? '' : discoverRandomOtherPageUrls(doc, targetUrl, 1)[0];
+                if (alt) infNextUrl = alt;
+                else infDone = true;
             }
             setInfiniteBar(false);
+
+            // 若目前開啟了橫豎屏/AI過濾，稍後補查底部是否仍處於可見區（最多連翻 3 頁防死循環）
+            if ((cfg.orientFilter !== 'all' || cfg.aiFilter !== 'all') && emptyFilterPageStreak < 3) {
+                emptyFilterPageStreak++;
+                setTimeout(() => {
+                    enhanceCardsOnPage();
+                    checkBottomAndLoad();
+                }, 900);
+            }
             return true;
         } catch {
             setInfiniteBar(true, `⚠️ 第 ${infLoadedPages + 1} 頁載入失敗 <button type="button" id="xp-inf-retry" class="xp-btn accent" style="padding:3px 10px;">點擊重試</button>`);
@@ -2106,8 +2641,7 @@
             infObserver.observe(bar);
         }
     }
-
-    // ==================== 7. 抖音模式（已看過篩選＋橫滑快轉可上下調範圍＋指定起始影片） ====================
+    // ==================== 7. 抖音模式（含「✨ 猜你喜歡」個人化推薦） ====================
     function passFeedFilters(item) {
         if (cfg.aiFilter === 'only' && !item.isAi) return false;
         if (cfg.aiFilter === 'exclude' && item.isAi) return false;
@@ -2119,18 +2653,18 @@
     function collectFeedItemsFromDoc(doc, baseUrl, existingUrls = new Set()) {
         const items = [];
         doc.querySelectorAll('a[href]').forEach((a) => {
-            if (!isLikelyVideoLink(a)) return;
+            if (!isLikelyVideoLink(a, baseUrl)) return;
             const img = a.querySelector('img');
-            const card = findGridItemContainer(a);
+            const card = findGridItemContainer(a, baseUrl);
             if (!card) return;
 
             const info = extractCardInfo(card, a, img, baseUrl);
-            if (!info.url || existingUrls.has(info.url)) return;
-            existingUrls.add(info.url);
+            const key = normalizeVideoKey(info.url);
+            if (!key || existingUrls.has(key)) return;
+            existingUrls.add(key);
 
             if (doc === document) {
                 if (card.dataset.xpOrient) info.orient = card.dataset.xpOrient;
-                if (card.dataset.xpDuration) info.duration = card.dataset.xpDuration;
                 if (card.dataset.xpAi === '1') info.isAi = true;
             }
             if (streamCache.has(info.url)) info.source = streamCache.get(info.url);
@@ -2150,6 +2684,11 @@
             const nextUrl = findNextPageUrl(doc, targetUrl);
             let raw = collectFeedItemsFromDoc(doc, targetUrl, existingUrls);
 
+            raw.forEach((it) => {
+                const k = normalizeVideoKey(it.url);
+                if (k && !recExtraPool.has(k)) recExtraPool.set(k, it);
+            });
+
             if (cfg.orientFilter !== 'all' && raw.length > 0) {
                 await Promise.all(raw.map(async (it) => {
                     if (!it.orient && it.poster) it.orient = await detectImageOrient(it.poster);
@@ -2160,6 +2699,107 @@
         } catch {
             return { items: [], nextUrl: '' };
         }
+    }
+
+    async function fetchExtraRecCandidates(maxPages = 2) {
+        const urls = discoverRandomOtherPageUrls(document, location.href, maxPages);
+        await Promise.all(urls.map(async (u) => {
+            try {
+                const res = await fetch(u, { credentials: 'include' });
+                if (!res.ok) return;
+                const html = await res.text();
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const items = collectFeedItemsFromDoc(doc, u, new Set());
+                items.forEach((it) => {
+                    const k = normalizeVideoKey(it.url);
+                    if (k && !recExtraPool.has(k)) recExtraPool.set(k, it);
+                });
+            } catch {}
+        }));
+    }
+
+    function buildRecommendationsForCurrent(currentItem) {
+        const curKey = normalizeVideoKey(currentItem?.url || '');
+        const curTokens = new Set(extractTokens(`${currentItem?.title || ''} ${currentItem?.url || ''}`));
+
+        const prefLandscape = prefData.orient.landscape || 0;
+        const prefPortrait = prefData.orient.portrait || 0;
+        const favoredOrient = prefLandscape === prefPortrait
+            ? (currentItem?.orient || '')
+            : (prefPortrait > prefLandscape ? 'portrait' : 'landscape');
+
+        const favoredAi = (prefData.ai.yes || 0) > (prefData.ai.no || 0) ? true : Boolean(currentItem?.isAi);
+
+        const candidateMap = new Map();
+        const addCandidate = (it, isRelated = false) => {
+            const k = normalizeVideoKey(it?.url);
+            if (!k || k === curKey) return;
+            const prev = candidateMap.get(k);
+            if (!prev) {
+                candidateMap.set(k, Object.assign({}, it, { _isRelated: isRelated || Boolean(it.fromRelated) }));
+            } else if (isRelated) {
+                prev._isRelated = true;
+            }
+        };
+
+        const curMeta = currentItem?.url ? pageMetaCache.get(currentItem.url) : null;
+        if (curMeta && Array.isArray(curMeta.related)) {
+            curMeta.related.forEach((r) => addCandidate(r, true));
+        }
+        recExtraPool.forEach((it) => addCandidate(it, Boolean(it.fromRelated)));
+        collectFeedItemsFromDoc(document, location.href, new Set()).forEach((it) => addCandidate(it, false));
+        feedItems.forEach((it) => addCandidate(it, false));
+
+        const scored = [];
+        candidateMap.forEach((item) => {
+            if (!passFeedFilters(item)) return;
+            const watched = isWatchedUrl(item.url);
+            let score = Math.random() * 14;
+            let reason = '✨ 猜你喜歡';
+
+            if (!watched) score += 24;
+            else score -= 18;
+
+            if (item._isRelated) {
+                score += 36;
+                reason = '🔥 相關推薦';
+            }
+
+            if (favoredOrient && item.orient === favoredOrient) {
+                score += 22;
+                if (reason === '✨ 猜你喜歡') {
+                    reason = favoredOrient === 'portrait' ? '📱 偏好豎屏' : '📺 偏好橫屏';
+                }
+            }
+
+            if (favoredAi && item.isAi) {
+                score += 24;
+                if (reason === '✨ 猜你喜歡') reason = '🤖 同類 AI';
+            } else if (!favoredAi && !item.isAi) {
+                score += 8;
+            }
+
+            const itemTokens = extractTokens(`${item.title || ''} ${item.url || ''}`);
+            let matchedCur = 0;
+            let matchedHist = 0;
+            itemTokens.forEach((tk) => {
+                if (curTokens.has(tk)) matchedCur++;
+                if (prefData.tokens[tk]) matchedHist += Math.min(4, prefData.tokens[tk]);
+            });
+            if (matchedCur > 0) {
+                score += matchedCur * 14;
+                if (!item._isRelated) reason = '🎯 相似題材';
+            }
+            if (matchedHist > 0) {
+                score += matchedHist * 5;
+                if (reason === '✨ 猜你喜歡') reason = '💡 符合偏好';
+            }
+
+            scored.push({ item, score, reason });
+        });
+
+        scored.sort((a, b) => b.score - a.score);
+        return scored.slice(0, 12);
     }
 
     function updateFeedClock() {
@@ -2192,6 +2832,7 @@
         overlay.innerHTML = `
             <div id="xp-feed-topbar">
                 <button type="button" id="xp-feed-close" class="xp-fbtn">✕ 退出</button>
+                <button type="button" id="xp-feed-rec-btn" class="xp-fbtn rec-btn">✨ 猜你喜歡</button>
                 <button type="button" id="xp-feed-watched-btn" class="xp-fbtn ${cfg.watchedMode === 'hide' ? 'active' : (cfg.watchedMode === 'dim' ? 'ok-active' : '')}">${getWatchedLabel()}</button>
                 <button type="button" id="xp-feed-ai-btn" class="xp-fbtn ${cfg.aiFilter === 'only' ? 'ai-active' : (cfg.aiFilter === 'exclude' ? 'active' : '')}">${getAiFilterLabel()}</button>
                 <button type="button" id="xp-feed-orient-btn" class="xp-fbtn ${cfg.orientFilter !== 'all' ? 'active' : ''}">${getOrientLabel()}</button>
@@ -2239,8 +2880,28 @@
         `;
         document.body.appendChild(drawerEl);
 
-        ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
-            drawerEl.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+        document.getElementById('xp-feed-rec-drawer')?.remove();
+        const recDrawerEl = document.createElement('div');
+        recDrawerEl.id = 'xp-feed-rec-drawer';
+        recDrawerEl.innerHTML = `
+            <div class="xp-drawer-head">
+                <span id="xp-rec-title">✨ 你可能喜歡的其他影片</span>
+                <div style="display:flex;gap:6px;">
+                    <button type="button" id="xp-rec-refresh" class="xp-fbtn rec-btn">🔄 換一批</button>
+                    <button type="button" id="xp-rec-close" class="xp-fbtn">✕ 關閉</button>
+                </div>
+            </div>
+            <div id="xp-rec-scroll" class="xp-drawer-scroll">
+                <div id="xp-rec-sub" class="xp-rec-sub">依據目前影片與你的觀看偏好（方向、AI 類型與未看過）為你挑選</div>
+                <div id="xp-rec-grid" class="xp-drawer-grid"></div>
+            </div>
+        `;
+        document.body.appendChild(recDrawerEl);
+
+        [drawerEl, recDrawerEl].forEach((d) => {
+            ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
+                d.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+            });
         });
 
         const topbar = overlay.querySelector('#xp-feed-topbar');
@@ -2261,6 +2922,8 @@
         const seekCtx = seekCanvas.getContext('2d');
         const drawerScroll = drawerEl.querySelector('#xp-drawer-scroll');
         const drawerGrid = drawerEl.querySelector('#xp-drawer-grid');
+        const recGrid = recDrawerEl.querySelector('#xp-rec-grid');
+        const recSubEl = recDrawerEl.querySelector('#xp-rec-sub');
 
         [topbar, bottomDock].forEach((bar) => {
             ['touchstart', 'touchmove', 'touchend'].forEach((evt) => {
@@ -2333,7 +2996,6 @@
             if (item.isAi) parts.push('🤖 AI 影片');
             if (item.orient === 'portrait') parts.push('📱 豎屏');
             else if (item.orient === 'landscape') parts.push('📺 橫屏');
-            if (item.duration) parts.push(`⏱ ${item.duration}`);
             metaEl.textContent = parts.join(' · ') || '🎬 影片';
             titleEl.textContent = item.title || '';
             rangeEl.value = '0';
@@ -2354,20 +3016,11 @@
 
         const checkOrientAndSkip = (idx, video) => {
             const item = feedItems[idx];
-            if (item) {
-                const metaUpdate = {};
-                if (video.videoWidth > 0 && video.videoHeight > 0) {
-                    metaUpdate.orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
-                    item.orient = metaUpdate.orient;
-                }
-                if (Number.isFinite(video.duration) && video.duration > 0) {
-                    metaUpdate.duration = formatSec(video.duration);
-                    item.duration = metaUpdate.duration;
-                }
-                if (metaUpdate.orient || metaUpdate.duration) {
-                    syncCardMetaByUrl(item.url, metaUpdate);
-                    if (idx === feedIndex) syncBottomDock(item);
-                }
+            if (item && video.videoWidth > 0 && video.videoHeight > 0) {
+                const orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
+                item.orient = orient;
+                syncCardMetaByUrl(item.url, { orient, verified: true });
+                if (idx === feedIndex) syncBottomDock(item);
             }
 
             if (!feedOpen || idx !== feedIndex || cfg.orientFilter === 'all') return false;
@@ -2409,19 +3062,13 @@
             video.addEventListener('playing', () => {
                 if (statusEl) statusEl.style.display = 'none';
                 if (posterEl) posterEl.style.opacity = '0';
-                markAsWatched(item.url);
+                markAsWatched(item.url, item);
                 if (idx === feedIndex) syncBottomDock(item);
             });
             video.addEventListener('waiting', () => {
                 if (idx === feedIndex && statusEl) {
                     statusEl.textContent = '⏳ 緩衝中...';
                     statusEl.style.display = 'block';
-                }
-            });
-            video.addEventListener('error', () => {
-                if (idx === feedIndex) {
-                    const code = video.error ? ` (${video.error.code})` : '';
-                    showSlideError(slide, item, `⚠️ 串流無法播放${code}`);
                 }
             });
             return slide;
@@ -2434,6 +3081,65 @@
                 count++;
             }
             counterEl.textContent = feedItems.length ? `${feedIndex + 1} / ${feedItems.length}` : '0 / 0';
+        };
+
+        const jumpToRecommendedItem = (recItem) => {
+            recDrawerEl.classList.remove('open');
+            const recKey = normalizeVideoKey(recItem.url);
+            const existIdx = feedItems.findIndex((it) => normalizeVideoKey(it.url) === recKey);
+            if (existIdx >= 0) {
+                goToSlide(existIdx);
+                return;
+            }
+            feedItems.push(Object.assign({}, recItem));
+            goToSlide(feedItems.length - 1);
+        };
+
+        const renderRecommendations = async (forceFetchMore = false) => {
+            const currentItem = feedItems[feedIndex] || null;
+            recSubEl.textContent = '⏳ 正在分析你的觀看偏好並挑選其他推薦影片...';
+
+            if (forceFetchMore || recExtraPool.size < 12) {
+                await fetchExtraRecCandidates(forceFetchMore ? 2 : 1);
+            }
+            if (!feedOpen) return;
+
+            const recs = buildRecommendationsForCurrent(currentItem);
+            const pLand = prefData.orient.landscape || 0;
+            const pPort = prefData.orient.portrait || 0;
+            const prefHint = pLand === pPort
+                ? '依據目前影片與未看過紀錄隨機精選'
+                : `偏好偵測：常看${pPort > pLand ? '📱 豎屏' : '📺 橫屏'}${(prefData.ai.yes || 0) > (prefData.ai.no || 0) ? ' · 🤖 AI 題材' : ''}（優先未看過）`;
+            recSubEl.textContent = `${prefHint} · 共 ${recs.length} 部`;
+
+            recGrid.innerHTML = '';
+            if (recs.length === 0) {
+                recGrid.innerHTML = '<div class="xp-drawer-footer">找不到符合目前篩選條件的其他影片，點右上角「🔄 換一批」再試試</div>';
+                return;
+            }
+
+            const frag = document.createDocumentFragment();
+            recs.forEach(({ item, reason }) => {
+                const watched = isWatchedUrl(item.url);
+                const cell = document.createElement('div');
+                cell.className = `xp-drawer-item${watched ? ' watched' : ''}`;
+                cell.innerHTML = `
+                    <div class="xp-drawer-thumb">
+                        ${item.poster ? `<img referrerpolicy="no-referrer" src="${item.poster}" loading="lazy" alt="" />` : ''}
+                        <div class="xp-drawer-tags">
+                            ${watched ? '<span class="xp-badge watched">✓</span>' : ''}
+                            ${item.isAi ? '<span class="xp-badge ai">AI</span>' : ''}
+                            ${item.orient ? `<span class="xp-badge ${item.orient === 'portrait' ? 'portrait' : ''}">${item.orient === 'portrait' ? '豎' : '橫'}</span>` : ''}
+                        </div>
+                        <span class="xp-badge reason xp-drawer-reason">${reason}</span>
+                    </div>
+                    <div class="xp-drawer-caption"></div>
+                `;
+                cell.querySelector('.xp-drawer-caption').textContent = item.title;
+                cell.addEventListener('click', () => jumpToRecommendedItem(item));
+                frag.appendChild(cell);
+            });
+            recGrid.appendChild(frag);
         };
 
         const updateDrawerFooter = (text, clickable) => {
@@ -2473,7 +3179,6 @@
                             ${item.isAi ? '<span class="xp-badge ai">AI</span>' : ''}
                             ${item.orient ? `<span class="xp-badge ${item.orient === 'portrait' ? 'portrait' : ''}">${item.orient === 'portrait' ? '豎' : '橫'}</span>` : ''}
                         </div>
-                        ${item.duration ? `<span class="xp-drawer-dur">${item.duration}</span>` : ''}
                     </div>
                     <div class="xp-drawer-caption"></div>
                 `;
@@ -2494,12 +3199,17 @@
         };
 
         const loadMoreFeed = async (maxPages = 6) => {
-            if (feedLoadingMore || !feedNextUrl || feedVisitedUrls.has(feedNextUrl)) return false;
+            if (feedLoadingMore) return false;
+            if (!feedNextUrl || feedVisitedUrls.has(feedNextUrl)) {
+                const alt = isFavoritesPage() ? '' : discoverRandomOtherPageUrls(document, location.href, 1)[0];
+                if (alt && !feedVisitedUrls.has(alt)) feedNextUrl = alt;
+                else return false;
+            }
             feedLoadingMore = true;
             if (drawerEl.classList.contains('open')) updateDrawerFooter('⏳ 正在載入下一頁...', false);
 
             try {
-                const existingUrls = new Set(feedItems.map((it) => it.url));
+                const existingUrls = new Set(feedItems.map((it) => normalizeVideoKey(it.url)));
                 let added = 0;
                 let attempts = 0;
                 while (feedNextUrl && !feedVisitedUrls.has(feedNextUrl) && attempts < maxPages) {
@@ -2509,7 +3219,7 @@
                     const { items, nextUrl } = await fetchFeedNextPage(urlToFetch, existingUrls);
                     feedNextUrl = nextUrl;
                     if (items.length > 0) {
-                        feedItems.push(...items);
+                        feedItems.push(...((cfg.shuffleOnReload && !isFavoritesPage()) ? shuffleArray(items) : items));
                         added += items.length;
                         break;
                     }
@@ -2527,6 +3237,7 @@
         const rebuildFeedList = async (preferredStartItem = null) => {
             hlsInstances.forEach((h) => { try { h.destroy(); } catch {} });
             hlsInstances.clear();
+            getSlides().forEach((sl) => revokeVideoBlob(sl.querySelector('video')));
             track.innerHTML = '';
             feedItems = [];
             feedIndex = 0;
@@ -2543,7 +3254,8 @@
 
             let startIdx = 0;
             if (preferredStartItem && preferredStartItem.url) {
-                startIdx = feedItems.findIndex((it) => it.url === preferredStartItem.url);
+                const startKey = normalizeVideoKey(preferredStartItem.url);
+                startIdx = feedItems.findIndex((it) => normalizeVideoKey(it.url) === startKey);
                 if (startIdx === -1) {
                     feedItems.unshift(Object.assign({}, preferredStartItem));
                     startIdx = 0;
@@ -2578,6 +3290,7 @@
                     try { v.pause(); } catch {}
                     if (Math.abs(i - idx) > 2 && (v.src || hlsInstances.has(i))) {
                         if (hlsInstances.has(i)) { try { hlsInstances.get(i).destroy(); } catch {} hlsInstances.delete(i); }
+                        revokeVideoBlob(v);
                         v.removeAttribute('src');
                         v.load();
                         const p = sl.querySelector('.xp-feed-poster');
@@ -2607,7 +3320,15 @@
                     return;
                 }
                 slide.dataset.loaded = '1';
-                const mode = await attachVideoSource(video, streamUrl, idx, tryPlayVideo);
+                const mode = await attachVideoSource(
+                    video,
+                    streamUrl,
+                    idx,
+                    tryPlayVideo,
+                    () => {
+                        if (feedOpen && idx === feedIndex) showSlideError(slide, item, '⚠️ 串流無法播放');
+                    }
+                );
                 if (mode !== 'hls') tryPlayVideo(video);
             } else {
                 if (!checkOrientAndSkip(idx, video)) tryPlayVideo(video);
@@ -2801,6 +3522,14 @@
             if (item?.url) window.open(item.url, '_blank', 'noopener');
         });
 
+        overlay.querySelector('#xp-feed-rec-btn').addEventListener('click', () => {
+            drawerEl.classList.remove('open');
+            recDrawerEl.classList.add('open');
+            renderRecommendations(false);
+        });
+        recDrawerEl.querySelector('#xp-rec-refresh').addEventListener('click', () => renderRecommendations(true));
+        recDrawerEl.querySelector('#xp-rec-close').addEventListener('click', () => recDrawerEl.classList.remove('open'));
+
         watchedBtn.addEventListener('click', () => {
             const seq = ['mark', 'dim', 'hide'];
             cfg.watchedMode = seq[(seq.indexOf(cfg.watchedMode) + 1) % seq.length];
@@ -2832,6 +3561,7 @@
         });
 
         overlay.querySelector('#xp-feed-drawer-btn').addEventListener('click', () => {
+            recDrawerEl.classList.remove('open');
             renderDrawer(false);
             drawerEl.classList.add('open');
         });
@@ -2848,7 +3578,7 @@
 
         let wheelLock = false;
         overlay.addEventListener('wheel', (e) => {
-            if (drawerEl.classList.contains('open')) return;
+            if (drawerEl.classList.contains('open') || recDrawerEl.classList.contains('open')) return;
             e.preventDefault();
             if (wheelLock || Math.abs(e.deltaY) < 24) return;
             wheelLock = true;
@@ -2872,15 +3602,23 @@
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
         hlsInstances.forEach((h) => { try { h.destroy(); } catch {} });
         hlsInstances.clear();
+        activeBlobUrls.forEach((u) => { try { URL.revokeObjectURL(u); } catch {} });
+        activeBlobUrls.clear();
         document.getElementById('xp-feed-overlay')?.remove();
         document.getElementById('xp-feed-drawer')?.remove();
+        document.getElementById('xp-feed-rec-drawer')?.remove();
     }
 
     document.addEventListener('keydown', (e) => {
         if (!feedOpen || ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
         const v = document.querySelectorAll('#xp-feed-track > .xp-feed-slide')[feedIndex]?.querySelector('video');
-        if (e.key === 'Escape') closeFeedMode();
-        else if (e.key === 'ArrowDown' && feedIndex < feedItems.length - 1) feedGoToSlide?.(feedIndex + 1);
+        if (e.key === 'Escape') {
+            const recOpen = document.getElementById('xp-feed-rec-drawer')?.classList.contains('open');
+            const drwOpen = document.getElementById('xp-feed-drawer')?.classList.contains('open');
+            if (recOpen) document.getElementById('xp-feed-rec-drawer').classList.remove('open');
+            else if (drwOpen) document.getElementById('xp-feed-drawer').classList.remove('open');
+            else closeFeedMode();
+        } else if (e.key === 'ArrowDown' && feedIndex < feedItems.length - 1) feedGoToSlide?.(feedIndex + 1);
         else if (e.key === 'ArrowUp' && feedIndex > 0) feedGoToSlide?.(feedIndex - 1);
         else if (e.key === 'ArrowLeft' && v) v.currentTime = Math.max(0, v.currentTime - 5);
         else if (e.key === 'ArrowRight' && v && Number.isFinite(v.duration)) v.currentTime = Math.min(v.duration, v.currentTime + 5);
@@ -2897,7 +3635,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.5.3</span>
+                <span>⚡ Xpink 增強 v1.6.1</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -2910,6 +3648,8 @@
                     <button type="button" id="xp-btn-orient" class="xp-btn ${cfg.orientFilter !== 'all' ? 'on' : ''}">${getOrientLabel()}</button>
                     <button type="button" id="xp-btn-watched" class="xp-btn ${cfg.watchedMode === 'hide' ? 'on' : (cfg.watchedMode === 'dim' ? 'ok-on' : '')}">${getWatchedLabel()}</button>
                     <button type="button" id="xp-btn-clear-watched" class="xp-btn">🗑 清除已看</button>
+                    <button type="button" id="xp-btn-shuffle" class="xp-btn ${cfg.shuffleOnReload ? 'on' : ''}">${cfg.shuffleOnReload ? '🔀 重載洗牌：開' : '🔀 重載洗牌：關'}</button>
+                    <button type="button" id="xp-btn-refresh-now" class="xp-btn">🎲 立即換批</button>
                     <button type="button" id="xp-btn-inf" class="xp-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
                     <button type="button" id="xp-btn-ads" class="xp-btn ${cfg.blockAds ? 'on' : ''}">🛡️ 去廣告</button>
                 </div>
@@ -2958,6 +3698,8 @@
             cfg.orientFilter = seq[(seq.indexOf(cfg.orientFilter) + 1) % seq.length];
             saveCfg();
             applyRootFlags();
+            enhanceCardsOnPage();
+            pumpProbeQueue();
             showToast(`方向篩選：${getOrientLabel()}`);
         });
 
@@ -2970,6 +3712,17 @@
         });
 
         panel.querySelector('#xp-btn-clear-watched').addEventListener('click', clearAllWatched);
+
+        panel.querySelector('#xp-btn-shuffle').addEventListener('click', () => {
+            cfg.shuffleOnReload = !cfg.shuffleOnReload;
+            saveCfg();
+            applyRootFlags();
+            showToast(cfg.shuffleOnReload ? '🔀 已開啟：重載時自動刷新其他影片並洗牌' : '已關閉重載自動洗牌');
+        });
+
+        panel.querySelector('#xp-btn-refresh-now').addEventListener('click', () => {
+            refreshAndShuffleVideoList(true);
+        });
 
         panel.querySelector('#xp-btn-inf').addEventListener('click', (e) => {
             cfg.infiniteScroll = !cfg.infiniteScroll;
@@ -3010,6 +3763,15 @@
         }
     }
 
+    function maybeTriggerInitialShuffle() {
+        if (initialShuffleTriggered || !cfg.shuffleOnReload || isFavoritesPage()) return;
+        const cards = document.querySelectorAll('.xp-card-wrap');
+        if (cards.length >= 4) {
+            initialShuffleTriggered = true;
+            refreshAndShuffleVideoList(false);
+        }
+    }
+
     function boot() {
         if (!document.body) { setTimeout(boot, 50); return; }
         injectNoReferrerMeta();
@@ -3017,13 +3779,21 @@
         cleanAdsOnPage();
         enhanceCardsOnPage();
         setupInfiniteScroll();
-        setInterval(cleanAdsOnPage, 1500);
+        maybeTriggerInitialShuffle();
+
+        // 定期補掃（確保原生無限滾動與懶加載的後續卡片不漏過濾）
+        setInterval(() => {
+            if (feedOpen || document.hidden) return;
+            cleanAdsOnPage();
+            enhanceCardsOnPage();
+            setupInfiniteScroll();
+            pumpProbeQueue();
+        }, 1600);
 
         document.addEventListener('touchstart', () => {
             lastTouchTs = Date.now();
         }, { passive: true, capture: true });
 
-        // 點擊卡片以外空白處時關閉預覽
         document.addEventListener('click', (e) => {
             if (feedOpen) return;
             if (!e.target.closest('.xp-card-wrap')) {
@@ -3033,23 +3803,30 @@
 
         let scrollThrottle = null;
         const onScroll = () => {
+            emptyFilterPageStreak = 0;
             if (scrollThrottle) return;
             scrollThrottle = setTimeout(() => {
                 scrollThrottle = null;
-                checkBottomAndLoad();
-            }, 180);
+                if (!feedOpen) {
+                    enhanceCardsOnPage();
+                    pumpProbeQueue();
+                    checkBottomAndLoad();
+                }
+            }, 220);
         };
         window.addEventListener('scroll', onScroll, { passive: true });
         window.addEventListener('touchmove', onScroll, { passive: true });
 
-        let timer = null;
+        // 改用節流（throttle）取代純防抖，避免持續滑動時 MutationObserver 一直被重置而漏掃新卡片
+        let mutTimer = null;
         const obs = new MutationObserver(() => {
-            if (feedOpen) return;
-            clearTimeout(timer);
-            timer = setTimeout(() => {
+            if (feedOpen || mutTimer) return;
+            mutTimer = setTimeout(() => {
+                mutTimer = null;
                 cleanAdsOnPage();
                 enhanceCardsOnPage();
                 setupInfiniteScroll();
+                maybeTriggerInitialShuffle();
             }, 350);
         });
         obs.observe(document.body, { childList: true, subtree: true });
