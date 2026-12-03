@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.1
-// @description  為 xpink-video.com 打造收藏頁相容播放、無限滾動持續橫豎屏/AI過濾、重載自動換片洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
+// @version      1.6.2
+// @description  為 xpink-video.com 打造收藏頁通用掃描與 localStorage 串流反查、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -25,7 +25,9 @@
     const WATCHED_KEY = 'xpink_plus_watched_v1';
     const PREF_KEY = 'xpink_plus_pref_v1';
     const SHUFFLE_HIST_KEY = 'xpink_plus_shuffle_hist_v1';
+    const THUMB_MAP_KEY = 'xpink_plus_thumb_map_v1';
     const MAX_WATCHED_ITEMS = 3000;
+    const MAX_THUMB_MAP_ITEMS = 1200;
 
     const DEFAULT_CFG = {
         blockAds: true,
@@ -48,7 +50,7 @@
     const AI_DETECT_RE = /(?:^|[^a-zA-Z0-9])(?:ai|aigc|deepfake|sora|kling|runway|luma|pika|hailuo|midjourney|flux|comfyui|stable\s*diffusion)(?:[^a-zA-Z0-9]|$)|(?:ai[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]|[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]ai)|(?:(?:^|[^a-zA-Z0-9])ai[_-][a-zA-Z0-9]+|[a-zA-Z0-9]+[_-]ai(?:[^a-zA-Z0-9]|$))|(?:人工智慧|人工智能|深度偽造|深度伪造)/i;
 
     const DOWNLOAD_ATTR_RE = /(?:download|dl[-_]?btn|save[-_]?btn|btn[-_]?dl|下載|下载|ダウンロード|保存)/i;
-    const KEEP_CTRL_RE = /(?:fav|favorite|bookmark|like|heart|star|play|收藏|喜歡|好き)/i;
+    const KEEP_CTRL_RE = /(?:fav|favorite|bookmark|like|heart|star|play|collect|收藏|喜歡|好き)/i;
     const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
     const STOP_TOKEN_RE = /^(?:https?|www|com|net|org|zh|tw|cn|en|jp|video|videos|watch|page|index|html|php|mp4|m3u8|影片|視頻|视频|最新|熱門|热门|推薦|推荐)$/i;
@@ -56,12 +58,17 @@
     let cfg = loadCfg();
     let watchedSet = loadWatchedSet();
     let prefData = loadPrefData();
+    let thumbMap = loadThumbMap();
+    let thumbMapSaveTimer = null;
     let watchedSaveTimer = null;
     let prefSaveTimer = null;
     let lastAdToastTs = 0;
     let lastTouchTs = 0;
     let lastInlineScrubTs = 0;
     let toastTimer = null;
+
+    // 站內 localStorage 反查表（對接原站收藏資料）
+    const siteStorageMap = new Map();
 
     // 重載洗牌與無限滾動狀態
     let initialShuffleTriggered = false;
@@ -112,7 +119,7 @@
 
     function isFavoritesPage() {
         const target = `${location.pathname}${location.search}${location.hash}`;
-        return /(?:\/fav|\/favorite|\/bookmark|\/like|\/collection|\/saved|\/mylist|\/heart|favorite|bookmark)/i.test(target);
+        return /(?:\/fav|\/favorite|\/bookmark|\/like|\/collection|\/collect|\/saved|\/mylist|\/heart|\/keep|\/star|[?&#](?:tab|view|page|type)=(?:fav|favorite|bookmark|like|collect))/i.test(target);
     }
 
     function loadCfg() {
@@ -202,6 +209,200 @@
         } catch {
             return String(url).split('#')[0];
         }
+    }
+
+    function normalizeAssetKey(url) {
+        if (!url) return '';
+        try {
+            const u = new URL(url, location.origin);
+            return `${u.origin}${u.pathname}`.toLowerCase();
+        } catch {
+            return String(url).split('?')[0].split('#')[0].toLowerCase();
+        }
+    }
+
+    // 擷取 Twitter/X 媒體 15~20 位數字 ID（封面與 MP4 串流共用同一個 ID）
+    function extractMediaId(str) {
+        if (!str) return '';
+        const m = String(str).match(/(?:^|[^0-9])(\d{15,20})(?:[^0-9]|$)/);
+        return m ? m[1] : '';
+    }
+
+    function loadThumbMap() {
+        try {
+            const raw = GM_getValue(THUMB_MAP_KEY, null);
+            if (!raw) return {};
+            const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return (obj && typeof obj === 'object') ? obj : {};
+        } catch {
+            return {};
+        }
+    }
+
+    function saveThumbMap() {
+        clearTimeout(thumbMapSaveTimer);
+        thumbMapSaveTimer = setTimeout(() => {
+            try {
+                const keys = Object.keys(thumbMap);
+                if (keys.length > MAX_THUMB_MAP_ITEMS) {
+                    keys.slice(0, keys.length - MAX_THUMB_MAP_ITEMS).forEach((k) => delete thumbMap[k]);
+                }
+                GM_setValue(THUMB_MAP_KEY, thumbMap);
+            } catch {}
+        }, 600);
+    }
+
+    function rememberStreamMapping({ poster, pageUrl, streamUrl, orient, isAi, dataId }) {
+        if (!streamUrl && !pageUrl) return;
+        const entry = {
+            s: streamUrl || '',
+            p: pageUrl || '',
+            o: orient || '',
+            a: isAi ? 1 : 0
+        };
+        const keys = new Set();
+        if (poster) {
+            const pk = normalizeAssetKey(poster);
+            if (pk) keys.add(`img:${pk}`);
+            const mid = extractMediaId(poster);
+            if (mid) keys.add(`mid:${mid}`);
+        }
+        if (streamUrl) {
+            const mid = extractMediaId(streamUrl);
+            if (mid) keys.add(`mid:${mid}`);
+        }
+        if (pageUrl) {
+            const mid = extractMediaId(pageUrl);
+            if (mid) keys.add(`mid:${mid}`);
+        }
+        if (dataId) keys.add(`did:${String(dataId).trim()}`);
+
+        let dirty = false;
+        keys.forEach((k) => {
+            const prev = thumbMap[k];
+            if (!prev || (!prev.s && entry.s) || (!prev.o && entry.o)) {
+                thumbMap[k] = {
+                    s: entry.s || prev?.s || '',
+                    p: entry.p || prev?.p || '',
+                    o: entry.o || prev?.o || '',
+                    a: entry.a || prev?.a || 0
+                };
+                dirty = true;
+            }
+        });
+        if (dirty) saveThumbMap();
+    }
+
+    // 掃描原站 localStorage（僅讀取影片/收藏對應，跳過驗證類鍵名），讓收藏卡片免爬詳情頁即可秒解串流
+    function scanSiteStorageForStreams() {
+        try {
+            const mediaRe = /(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/i;
+            const imgRe = /(?:https?:)?\/\/[^"'\s<>]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^"'\s<>]*)?/i;
+            const pageRe = /^(?:https?:\/\/[^"'\s<>]*xpink-video\.com|\/)[^\s"'<>]{3,}/i;
+
+            for (let i = 0; i < window.localStorage.length; i++) {
+                const k = window.localStorage.key(i);
+                if (!k || k.startsWith('xpink_plus_') || /token|auth|session|pass|secret|jwt|cookie/i.test(k)) continue;
+                const raw = window.localStorage.getItem(k);
+                if (!raw || raw.length < 12 || raw.length > 800000) continue;
+                if (raw[0] !== '[' && raw[0] !== '{') continue;
+
+                let parsed;
+                try { parsed = JSON.parse(raw); } catch { continue; }
+
+                let visited = 0;
+                const walk = (node, depth) => {
+                    if (!node || depth > 5 || visited > 1500) return;
+                    visited++;
+                    if (Array.isArray(node)) {
+                        for (let j = 0; j < node.length && visited <= 1500; j++) walk(node[j], depth + 1);
+                        return;
+                    }
+                    if (typeof node !== 'object') return;
+
+                    let foundStream = '';
+                    let foundPoster = '';
+                    let foundPage = '';
+                    let foundTitle = '';
+                    const foundIds = [];
+
+                    for (const [fk, fv] of Object.entries(node)) {
+                        if (typeof fv === 'string' && fv.trim()) {
+                            const s = fv.trim();
+                            if (!foundStream && mediaRe.test(s) && !AD_DOMAIN_RE.test(s)) {
+                                try { foundStream = new URL(s.match(mediaRe)[0], location.origin).href; } catch {}
+                            } else if (!foundPoster && (imgRe.test(s) || /thumb|poster|cover|img/i.test(fk))) {
+                                if (/^(?:https?:)?\/\/|\//.test(s)) {
+                                    try { foundPoster = new URL(s, location.origin).href; } catch {}
+                                }
+                            } else if (!foundPage && /url|href|link|page/i.test(fk) && pageRe.test(s) && !imgRe.test(s)) {
+                                try { foundPage = new URL(s, location.origin).href; } catch {}
+                            } else if (!foundTitle && /title|name|desc|text/i.test(fk) && s.length < 180) {
+                                foundTitle = s;
+                            }
+                            if (/^id$|video_?id|item_?id|tweet_?id|post_?id|key/i.test(fk) && s.length <= 40) {
+                                foundIds.push(s);
+                            }
+                            const mid = extractMediaId(s);
+                            if (mid) foundIds.push(`mid:${mid}`);
+                        } else if (typeof fv === 'number' && /^id$|video_?id|item_?id|tweet_?id|post_?id/i.test(fk)) {
+                            foundIds.push(String(fv));
+                        } else if (fv && typeof fv === 'object') {
+                            walk(fv, depth + 1);
+                        }
+                    }
+
+                    if (foundStream || foundPage) {
+                        const rec = {
+                            streamUrl: foundStream,
+                            pageUrl: foundPage,
+                            poster: foundPoster,
+                            title: foundTitle
+                        };
+                        if (foundPoster) {
+                            const ak = normalizeAssetKey(foundPoster);
+                            if (ak) siteStorageMap.set(`img:${ak}`, rec);
+                        }
+                        if (foundPage) {
+                            siteStorageMap.set(`url:${normalizeVideoKey(foundPage)}`, rec);
+                        }
+                        foundIds.forEach((idVal) => {
+                            if (idVal.startsWith('mid:')) siteStorageMap.set(idVal, rec);
+                            else siteStorageMap.set(`did:${idVal}`, rec);
+                        });
+                    }
+                };
+                walk(parsed, 0);
+            }
+        } catch {}
+    }
+
+    function lookupSavedStream({ url, poster, dataId } = {}) {
+        const lookupKeys = [];
+        if (url) {
+            lookupKeys.push(`url:${normalizeVideoKey(url)}`);
+            const mid = extractMediaId(url);
+            if (mid) lookupKeys.push(`mid:${mid}`);
+        }
+        if (poster) {
+            const pk = normalizeAssetKey(poster);
+            if (pk) lookupKeys.push(`img:${pk}`);
+            const mid = extractMediaId(poster);
+            if (mid) lookupKeys.push(`mid:${mid}`);
+        }
+        if (dataId) lookupKeys.push(`did:${String(dataId).trim()}`);
+
+        for (const k of lookupKeys) {
+            const sHit = siteStorageMap.get(k);
+            if (sHit && (sHit.streamUrl || sHit.pageUrl)) {
+                return { streamUrl: sHit.streamUrl || '', pageUrl: sHit.pageUrl || '', orient: '', isAi: false, title: sHit.title || '' };
+            }
+            const tHit = thumbMap[k];
+            if (tHit && (tHit.s || tHit.p)) {
+                return { streamUrl: tHit.s || '', pageUrl: tHit.p || '', orient: tHit.o || '', isAi: Boolean(tHit.a), title: '' };
+            }
+        }
+        return null;
     }
 
     function loadWatchedSet() {
@@ -1211,6 +1412,11 @@
             if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer')) return;
             if (el.querySelector('video, header, nav, main, .xp-card-wrap')) return;
 
+            // 保護原站收藏清單／書籤彈窗（含有多張縮圖或收藏類 class/id 者不當成廣告）
+            const sig = `${String(el.className || '')} ${String(el.id || '')}`;
+            if (/fav|bookmark|collect|like|playlist|history|drawer|list/i.test(sig)) return;
+            if (el.querySelectorAll('img').length >= 2) return;
+
             const cs = getComputedStyle(el);
             if (cs.position !== 'fixed') return;
 
@@ -1222,9 +1428,9 @@
             const isBanner = z >= 15 && (rect.width >= window.innerWidth * 0.6 || rect.height <= 150);
             const hasExtLink = Array.from(el.querySelectorAll('a[href]')).some((a) => isExternalAdUrl(a.href));
             const hasAdText = AD_MODAL_TEXT_RE.test(el.textContent || '');
-            const looksLikeAd = isFullscreen || hasExtLink || hasAdText || /popup|modal|overlay|interstitial|float_ad/i.test(String(el.className || '') + String(el.id || ''));
+            const looksLikeAd = hasExtLink || hasAdText || (isFullscreen && /ad|promo|banner|interstitial/i.test(sig));
 
-            if (looksLikeAd || (isBanner && el.querySelector('img'))) {
+            if (looksLikeAd || (isBanner && hasExtLink && el.querySelector('img'))) {
                 el.classList.add('xp-ad-hidden');
                 removedOverlay = true;
             }
@@ -1257,7 +1463,6 @@
             const shortText = (el.textContent || '').replace(/\s+/g, ' ').trim();
             const metaStr = `${cls} ${idStr} ${titleAttr} ${ariaAttr} ${hrefAttr} ${onclickAttr}`;
 
-            // 1. 下載按鈕與下載連結一律移除
             const isDownloadControl =
                 el.hasAttribute('download') ||
                 DOWNLOAD_ATTR_RE.test(metaStr) ||
@@ -1268,7 +1473,6 @@
                 return;
             }
 
-            // 保留原本的收藏/播放按鈕（除非位於右上角雜物區）
             const isKeepControl = KEEP_CTRL_RE.test(`${metaStr} ${shortText}`);
 
             const cs = getComputedStyle(el);
@@ -1338,7 +1542,7 @@
             img.getAttribute('data-thumb'),
             img.getAttribute('src')
         ];
-        let picked = candidates.find((u) => u && !isPlaceholderImgUrl(u)) || candidates.find(Boolean) || '';
+        const picked = candidates.find((u) => u && !isPlaceholderImgUrl(u)) || candidates.find(Boolean) || '';
         if (!picked) return '';
         try { return new URL(picked, baseUrl).href; } catch { return picked; }
     }
@@ -1473,6 +1677,12 @@
         const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/gi) || [];
         candidates.push(...directMatches);
 
+        // 支援 URL 編碼過後的 mp4/m3u8 網址（例如 https%3A%2F%2Fvideo.twimg.com...）
+        const encMatches = normalized.match(/https?%3A%2F%2F[^"'\s<>&]+\.(?:mp4|m3u8|webm)(?:%3F[^"'\s<>]*)?/gi) || [];
+        encMatches.forEach((em) => {
+            try { candidates.push(decodeURIComponent(em)); } catch {}
+        });
+
         const doc = new DOMParser().parseFromString(html, 'text/html');
         doc.querySelectorAll('video source[src], video[data-source], video[src], [data-video-url], [data-video], [data-mp4], [data-src*=".mp4"], [data-src*=".m3u8"]').forEach((vEl) => {
             const vSrc = vEl.getAttribute('src') || vEl.getAttribute('data-source') || vEl.getAttribute('data-video-url') || vEl.getAttribute('data-video') || vEl.getAttribute('data-mp4') || vEl.getAttribute('data-src') || '';
@@ -1491,6 +1701,17 @@
 
         const streamUrl = pickBestVideoUrl(candidates, baseUrl);
 
+        let iframeUrl = '';
+        if (!streamUrl) {
+            const ifr = Array.from(doc.querySelectorAll('iframe[src]')).find((f) => {
+                const s = f.getAttribute('src') || '';
+                return s && !s.startsWith('about:') && !AD_DOMAIN_RE.test(s);
+            });
+            if (ifr) {
+                try { iframeUrl = new URL(ifr.getAttribute('src'), baseUrl).href; } catch {}
+            }
+        }
+
         const metaTexts = [
             doc.title || '',
             doc.querySelector('meta[name="keywords"]')?.getAttribute('content') || '',
@@ -1504,13 +1725,9 @@
         const selfKey = normalizeVideoKey(baseUrl);
         const relatedSeen = new Set([selfKey]);
         const related = [];
-        doc.querySelectorAll('a[href]').forEach((a) => {
-            if (!isLikelyVideoLink(a, baseUrl)) return;
-            const img = a.querySelector('img');
-            const card = findGridItemContainer(a, baseUrl);
-            if (!card) return;
-            const info = extractCardInfo(card, a, img, baseUrl);
-            const k = normalizeVideoKey(info.url);
+        discoverCardTargets(doc, baseUrl).forEach((t) => {
+            const info = extractCardInfo(t, baseUrl);
+            const k = normalizeVideoKey(info.url || info.source);
             if (!k || relatedSeen.has(k)) return;
             relatedSeen.add(k);
             info.fromRelated = true;
@@ -1518,7 +1735,7 @@
             recExtraPool.set(k, info);
         });
 
-        return { streamUrl, isAi, related };
+        return { streamUrl, iframeUrl, isAi, related };
     }
 
     function resolveViaGM(targetUrl) {
@@ -1555,13 +1772,13 @@
                         const fUrl = res.finalUrl || '';
                         if (fUrl && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(fUrl)) {
                             try { req?.abort(); } catch {}
-                            done({ streamUrl: fUrl, isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`), related: [] });
+                            done({ streamUrl: fUrl, iframeUrl: '', isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`), related: [] });
                         }
                     },
                     onload(res) {
                         const fUrl = res.finalUrl || targetUrl;
                         if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(fUrl)) {
-                            done({ streamUrl: fUrl, isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`), related: [] });
+                            done({ streamUrl: fUrl, iframeUrl: '', isAi: detectIsAiVideo(`${targetUrl} ${fUrl}`), related: [] });
                             return;
                         }
                         const parsed = extractStreamAndMetaFromHtml(res.responseText || '', fUrl);
@@ -1578,6 +1795,10 @@
 
     async function resolvePageMetaAndStream(pageUrl) {
         if (!pageUrl) return { streamUrl: '', isAi: false, related: [] };
+        const normPage = normalizeVideoKey(pageUrl);
+        const normCur = normalizeVideoKey(location.href);
+        if (!normPage || normPage === normCur) return { streamUrl: '', isAi: false, related: [] };
+
         if (pageMetaCache.has(pageUrl)) return pageMetaCache.get(pageUrl);
 
         if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(pageUrl)) {
@@ -1589,15 +1810,17 @@
 
         let merged = { streamUrl: '', isAi: detectIsAiVideo(pageUrl), related: [] };
 
-        // 1. 先以 GM_xmlhttpRequest 穿透跨網域 302 轉址
         const gmRes = await resolveViaGM(pageUrl);
         if (gmRes) {
             if (gmRes.streamUrl) merged.streamUrl = gmRes.streamUrl;
             if (gmRes.isAi) merged.isAi = true;
             if (Array.isArray(gmRes.related) && gmRes.related.length) merged.related = gmRes.related;
+            if (!merged.streamUrl && gmRes.iframeUrl) {
+                const inner = await resolveViaGM(gmRes.iframeUrl);
+                if (inner?.streamUrl) merged.streamUrl = inner.streamUrl;
+            }
         }
 
-        // 2. 若尚未拿到 streamUrl，改用帶完整 Cookie 的同源 fetch 補抓（相容收藏頁與登入態頁面）
         if (!merged.streamUrl) {
             try {
                 const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -1614,6 +1837,10 @@
                         if (parsed.streamUrl) merged.streamUrl = parsed.streamUrl;
                         if (parsed.isAi) merged.isAi = true;
                         if (parsed.related.length && !merged.related.length) merged.related = parsed.related;
+                        if (!merged.streamUrl && parsed.iframeUrl) {
+                            const inner = await resolveViaGM(parsed.iframeUrl);
+                            if (inner?.streamUrl) merged.streamUrl = inner.streamUrl;
+                        }
                     }
                 }
             } catch {}
@@ -1622,6 +1849,7 @@
         if (merged.streamUrl) {
             streamCache.set(pageUrl, merged.streamUrl);
             pageMetaCache.set(pageUrl, merged);
+            rememberStreamMapping({ pageUrl, streamUrl: merged.streamUrl, isAi: merged.isAi });
         }
         return merged;
     }
@@ -1630,8 +1858,25 @@
         if (!item) return '';
         if (item.source) return item.source;
         if (item.url && streamCache.has(item.url)) return streamCache.get(item.url);
+
+        // 先查站內 localStorage 與本腳本記憶表（收藏頁秒解）
+        scanSiteStorageForStreams();
+        const saved = lookupSavedStream(item);
+        if (saved?.streamUrl) {
+            item.source = saved.streamUrl;
+            if (item.url) streamCache.set(item.url, saved.streamUrl);
+            return saved.streamUrl;
+        }
+        if (saved?.pageUrl && !item.url) {
+            item.url = saved.pageUrl;
+        }
+
         if (!item.url) return '';
         const meta = await resolvePageMetaAndStream(item.url);
+        if (meta.streamUrl) {
+            item.source = meta.streamUrl;
+            rememberStreamMapping({ poster: item.poster, pageUrl: item.url, streamUrl: meta.streamUrl, orient: item.orient, isAi: item.isAi || meta.isAi, dataId: item.dataId });
+        }
         return meta.streamUrl || '';
     }
 
@@ -1745,25 +1990,27 @@
         return 'native';
     }
 
-    // ==================== 4. 完整網格卡片定位、收藏頁多來源解析與視窗優先探測 ====================
-    function countVideoLinks(el, baseUrl = location.href) {
+    // ==================== 4. 通用卡片定位（相容一般頁與收藏頁）與視窗優先探測 ====================
+    function countMediaItems(el) {
         let count = 0;
-        for (const a of el.querySelectorAll('a[href]')) {
-            const raw = (a.getAttribute('href') || '').trim();
-            if (raw && !raw.startsWith('#') && !raw.startsWith('javascript:')) {
-                if (isExternalAdUrl(raw, baseUrl)) continue;
+        const seen = new Set();
+        el.querySelectorAll('img, video').forEach((m) => {
+            if (m.closest('.xp-inline-preview')) return;
+            if (m.tagName === 'IMG') {
+                if (m.complete && m.naturalWidth > 0 && m.naturalWidth < 60) return;
+                const r = m.getBoundingClientRect();
+                if (r.width > 0 && r.width < 60) return;
             }
-            const img = a.querySelector('img');
-            const vid = a.querySelector('video');
-            if (!img && !vid) continue;
-            if (img && img.complete && img.naturalWidth > 0 && img.naturalWidth < 60) continue;
-            count++;
-            if (count > 1) return count;
-        }
+            const parentKey = m.parentElement || m;
+            if (!seen.has(parentKey)) {
+                seen.add(parentKey);
+                count++;
+            }
+        });
         return count;
     }
 
-    function findGridItemContainer(anchorOrEl, baseUrl = location.href) {
+    function findGridItemContainer(anchorOrEl) {
         let cur = anchorOrEl;
         while (cur && cur.parentElement && cur.parentElement !== document.body && cur.parentElement !== document.documentElement) {
             const parent = cur.parentElement;
@@ -1771,7 +2018,7 @@
             if (pTag === 'MAIN' || pTag === 'SECTION' || pTag === 'HEADER' || pTag === 'NAV' || pTag === 'FOOTER') {
                 break;
             }
-            if (countVideoLinks(parent, baseUrl) > 1) {
+            if (countMediaItems(parent) > 1) {
                 return cur;
             }
             cur = parent;
@@ -1780,82 +2027,165 @@
     }
 
     function extractUrlFromAttrs(el, baseUrl = location.href) {
-        if (!el) return { url: '', source: '' };
+        if (!el) return { url: '', source: '', dataId: '' };
         let url = '';
         let source = '';
-        const attrNames = ['data-video', 'data-video-url', 'data-mp4', 'data-source', 'data-src', 'data-url', 'data-href', 'data-link', 'onclick'];
+        let dataId = '';
+        const normCur = normalizeVideoKey(baseUrl);
 
-        for (const name of attrNames) {
-            const val = el.getAttribute?.(name);
-            if (!val) continue;
-            const mediaMatch = val.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/i);
-            if (mediaMatch && !AD_DOMAIN_RE.test(mediaMatch[0])) {
-                try { source = new URL(mediaMatch[0], baseUrl).href; } catch {}
-                if (source) return { url: source, source };
-            }
-            const urlMatch = val.match(/(?:https?:\/\/[^"'\s<>]+|\/[a-zA-Z0-9/_-]{3,}(?:\?[^"'\s<>]*)?)/);
-            if (urlMatch && !AD_DOMAIN_RE.test(urlMatch[0])) {
-                try {
-                    const abs = new URL(urlMatch[0], baseUrl).href;
-                    if (!isExternalAdUrl(abs, baseUrl)) url = abs;
-                } catch {}
+        if (el.attributes) {
+            for (const attr of Array.from(el.attributes)) {
+                const name = attr.name.toLowerCase();
+                const val = (attr.value || '').trim();
+                if (!val) continue;
+
+                if (!dataId && /^data-(?:id|video-?id|item-?id|post-?id|tweet-?id|key)$/i.test(name)) {
+                    dataId = val;
+                }
+
+                if (name.startsWith('data-') || name === 'onclick' || name === 'href') {
+                    const mediaMatch = val.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/i);
+                    if (mediaMatch && !AD_DOMAIN_RE.test(mediaMatch[0])) {
+                        try { source = new URL(mediaMatch[0], baseUrl).href; } catch {}
+                        if (source) return { url: source, source, dataId };
+                    }
+                    if (!url && name !== 'data-src' && name !== 'data-original' && !/\.(?:jpg|jpeg|png|webp|gif)(?:\?|$)/i.test(val)) {
+                        const urlMatch = val.match(/(?:https?:\/\/[^"'\s<>]+|\/[a-zA-Z0-9/_-]{3,}(?:\?[^"'\s<>]*)?)/);
+                        if (urlMatch && !AD_DOMAIN_RE.test(urlMatch[0])) {
+                            try {
+                                const abs = new URL(urlMatch[0], baseUrl).href;
+                                if (!isExternalAdUrl(abs, baseUrl) && normalizeVideoKey(abs) !== normCur) url = abs;
+                            } catch {}
+                        }
+                    }
+                }
             }
         }
-        return { url, source };
+        return { url, source, dataId };
     }
 
-    function isLikelyVideoLink(a, baseUrl = location.href) {
+    function isValidNonAdLink(a, baseUrl = location.href) {
         if (!a) return false;
-        if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, header, nav, footer')) return false;
         const rawHref = (a.getAttribute('href') || '').trim();
+        if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) return false;
         if (a.hasAttribute('download') || DOWNLOAD_ATTR_RE.test(rawHref)) return false;
-
-        const img = a.querySelector('img');
-        const vid = a.querySelector('video');
-        if (!img && !vid) return false;
-        if (img && img.complete && img.naturalWidth > 0 && img.naturalWidth < 60) return false;
-
-        if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) {
-            // 收藏頁常見無 href 連結：僅在身上或父卡片帶有實際影片位址時才納入，否則放行原站處理
-            const selfHint = extractUrlFromAttrs(a, baseUrl);
-            const imgHint = extractUrlFromAttrs(img, baseUrl);
-            const hasVidSrc = Boolean(vid && (vid.getAttribute('src') || vid.getAttribute('data-source') || vid.querySelector('source[src]')));
-            return Boolean(selfHint.source || selfHint.url || imgHint.source || imgHint.url || hasVidSrc);
-        }
-
         if (isExternalAdUrl(rawHref, baseUrl)) return false;
+        try {
+            if (normalizeVideoKey(new URL(rawHref, baseUrl).href) === normalizeVideoKey(baseUrl)) return false;
+        } catch {
+            return false;
+        }
         return true;
     }
 
-    function extractCardInfo(card, a, img, baseUrl = location.href) {
+    // 通用卡片探測器：支援 <a><img></a>、直接 <video>、以及圖與連結並列的收藏卡片
+    function discoverCardTargets(rootDoc, baseUrl = location.href) {
+        const targets = [];
+        const seenCards = new Set();
+        const isLiveDoc = rootDoc === document;
+
+        const addTarget = (card, anchor, img, video) => {
+            if (!card || seenCards.has(card)) return;
+            const coverEl = img || video;
+            if (!coverEl) return;
+            seenCards.add(card);
+            const mediaBox = (coverEl.parentElement && card.contains(coverEl.parentElement)) ? coverEl.parentElement : (anchor || card);
+            targets.push({ card, anchor: anchor || null, img: img || null, video: video || null, coverEl, mediaBox });
+        };
+
+        // 1. 標準結構：a[href] 內含 img 或 video
+        rootDoc.querySelectorAll('a[href]').forEach((a) => {
+            if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, header, nav, footer')) return;
+            const img = a.querySelector('img');
+            const video = a.querySelector('video');
+            if (!img && !video) return;
+            if (img && isLiveDoc) {
+                const r = img.getBoundingClientRect();
+                if (r.width > 0 && r.width < 60) return;
+                if (img.complete && img.naturalWidth > 0 && img.naturalWidth < 60) return;
+            }
+            if (!isValidNonAdLink(a, baseUrl)) {
+                const hint = extractUrlFromAttrs(a, baseUrl);
+                if (!hint.source && !hint.url && !video) return;
+            }
+            const card = findGridItemContainer(a);
+            addTarget(card, a, img, video);
+        });
+
+        // 2. 直接內嵌 <video> 卡片（常見於收藏清單）
+        rootDoc.querySelectorAll('video').forEach((v) => {
+            if (v.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview, header, nav, footer')) return;
+            const card = findGridItemContainer(v);
+            if (!card || seenCards.has(card)) return;
+            const siblingA = Array.from(card.querySelectorAll('a[href]')).find((a) => isValidNonAdLink(a, baseUrl)) || null;
+            addTarget(card, siblingA, card.querySelector('img'), v);
+        });
+
+        // 3. 非 <a><img></a> 結構（例如收藏頁用 <div><img></div> 搭配並列 <a>、data-* 或 localStorage）
+        rootDoc.querySelectorAll('img').forEach((img) => {
+            if (img.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview, header, nav, footer')) return;
+            const card = findGridItemContainer(img);
+            if (!card || seenCards.has(card)) return;
+
+            const realSrc = getImgRealSrc(img, baseUrl);
+            if (isPlaceholderImgUrl(realSrc)) return;
+
+            if (isLiveDoc) {
+                const r = img.getBoundingClientRect();
+                const looksThumb = /(?:twimg\.com|thumb|poster|cover|video)/i.test(realSrc);
+                if (!looksThumb && ((r.width > 0 && r.width < 80) || (img.complete && img.naturalWidth > 0 && img.naturalWidth < 80))) return;
+            }
+
+            const siblingA = Array.from(card.querySelectorAll('a[href]')).find((a) => isValidNonAdLink(a, baseUrl)) || null;
+            const attrHint = extractUrlFromAttrs(card, baseUrl);
+            const imgHint = extractUrlFromAttrs(img, baseUrl);
+            const savedHint = lookupSavedStream({ poster: realSrc, dataId: attrHint.dataId || imgHint.dataId });
+
+            if (siblingA || attrHint.source || attrHint.url || imgHint.source || imgHint.url || savedHint) {
+                addTarget(card, siblingA, img, null);
+            }
+        });
+
+        return targets;
+    }
+
+    function extractCardInfo(target, baseUrl = location.href) {
+        const { card, anchor: a, img, video } = target;
+        const normCur = normalizeVideoKey(baseUrl);
         let url = '';
         let source = '';
+        let dataId = '';
 
-        const inlineVideo = card.querySelector('video[data-source], video source[src], video[src]');
-        const rawSource = inlineVideo?.getAttribute('data-source') || inlineVideo?.getAttribute('src') || '';
+        const inlineVideo = video || card.querySelector('video[data-source], video source[src], video[src]');
+        const rawSource = inlineVideo?.getAttribute('data-source') || inlineVideo?.getAttribute('src') || inlineVideo?.querySelector?.('source[src]')?.getAttribute('src') || '';
         if (rawSource && !rawSource.startsWith('blob:')) {
             try { source = new URL(rawSource, baseUrl).href; } catch { source = rawSource; }
         }
 
-        const rawHref = (a?.getAttribute('href') || '').trim();
-        if (rawHref && rawHref !== '#' && !rawHref.startsWith('javascript:')) {
-            try { url = new URL(rawHref, baseUrl).href; } catch {}
+        if (a && isValidNonAdLink(a, baseUrl)) {
+            try { url = new URL(a.getAttribute('href'), baseUrl).href; } catch {}
         }
 
-        // 若連結本身為 # 或空值（例如收藏頁卡片），從元素 data-* / onclick 撈出真實影片位址
-        if (!source || !url) {
-            for (const target of [a, img, card]) {
-                const hint = extractUrlFromAttrs(target, baseUrl);
-                if (!source && hint.source) source = hint.source;
-                if (!url && hint.url) url = hint.url;
-            }
+        for (const el of [a, img, video, card]) {
+            const hint = extractUrlFromAttrs(el, baseUrl);
+            if (!source && hint.source) source = hint.source;
+            if (!url && hint.url) url = hint.url;
+            if (!dataId && hint.dataId) dataId = hint.dataId;
         }
-        if (!url && source) url = source;
-        if (!source && url && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(url)) source = url;
 
         const poster = img
             ? getImgRealSrc(img, baseUrl)
             : (inlineVideo?.getAttribute('poster') ? (() => { try { return new URL(inlineVideo.getAttribute('poster'), baseUrl).href; } catch { return ''; } })() : '');
+
+        // 若還沒抓到串流或連結，查站內 localStorage 與縮圖記憶表
+        const saved = lookupSavedStream({ url, poster, dataId });
+        if (saved) {
+            if (!source && saved.streamUrl) source = saved.streamUrl;
+            if (!url && saved.pageUrl && normalizeVideoKey(saved.pageUrl) !== normCur) url = saved.pageUrl;
+        }
+
+        if (!url && source) url = source;
+        if (!source && url && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(url)) source = url;
 
         const textParts = [];
         const cardHrefs = [];
@@ -1879,6 +2209,7 @@
         const title = (
             a?.getAttribute('title') ||
             titleEl?.textContent ||
+            saved?.title ||
             textParts.find((t) => t.length >= 2 && !/^\d{1,2}:\d{2}/.test(t)) ||
             img?.getAttribute('alt') ||
             url.split('/').filter(Boolean).pop() ||
@@ -1886,15 +2217,16 @@
         ).replace(/\s+/g, ' ').trim();
 
         const combinedText = `${title} ${textParts.join(' ')} ${img?.getAttribute('alt') || ''} ${url}`;
-        const isAi = detectIsAiVideo(combinedText, cardHrefs);
+        const isAi = detectIsAiVideo(combinedText, cardHrefs) || Boolean(saved?.isAi);
 
         return {
             url,
             poster,
             source,
+            dataId,
             title,
             isAi,
-            orient: card.dataset?.xpOrient || ''
+            orient: card.dataset?.xpOrient || saved?.orient || ''
         };
     }
 
@@ -1937,7 +2269,6 @@
         pumpProbeQueue();
     }
 
-    // 視窗優先挑選：優先探測距離目前畫面最近的卡片，避免後面載入的影片排隊卡死
     function popNextProbeTask() {
         while (probeQueue.length > 0 && !probeQueue[0]?.card?.isConnected) {
             probeQueue.shift();
@@ -1978,8 +2309,13 @@
 
     async function runVideoProbe({ card, info }) {
         try {
-            let streamUrl = info.source || streamCache.get(info.url) || '';
+            let streamUrl = info.source || (info.url ? streamCache.get(info.url) : '') || '';
             let pageAi = info.isAi;
+
+            if (!streamUrl) {
+                const saved = lookupSavedStream(info);
+                if (saved?.streamUrl) streamUrl = saved.streamUrl;
+            }
 
             if (!streamUrl && info.url) {
                 const meta = await resolvePageMetaAndStream(info.url);
@@ -2000,13 +2336,21 @@
                 }
             }
 
-            // 若串流無結果但有封面原圖，再補測一次封面原圖比例
             if (!info.orient && info.poster) {
                 const imgOrient = await detectImageOrient(info.poster);
                 if (imgOrient) info.orient = imgOrient;
             }
 
             if (pageAi) info.isAi = true;
+            rememberStreamMapping({
+                poster: info.poster,
+                pageUrl: info.url,
+                streamUrl: info.source,
+                orient: info.orient,
+                isAi: info.isAi,
+                dataId: info.dataId
+            });
+
             if (card.isConnected) {
                 applyCardMeta(card, { orient: info.orient, isAi: info.isAi, verified });
                 applyRootFlags();
@@ -2148,15 +2492,13 @@
                     infVisitedUrls.add(targetUrl);
 
                     const cards = [];
-                    doc.querySelectorAll('a[href]').forEach((a) => {
-                        if (!isLikelyVideoLink(a, targetUrl)) return;
-                        const card = findGridItemContainer(a, targetUrl);
-                        if (!card || cards.includes(card)) return;
-                        const info = extractCardInfo(card, a, a.querySelector('img'), targetUrl);
-                        const key = normalizeVideoKey(info.url);
+                    discoverCardTargets(doc, targetUrl).forEach((t) => {
+                        if (cards.includes(t.card)) return;
+                        const info = extractCardInfo(t, targetUrl);
+                        const key = normalizeVideoKey(info.url || info.source);
                         if (key && !existingUrls.has(key)) {
                             existingUrls.add(key);
-                            cards.push(card);
+                            cards.push(t.card);
                         }
                     });
                     return cards;
@@ -2299,7 +2641,7 @@
             });
         };
 
-        const streamUrl = item.source || streamCache.get(item.url) || await resolveStreamUrl(item);
+        const streamUrl = await resolveStreamUrl(item);
         if (!wrap.isConnected) return;
 
         if (!streamUrl) {
@@ -2320,19 +2662,14 @@
     }
 
     function enhanceCardsOnPage() {
-        document.querySelectorAll('a[href]').forEach((a) => {
-            if (!isLikelyVideoLink(a, location.href)) return;
-            const img = a.querySelector('img');
-            const vid = a.querySelector('video');
-            const coverEl = img || vid;
-            const card = findGridItemContainer(a, location.href);
-            if (!card || !coverEl) return;
+        scanSiteStorageForStreams();
+        const targets = discoverCardTargets(document, location.href);
 
-            const mediaBox = coverEl.parentElement || a;
+        targets.forEach((t) => {
+            const { card, anchor: a, img, video: vid, coverEl, mediaBox } = t;
 
             if (card.dataset.xpEnhanced === '1') {
                 cleanCardOverlays(card, mediaBox, coverEl);
-                // 補測之前未完成或懶加載晚到的橫豎屏狀態，確保後面載入的卡片絕不漏濾
                 if (card.dataset.xpOrientVerified !== '1') {
                     const realPoster = img ? getImgRealSrc(img, location.href) : '';
                     if (!card.dataset.xpOrient && img && img.complete && img.naturalWidth > 40 && !isPlaceholderImgUrl(img.currentSrc || img.src)) {
@@ -2342,13 +2679,14 @@
                             if (o && card.isConnected && !card.dataset.xpOrient) applyCardMeta(card, { orient: o });
                         });
                     }
-                    if (!queuedCardSet.has(card) && card.dataset.xpUrl) {
+                    if (!queuedCardSet.has(card) && (card.dataset.xpUrl || card.dataset.xpPoster)) {
                         enqueueVideoProbe({
                             card,
                             info: {
-                                url: card.dataset.xpUrl,
+                                url: card.dataset.xpUrl || '',
                                 poster: card.dataset.xpPoster || realPoster,
-                                source: streamCache.get(card.dataset.xpUrl) || '',
+                                source: (card.dataset.xpUrl ? streamCache.get(card.dataset.xpUrl) : '') || '',
+                                dataId: card.dataset.xpDataId || '',
                                 title: card.dataset.xpTitle || '',
                                 isAi: card.dataset.xpAi === '1',
                                 orient: card.dataset.xpOrient || ''
@@ -2359,8 +2697,7 @@
                 return;
             }
 
-            const info = extractCardInfo(card, a, img, location.href);
-            // 若卡片既沒有有效網址也沒有直接串流（例如收藏頁純 JS 控制項），不強制劫持點擊
+            const info = extractCardInfo(t, location.href);
             const canEnhancePlayback = Boolean(info.source || info.url);
 
             card.dataset.xpEnhanced = '1';
@@ -2375,11 +2712,15 @@
                 if (card.isConnected) cleanCardOverlays(card, mediaBox, coverEl);
             }, 400);
 
-            card.dataset.xpUrl = info.url;
-            card.dataset.xpTitle = info.title;
-            card.dataset.xpPoster = info.poster;
+            card.dataset.xpUrl = info.url || '';
+            card.dataset.xpTitle = info.title || '';
+            card.dataset.xpPoster = info.poster || '';
+            card.dataset.xpDataId = info.dataId || '';
             card.dataset.xpAi = info.isAi ? '1' : '0';
-            if (info.source && info.url) streamCache.set(info.url, info.source);
+            if (info.source && info.url) {
+                streamCache.set(info.url, info.source);
+                rememberStreamMapping({ poster: info.poster, pageUrl: info.url, streamUrl: info.source, orient: info.orient, isAi: info.isAi, dataId: info.dataId });
+            }
 
             applyCardWatchedUI(card);
 
@@ -2387,6 +2728,8 @@
             if (urlOrient) {
                 info.orient = urlOrient;
                 applyCardMeta(card, { orient: urlOrient, isAi: info.isAi, verified: true });
+            } else if (info.orient) {
+                applyCardMeta(card, { orient: info.orient, isAi: info.isAi });
             } else if (img && img.complete && img.naturalWidth > 40 && !isPlaceholderImgUrl(img.currentSrc || img.src)) {
                 const initOrient = img.naturalWidth >= img.naturalHeight ? 'landscape' : 'portrait';
                 info.orient = initOrient;
@@ -2415,8 +2758,8 @@
             if (!canEnhancePlayback) return;
 
             const onCoverClick = (e) => {
-                // 點擊原本的收藏/愛心按鈕時放行給原站，不攔截
-                const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart');
+                // 點擊原本的收藏／愛心／刪除收藏按鈕時放行給原站
+                const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart, [class*="remove"], [class*="delete"]');
                 if (clickedCtrl && !clickedCtrl.closest('.xp-inline-preview')) return;
 
                 if (e.target.closest('.xp-inline-status a')) {
@@ -2438,15 +2781,17 @@
                     const startItem = Object.assign({}, info, {
                         orient: card.dataset.xpOrient || info.orient,
                         isAi: card.dataset.xpAi === '1' || info.isAi,
-                        source: streamCache.get(info.url) || info.source
+                        source: (info.url ? streamCache.get(info.url) : '') || info.source
                     });
                     openFeedMode(startItem);
                 }
             };
 
-            a.addEventListener('click', onCoverClick, true);
-            if (!a.contains(mediaBox)) {
+            if (a && a.contains(mediaBox)) {
+                a.addEventListener('click', onCoverClick, true);
+            } else {
                 mediaBox.addEventListener('click', onCoverClick, true);
+                if (a && a !== mediaBox) a.addEventListener('click', onCoverClick, true);
             }
 
             let hoverTimer = null;
@@ -2557,15 +2902,13 @@
             );
 
             const candidateCards = [];
-            doc.querySelectorAll('a[href]').forEach((a) => {
-                if (!isLikelyVideoLink(a, targetUrl)) return;
-                const card = findGridItemContainer(a, targetUrl);
-                if (!card || candidateCards.includes(card)) return;
-                const info = extractCardInfo(card, a, a.querySelector('img'), targetUrl);
-                const key = normalizeVideoKey(info.url);
+            discoverCardTargets(doc, targetUrl).forEach((t) => {
+                if (candidateCards.includes(t.card)) return;
+                const info = extractCardInfo(t, targetUrl);
+                const key = normalizeVideoKey(info.url || info.source);
                 if (key && !existingUrls.has(key)) {
                     existingUrls.add(key);
-                    candidateCards.push(card);
+                    candidateCards.push(t.card);
                 }
             });
 
@@ -2595,7 +2938,6 @@
             }
             setInfiniteBar(false);
 
-            // 若目前開啟了橫豎屏/AI過濾，稍後補查底部是否仍處於可見區（最多連翻 3 頁防死循環）
             if ((cfg.orientFilter !== 'all' || cfg.aiFilter !== 'all') && emptyFilterPageStreak < 3) {
                 emptyFilterPageStreak++;
                 setTimeout(() => {
@@ -2646,29 +2988,25 @@
         if (cfg.aiFilter === 'only' && !item.isAi) return false;
         if (cfg.aiFilter === 'exclude' && item.isAi) return false;
         if (cfg.orientFilter !== 'all' && item.orient && item.orient !== cfg.orientFilter) return false;
-        if (cfg.watchedMode === 'hide' && isWatchedUrl(item.url)) return false;
+        // 收藏頁中不自動隱藏已看過，避免收藏影片全部被濾掉
+        if (!isFavoritesPage() && cfg.watchedMode === 'hide' && isWatchedUrl(item.url)) return false;
         return true;
     }
 
     function collectFeedItemsFromDoc(doc, baseUrl, existingUrls = new Set()) {
         const items = [];
-        doc.querySelectorAll('a[href]').forEach((a) => {
-            if (!isLikelyVideoLink(a, baseUrl)) return;
-            const img = a.querySelector('img');
-            const card = findGridItemContainer(a, baseUrl);
-            if (!card) return;
-
-            const info = extractCardInfo(card, a, img, baseUrl);
-            const key = normalizeVideoKey(info.url);
+        discoverCardTargets(doc, baseUrl).forEach((t) => {
+            const info = extractCardInfo(t, baseUrl);
+            const key = normalizeVideoKey(info.url || info.source);
             if (!key || existingUrls.has(key)) return;
             existingUrls.add(key);
 
             if (doc === document) {
-                if (card.dataset.xpOrient) info.orient = card.dataset.xpOrient;
-                if (card.dataset.xpAi === '1') info.isAi = true;
+                if (t.card.dataset.xpOrient) info.orient = t.card.dataset.xpOrient;
+                if (t.card.dataset.xpAi === '1') info.isAi = true;
             }
-            if (streamCache.has(info.url)) info.source = streamCache.get(info.url);
-            else if (info.source) streamCache.set(info.url, info.source);
+            if (info.url && streamCache.has(info.url)) info.source = streamCache.get(info.url);
+            else if (info.source && info.url) streamCache.set(info.url, info.source);
 
             items.push(info);
         });
@@ -2685,7 +3023,7 @@
             let raw = collectFeedItemsFromDoc(doc, targetUrl, existingUrls);
 
             raw.forEach((it) => {
-                const k = normalizeVideoKey(it.url);
+                const k = normalizeVideoKey(it.url || it.source);
                 if (k && !recExtraPool.has(k)) recExtraPool.set(k, it);
             });
 
@@ -2711,7 +3049,7 @@
                 const doc = new DOMParser().parseFromString(html, 'text/html');
                 const items = collectFeedItemsFromDoc(doc, u, new Set());
                 items.forEach((it) => {
-                    const k = normalizeVideoKey(it.url);
+                    const k = normalizeVideoKey(it.url || it.source);
                     if (k && !recExtraPool.has(k)) recExtraPool.set(k, it);
                 });
             } catch {}
@@ -2719,7 +3057,7 @@
     }
 
     function buildRecommendationsForCurrent(currentItem) {
-        const curKey = normalizeVideoKey(currentItem?.url || '');
+        const curKey = normalizeVideoKey(currentItem?.url || currentItem?.source || '');
         const curTokens = new Set(extractTokens(`${currentItem?.title || ''} ${currentItem?.url || ''}`));
 
         const prefLandscape = prefData.orient.landscape || 0;
@@ -2732,7 +3070,7 @@
 
         const candidateMap = new Map();
         const addCandidate = (it, isRelated = false) => {
-            const k = normalizeVideoKey(it?.url);
+            const k = normalizeVideoKey(it?.url || it?.source);
             if (!k || k === curKey) return;
             const prev = candidateMap.get(k);
             if (!prev) {
@@ -2814,9 +3152,10 @@
 
     function openFeedMode(startItem = null) {
         if (feedOpen) return;
-        const targetStart = startItem && typeof startItem === 'object' && startItem.url ? startItem : null;
+        const targetStart = startItem && typeof startItem === 'object' && (startItem.url || startItem.source) ? startItem : null;
 
         closeAllInlinePreviews();
+        scanSiteStorageForStreams();
         enhanceCardsOnPage();
         document.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch {} });
 
@@ -3040,7 +3379,9 @@
         const showSlideError = (slide, item, msg) => {
             const st = slide?.querySelector('.xp-feed-status');
             if (!st) return;
-            st.innerHTML = `${msg} <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁觀看</a>`;
+            st.innerHTML = item.url
+                ? `${msg} <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁觀看</a>`
+                : msg;
             st.style.pointerEvents = 'auto';
             st.style.display = 'block';
         };
@@ -3062,7 +3403,7 @@
             video.addEventListener('playing', () => {
                 if (statusEl) statusEl.style.display = 'none';
                 if (posterEl) posterEl.style.opacity = '0';
-                markAsWatched(item.url, item);
+                markAsWatched(item.url || item.source, item);
                 if (idx === feedIndex) syncBottomDock(item);
             });
             video.addEventListener('waiting', () => {
@@ -3085,8 +3426,8 @@
 
         const jumpToRecommendedItem = (recItem) => {
             recDrawerEl.classList.remove('open');
-            const recKey = normalizeVideoKey(recItem.url);
-            const existIdx = feedItems.findIndex((it) => normalizeVideoKey(it.url) === recKey);
+            const recKey = normalizeVideoKey(recItem.url || recItem.source);
+            const existIdx = feedItems.findIndex((it) => normalizeVideoKey(it.url || it.source) === recKey);
             if (existIdx >= 0) {
                 goToSlide(existIdx);
                 return;
@@ -3209,7 +3550,7 @@
             if (drawerEl.classList.contains('open')) updateDrawerFooter('⏳ 正在載入下一頁...', false);
 
             try {
-                const existingUrls = new Set(feedItems.map((it) => normalizeVideoKey(it.url)));
+                const existingUrls = new Set(feedItems.map((it) => normalizeVideoKey(it.url || it.source)));
                 let added = 0;
                 let attempts = 0;
                 while (feedNextUrl && !feedVisitedUrls.has(feedNextUrl) && attempts < maxPages) {
@@ -3253,9 +3594,9 @@
             feedVisitedUrls.add(location.href);
 
             let startIdx = 0;
-            if (preferredStartItem && preferredStartItem.url) {
-                const startKey = normalizeVideoKey(preferredStartItem.url);
-                startIdx = feedItems.findIndex((it) => normalizeVideoKey(it.url) === startKey);
+            if (preferredStartItem && (preferredStartItem.url || preferredStartItem.source)) {
+                const startKey = normalizeVideoKey(preferredStartItem.url || preferredStartItem.source);
+                startIdx = feedItems.findIndex((it) => normalizeVideoKey(it.url || it.source) === startKey);
                 if (startIdx === -1) {
                     feedItems.unshift(Object.assign({}, preferredStartItem));
                     startIdx = 0;
@@ -3312,7 +3653,7 @@
                     statusEl.style.pointerEvents = 'none';
                     statusEl.style.display = 'block';
                 }
-                const streamUrl = item.source || streamCache.get(item.url) || await resolveStreamUrl(item);
+                const streamUrl = await resolveStreamUrl(item);
                 if (!feedOpen || idx !== feedIndex) return;
 
                 if (!streamUrl) {
@@ -3625,7 +3966,35 @@
         else if (e.code === 'Space' && v) { e.preventDefault(); v.paused ? v.play().catch(() => {}) : v.pause(); }
     });
 
-    // ==================== 8. 懸浮控制面板 ====================
+    // ==================== 8. 一鍵診斷與懸浮控制面板 ====================
+    async function copyDiagnosticReport() {
+        const cards = document.querySelectorAll('.xp-card-wrap');
+        const firstCard = cards[0] || document.querySelector('main img, article img, .card img')?.closest('article, li, div');
+        const lsKeys = [];
+        try {
+            for (let i = 0; i < window.localStorage.length; i++) {
+                const k = window.localStorage.key(i);
+                if (k && !k.startsWith('xpink_plus_') && !/token|auth|session|pass|secret|jwt|cookie/i.test(k)) {
+                    lsKeys.push(k);
+                }
+            }
+        } catch {}
+
+        const report = [
+            `URL: ${location.pathname}${location.search}${location.hash}`,
+            `isFav: ${isFavoritesPage()} | xpCards: ${cards.length} | imgs: ${document.querySelectorAll('img').length} | videos: ${document.querySelectorAll('video').length} | lsMap: ${siteStorageMap.size}`,
+            `lsKeys: ${lsKeys.join(', ') || '(none)'}`,
+            `firstCardHTML:\n${(firstCard?.outerHTML || '(none)').slice(0, 1200)}`
+        ].join('\n');
+
+        try {
+            await navigator.clipboard.writeText(report);
+            showToast('🩺 已複製收藏頁診斷資訊，直接貼上即可');
+        } catch {
+            prompt('請長按全選複製以下診斷資訊：', report);
+        }
+    }
+
     function createFloatingPanel() {
         if (!document.body || document.getElementById('xp-float-panel')) return;
 
@@ -3635,7 +4004,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.6.1</span>
+                <span>⚡ Xpink 增強 v1.6.2</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -3652,6 +4021,7 @@
                     <button type="button" id="xp-btn-refresh-now" class="xp-btn">🎲 立即換批</button>
                     <button type="button" id="xp-btn-inf" class="xp-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
                     <button type="button" id="xp-btn-ads" class="xp-btn ${cfg.blockAds ? 'on' : ''}">🛡️ 去廣告</button>
+                    <button type="button" id="xp-btn-diag" class="xp-btn" style="grid-column: 1 / -1;">🩺 診斷複製（收藏頁異常時點此）</button>
                 </div>
             </div>
         `;
@@ -3740,6 +4110,8 @@
             e.target.classList.toggle('on', cfg.blockAds);
             if (cfg.blockAds) cleanAdsOnPage();
         });
+
+        panel.querySelector('#xp-btn-diag').addEventListener('click', copyDiagnosticReport);
     }
 
     // ==================== 9. 啟動與監聽 ====================
@@ -3775,13 +4147,13 @@
     function boot() {
         if (!document.body) { setTimeout(boot, 50); return; }
         injectNoReferrerMeta();
+        scanSiteStorageForStreams();
         createFloatingPanel();
         cleanAdsOnPage();
         enhanceCardsOnPage();
         setupInfiniteScroll();
         maybeTriggerInitialShuffle();
 
-        // 定期補掃（確保原生無限滾動與懶加載的後續卡片不漏過濾）
         setInterval(() => {
             if (feedOpen || document.hidden) return;
             cleanAdsOnPage();
@@ -3817,7 +4189,6 @@
         window.addEventListener('scroll', onScroll, { passive: true });
         window.addEventListener('touchmove', onScroll, { passive: true });
 
-        // 改用節流（throttle）取代純防抖，避免持續滑動時 MutationObserver 一直被重置而漏掃新卡片
         let mutTimer = null;
         const obs = new MutationObserver(() => {
             if (feedOpen || mutTimer) return;
