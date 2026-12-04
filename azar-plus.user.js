@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Azar 純淨視訊與效能優化助手
 // @namespace    https://azarlive.com/
-// @version      1.4.0
-// @description  縮小時僅顯示各功能符號、拉開顯示按鈕名稱；安全隱藏原版介面並保留自己與對方鏡頭，內建網站流暢度優化、一鍵切鏡頭、跳過下一個與取消配對
+// @version      1.5.0
+// @description  縮小時僅顯示各功能符號、拉開顯示按鈕名稱；設定面板採四大分類分頁，安全隱藏原版介面並保留雙方鏡頭，內建網站流暢度優化、一鍵切鏡頭、跳過下一個與取消配對
 // @match        https://azarlive.com/*
 // @run-at       document-start
 // @grant        none
@@ -32,13 +32,18 @@
         CLEAN_UI: 'azar_helper_clean_ui',
         CLEAN_VIDEO_ONLY: 'azar_helper_clean_video_only',
         MINIMIZED: 'azar_helper_minimized',
+        ACTIVE_TAB: 'azar_helper_active_tab',
     };
+
+    const VALID_TABS = ['cam', 'ui', 'bind', 'cool'];
 
     const CAM_QUALITY_PRESETS = {
         smooth: { width: { ideal: 640, max: 640 }, height: { ideal: 480, max: 480 }, frameRate: { ideal: 20, max: 20 } },
         balanced: { width: { ideal: 960, max: 1280 }, height: { ideal: 540, max: 720 }, frameRate: { ideal: 24, max: 24 } },
         original: null,
     };
+
+    const savedTab = localStorage.getItem(STORAGE_KEYS.ACTIVE_TAB);
 
     const state = {
         selectedDeviceId: localStorage.getItem(STORAGE_KEYS.CAM_ID) || '',
@@ -52,8 +57,8 @@
         cancelSelector: localStorage.getItem(STORAGE_KEYS.CANCEL_SEL) || '',
         cleanUiEnabled: localStorage.getItem(STORAGE_KEYS.CLEAN_UI) !== 'false',
         cleanOnlyInVideo: localStorage.getItem(STORAGE_KEYS.CLEAN_VIDEO_ONLY) !== 'false',
-        // 預設縮小（只顯示各功能符號），點「»」拉開顯示按鈕名稱
         minimized: localStorage.getItem(STORAGE_KEYS.MINIMIZED) !== 'false',
+        activeTab: VALID_TABS.includes(savedTab) ? savedTab : 'cam',
         perfOffsetMs: 0,
         dateOffsetMs: 0,
         peerConnections: new Set(),
@@ -65,7 +70,6 @@
     };
 
     // ==================== 1. 低負載冷卻計時器加速 ====================
-    // 只針對 900ms ~ 10000ms 的冷卻區間微調，且 setInterval 最低不小於 200ms，避免拖慢網站
     window.setTimeout = function (callback, delay, ...args) {
         const ms = Number(delay) || 0;
         const isCooldownRange = ms >= 900 && ms <= 12000 && typeof callback === 'function';
@@ -210,7 +214,7 @@
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
         } catch (_) {}
 
-        showToast('⚠️ 找不到跳過鈕，請點 ⚙️ 綁定「跳過下一個」', 3000);
+        showToast('⚠️ 找不到跳過鈕，請到 ⚙️ → 🎯 按鈕 綁定', 3000);
     }
 
     function triggerCancelMatch() {
@@ -226,7 +230,7 @@
             return;
         }
 
-        showToast('⚠️ 找不到取消鈕，請點 ⚙️ 綁定「取消配對」', 3000);
+        showToast('⚠️ 找不到取消鈕，請到 ⚙️ → 🎯 按鈕 綁定', 3000);
     }
 
     // ==================== 3. 零卡頓純淨介面（保留雙方視訊）與網站效能優化 ====================
@@ -257,7 +261,6 @@
     function syncCleanUiMode() {
         if (!document.body) return;
 
-        // 綁定按鈕模式或關閉純淨模式時，立即顯示原版介面
         if (!state.cleanUiEnabled || state.pickingTarget) {
             document.body.classList.remove('azar-clean-active');
             return;
@@ -266,7 +269,6 @@
         let hasLiveStreamVideo = false;
         let hasVisibleMedia = false;
 
-        // 1. 檢查所有 <video>（CSS 會自動讓所有 video 維持 visibility: visible）
         const videos = document.getElementsByTagName('video');
         for (let i = 0; i < videos.length; i++) {
             const v = videos[i];
@@ -279,7 +281,6 @@
                 if (rect.width >= 30 && rect.height >= 30) {
                     hasVisibleMedia = true;
                 }
-                // 效能模式：暫停背景中無串流的裝飾性宣傳影片
                 if (state.perfMode && !v.paused && v.readyState >= 2) {
                     try {
                         v.pause();
@@ -288,7 +289,6 @@
             }
         }
 
-        // 2. 檢查所有 <canvas>（保留自己小窗與對方 WebGL/濾鏡畫面，不管外層是不是 button）
         const canvases = document.getElementsByTagName('canvas');
         for (let i = 0; i < canvases.length; i++) {
             const c = canvases[i];
@@ -313,7 +313,6 @@
             hasActiveLocalStream() ||
             hasActivePeerConnection();
 
-        // 安全防呆：只有在確實偵測到可視視訊/畫布時才啟用隱藏，絕不會把整個畫面變黑
         const shouldHide =
             hasVisibleMedia && (!state.cleanOnlyInVideo || inVideoSession);
 
@@ -379,7 +378,6 @@
                 }
                 return stream;
             } catch (err) {
-                // 若部分鏡頭不支援指定解析度/裝置限制，自動退回原請求確保畫面正常
                 console.warn('[AzarHelper] 自訂鏡頭參數套用失敗，退回預設:', err);
                 const fallback = await origGetUserMedia(constraints);
                 if (fallback.getVideoTracks().length > 0) {
@@ -409,7 +407,6 @@
             try {
                 return await origGetUserMedia({ video: baseConstraint, audio: false });
             } catch (err2) {
-                // 手機常見無法同時開啟前後鏡頭，先釋放舊鏡頭後重試
                 stopCurrentLocalVideoTracks();
                 await new Promise((resolve) => origSetTimeout(resolve, 150));
                 return await origGetUserMedia({ video: baseConstraint, audio: false });
@@ -607,7 +604,7 @@
         window.addEventListener('click', onPick, true);
     }
 
-    // ==================== 6. 符號／展開名稱切換工具列與設定面板 ====================
+    // ==================== 6. 工具列與分類分頁設定面板 ====================
     let toastTimer = null;
     function showToast(msg, duration = 2200) {
         const el = document.getElementById('azar-toast');
@@ -681,11 +678,36 @@
         origSetTimeout(clampDockIntoViewport, 220);
     }
 
-    function updateCleanUiButtonState() {
-        const btn = document.getElementById('azar-btn-clean');
-        if (!btn) return;
-        btn.classList.toggle('active', state.cleanUiEnabled);
-        btn.title = state.cleanUiEnabled ? '目前隱藏原介面（點擊恢復）' : '點擊隱藏原版視訊介面';
+    function updateCleanUiControls() {
+        const dockBtn = document.getElementById('azar-btn-clean');
+        if (dockBtn) {
+            dockBtn.classList.toggle('active', state.cleanUiEnabled);
+            dockBtn.title = state.cleanUiEnabled ? '目前隱藏原介面（點擊恢復）' : '點擊隱藏原版視訊介面';
+        }
+        const checkbox = document.getElementById('azar-clean-toggle');
+        if (checkbox) {
+            checkbox.checked = state.cleanUiEnabled;
+        }
+    }
+
+    function switchSettingsTab(tabKey) {
+        const nextTab = VALID_TABS.includes(tabKey) ? tabKey : 'cam';
+        state.activeTab = nextTab;
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_TAB, nextTab);
+
+        document.querySelectorAll('#azar-settings-panel .az-tab').forEach((btn) => {
+            const isActive = btn.dataset.tab === nextTab;
+            btn.classList.toggle('active', isActive);
+            btn.setAttribute('aria-selected', String(isActive));
+        });
+
+        document.querySelectorAll('#azar-settings-panel .az-tab-panel').forEach((pane) => {
+            pane.classList.toggle('active', pane.dataset.tabPanel === nextTab);
+        });
+
+        if (nextTab === 'cam') {
+            syncCameraSelect();
+        }
     }
 
     function toggleSettings(forceState) {
@@ -694,11 +716,11 @@
         state.settingsOpen = typeof forceState === 'boolean' ? forceState : !state.settingsOpen;
         panel.classList.toggle('open', state.settingsOpen);
         if (state.settingsOpen) {
-            syncCameraSelect();
+            switchSettingsTab(state.activeTab);
             const dock = document.getElementById('azar-dock');
             if (dock) {
                 const rect = dock.getBoundingClientRect();
-                const showAbove = rect.bottom + 380 > window.innerHeight && rect.top > 240;
+                const showAbove = rect.bottom + 300 > window.innerHeight && rect.top > 220;
                 panel.style.top = showAbove ? 'auto' : `${Math.min(window.innerHeight - 120, rect.bottom + 8)}px`;
                 panel.style.bottom = showAbove ? `${window.innerHeight - rect.top + 8}px` : 'auto';
             }
@@ -770,7 +792,7 @@
 
         const style = document.createElement('style');
         style.textContent = `
-            /* 純淨視訊模式：利用 visibility 隱藏原站介面，所有 video 與大尺寸 canvas 強制維持可見，絕不誤藏雙方鏡頭 */
+            /* 純淨視訊模式：隱藏原站介面，所有 video 與大尺寸 canvas 維持可見 */
             body.azar-clean-active {
                 background: #000 !important;
             }
@@ -789,7 +811,7 @@
                 pointer-events: none !important;
             }
 
-            /* 網站效能優化模式：關閉耗效能的毛玻璃、陰影與裝飾動畫，保留 video 原本的鏡像 transform */
+            /* 網站效能優化模式 */
             body.azar-perf-mode *:not(#azar-helper-root):not(#azar-helper-root *) {
                 backdrop-filter: none !important;
                 -webkit-backdrop-filter: none !important;
@@ -919,30 +941,31 @@
                 border-color: rgba(255, 255, 255, 0.16);
             }
 
+            /* 分類分頁設定面板 */
             #azar-settings-panel {
                 position: fixed;
                 top: 64px;
                 right: 14px;
                 z-index: 2147483647;
-                width: min(305px, calc(100vw - 24px));
-                max-height: calc(100vh - 96px);
-                overflow-y: auto;
-                padding: 14px;
+                width: min(312px, calc(100vw - 20px));
+                max-height: calc(100vh - 90px);
+                display: none;
+                flex-direction: column;
                 border-radius: 14px;
                 background: rgba(16, 18, 24, 0.96);
                 color: #f3f4f6;
                 font-size: 12.5px;
                 border: 1.5px solid rgba(34, 197, 94, 0.65);
-                display: none;
+                overflow: hidden;
             }
             #azar-settings-panel.open {
-                display: block;
+                display: flex;
             }
             .az-head {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                margin-bottom: 10px;
+                padding: 11px 13px 8px;
                 font-size: 13.5px;
                 font-weight: 700;
             }
@@ -955,15 +978,46 @@
                 color: #d1d5db;
                 cursor: pointer;
             }
-            .az-group {
-                margin-bottom: 10px;
-                padding-bottom: 10px;
+            .az-tabs {
+                display: grid;
+                grid-template-columns: repeat(4, 1fr);
+                gap: 4px;
+                padding: 0 10px 10px;
                 border-bottom: 1px solid rgba(255, 255, 255, 0.08);
             }
-            .az-group:last-child {
+            .az-tab {
+                padding: 6px 4px;
+                border-radius: 9px;
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                background: rgba(255, 255, 255, 0.04);
+                color: #9ca3af;
+                font-size: 11.5px;
+                font-weight: 700;
+                cursor: pointer;
+                text-align: center;
+                white-space: nowrap;
+                transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+            }
+            .az-tab.active {
+                background: rgba(34, 197, 94, 0.22);
+                border-color: rgba(34, 197, 94, 0.72);
+                color: #ffffff;
+            }
+            .az-tab-body {
+                padding: 12px 13px 13px;
+                overflow-y: auto;
+            }
+            .az-tab-panel {
+                display: none;
+            }
+            .az-tab-panel.active {
+                display: block;
+            }
+            .az-field {
+                margin-bottom: 10px;
+            }
+            .az-field:last-child {
                 margin-bottom: 0;
-                padding-bottom: 0;
-                border-bottom: none;
             }
             .az-label {
                 display: block;
@@ -1003,7 +1057,6 @@
             }
             .az-btn-cool {
                 width: 100%;
-                margin-top: 6px;
                 background: rgba(250, 204, 21, 0.16);
                 border-color: rgba(250, 204, 21, 0.45);
                 color: #fde047;
@@ -1013,15 +1066,24 @@
                 align-items: flex-start;
                 gap: 7px;
                 font-size: 12px;
-                color: #d1d5db;
+                color: #e5e7eb;
                 cursor: pointer;
                 line-height: 1.45;
             }
             .az-hint {
-                margin-top: 4px;
+                margin-top: 5px;
                 font-size: 11px;
                 color: #9ca3af;
-                line-height: 1.4;
+                line-height: 1.45;
+            }
+            .az-kbd-box {
+                padding: 7px 9px;
+                border-radius: 8px;
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                font-size: 11px;
+                color: #cbd5e1;
+                line-height: 1.5;
             }
             #azar-toast {
                 position: fixed;
@@ -1066,81 +1128,128 @@
                 <button id="azar-btn-clean" class="az-dock-btn" type="button" title="隱藏原版介面（保留雙方鏡頭）">
                     <span class="az-ico">👁️</span><span class="az-txt">隱藏介面</span>
                 </button>
-                <button id="azar-btn-gear" class="az-dock-btn" type="button" title="設定與效能優化">
+                <button id="azar-btn-gear" class="az-dock-btn" type="button" title="開啟分類設定">
                     <span class="az-ico">⚙️</span><span class="az-txt">設定</span>
                 </button>
             </div>
 
             <div id="azar-settings-panel">
                 <div class="az-head">
-                    <span>Azar 助手設定 v1.4.0</span>
+                    <span>Azar 助手設定 v1.5.0</span>
                     <button id="azar-close-settings" class="az-close" type="button">✕</button>
                 </div>
 
-                <div class="az-group">
-                    <label class="az-check">
-                        <input id="azar-perf-toggle" type="checkbox" ${state.perfMode ? 'checked' : ''}>
-                        <span>⚡ 網站流暢度優化（關閉毛玻璃／動畫特效）</span>
-                    </label>
-                    <div class="az-row" style="margin-top:6px;">
-                        <span style="color:#9ca3af;font-size:11.5px;">鏡頭負載：</span>
-                        <select id="azar-cam-quality" class="az-select">
-                            <option value="smooth" ${state.camQuality === 'smooth' ? 'selected' : ''}>極致流暢（480p / 20fps）</option>
-                            <option value="balanced" ${state.camQuality === 'balanced' ? 'selected' : ''}>均衡推薦（720p / 24fps）</option>
-                            <option value="original" ${state.camQuality === 'original' ? 'selected' : ''}>原畫質（不限制）</option>
-                        </select>
-                    </div>
-                    <div class="az-hint">調整鏡頭負載後，點一下 🔄 切鏡頭或重新配對即可生效。</div>
+                <div class="az-tabs" role="tablist">
+                    <button class="az-tab" type="button" role="tab" data-tab="cam">📷 鏡頭</button>
+                    <button class="az-tab" type="button" role="tab" data-tab="ui">👁️ 介面</button>
+                    <button class="az-tab" type="button" role="tab" data-tab="bind">🎯 按鈕</button>
+                    <button class="az-tab" type="button" role="tab" data-tab="cool">⚡ 冷卻</button>
                 </div>
 
-                <div class="az-group">
-                    <label class="az-label" for="azar-cam-select">指定攝影機（平時直接點 🔄 即可輪換）：</label>
-                    <div class="az-row">
-                        <select id="azar-cam-select" class="az-select"></select>
-                        <button id="azar-cam-refresh" class="az-btn" type="button">↻</button>
-                    </div>
-                </div>
+                <div class="az-tab-body">
+                    <!-- 分頁 1：鏡頭 -->
+                    <div class="az-tab-panel" data-tab-panel="cam">
+                        <div class="az-field">
+                            <label class="az-label" for="azar-cam-select">指定攝影機（平時點工具列 🔄 直接輪換）：</label>
+                            <div class="az-row">
+                                <select id="azar-cam-select" class="az-select"></select>
+                                <button id="azar-cam-refresh" class="az-btn" type="button" title="重新整理清單">↻</button>
+                            </div>
+                        </div>
 
-                <div class="az-group">
-                    <label class="az-check">
-                        <input id="azar-clean-only-video" type="checkbox" ${state.cleanOnlyInVideo ? 'checked' : ''}>
-                        <span>僅在進入視訊配對後隱藏原介面（首頁保留原樣）</span>
-                    </label>
-                </div>
-
-                <div class="az-group">
-                    <label class="az-label">綁定原站按鈕（若 ⏭️ 或 🛑 沒反應請點此綁定）：</label>
-                    <div class="az-row" style="margin-bottom:5px;">
-                        <button id="azar-pick-skip" class="az-btn" type="button" style="flex:1;">🎯 綁定「跳過下一個」</button>
-                        <button id="azar-clear-skip" class="az-btn" type="button">清除</button>
+                        <div class="az-field">
+                            <label class="az-label" for="azar-cam-quality">鏡頭解析度與負載（降低卡頓與發熱）：</label>
+                            <select id="azar-cam-quality" class="az-select" style="width:100%;">
+                                <option value="smooth" ${state.camQuality === 'smooth' ? 'selected' : ''}>極致流暢（480p / 20fps）</option>
+                                <option value="balanced" ${state.camQuality === 'balanced' ? 'selected' : ''}>均衡推薦（720p / 24fps）</option>
+                                <option value="original" ${state.camQuality === 'original' ? 'selected' : ''}>原畫質（不限制）</option>
+                            </select>
+                            <div class="az-hint">更改畫質負載後，點一下 🔄 切鏡頭或重新開始配對即生效。</div>
+                        </div>
                     </div>
-                    <input id="azar-skip-sel" class="az-input" type="text" readonly placeholder="跳過鈕：自動偵測中" value="${state.skipSelector.replace(/"/g, '&quot;')}" style="margin-bottom:8px;">
 
-                    <div class="az-row" style="margin-bottom:5px;">
-                        <button id="azar-pick-cancel" class="az-btn" type="button" style="flex:1;">🎯 綁定「取消配對」</button>
-                        <button id="azar-clear-cancel" class="az-btn" type="button">清除</button>
-                    </div>
-                    <input id="azar-cancel-sel" class="az-input" type="text" readonly placeholder="取消鈕：自動偵測中" value="${state.cancelSelector.replace(/"/g, '&quot;')}">
-                </div>
+                    <!-- 分頁 2：介面與效能 -->
+                    <div class="az-tab-panel" data-tab-panel="ui">
+                        <div class="az-field">
+                            <label class="az-check">
+                                <input id="azar-clean-toggle" type="checkbox" ${state.cleanUiEnabled ? 'checked' : ''}>
+                                <span>隱藏原版視訊介面與按鈕（保留雙方鏡頭）</span>
+                            </label>
+                        </div>
 
-                <div class="az-group">
-                    <label class="az-check">
-                        <input id="azar-speedup-toggle" type="checkbox" ${state.speedupEnabled ? 'checked' : ''}>
-                        <span>自動加速前端冷卻倒數（低耗能模式）</span>
-                    </label>
-                    <div class="az-row" style="margin-top:6px;">
-                        <span style="color:#9ca3af;font-size:11.5px;">加速倍率：</span>
-                        <select id="azar-multiplier" class="az-select">
-                            <option value="3" ${state.speedMultiplier === 3 ? 'selected' : ''}>3x（最穩最省電）</option>
-                            <option value="5" ${state.speedMultiplier === 5 ? 'selected' : ''}>5x（推薦）</option>
-                            <option value="10" ${state.speedMultiplier === 10 ? 'selected' : ''}>10x（快速）</option>
-                        </select>
+                        <div class="az-field">
+                            <label class="az-check">
+                                <input id="azar-clean-only-video" type="checkbox" ${state.cleanOnlyInVideo ? 'checked' : ''}>
+                                <span>僅在進入視訊配對後隱藏（首頁保留原樣）</span>
+                            </label>
+                        </div>
+
+                        <div class="az-field">
+                            <label class="az-check">
+                                <input id="azar-perf-toggle" type="checkbox" ${state.perfMode ? 'checked' : ''}>
+                                <span>⚡ 網站流暢度優化（關閉毛玻璃／陰影／動畫特效）</span>
+                            </label>
+                            <div class="az-hint">可顯著減少手機與瀏覽器的渲染掉幀，並自動暫停無串流的背景影片。</div>
+                        </div>
                     </div>
-                    <label class="az-check" style="margin-top:6px;">
-                        <input id="azar-warp-date" type="checkbox" ${state.warpDateNow ? 'checked' : ''}>
-                        <span>進階：同步快進 Date.now()（冷卻仍倒數再開啟）</span>
-                    </label>
-                    <button id="azar-manual-cool" class="az-btn az-btn-cool" type="button">⚡ 手動快進 15 秒清零冷卻</button>
+
+                    <!-- 分頁 3：按鈕綁定 -->
+                    <div class="az-tab-panel" data-tab-panel="bind">
+                        <div class="az-field">
+                            <label class="az-label">跳過下一個（若點 ⏭️ 沒反應請點此指定原站按鈕）：</label>
+                            <div class="az-row" style="margin-bottom:5px;">
+                                <button id="azar-pick-skip" class="az-btn" type="button" style="flex:1;">🎯 點選畫面綁定</button>
+                                <button id="azar-clear-skip" class="az-btn" type="button">清除</button>
+                            </div>
+                            <input id="azar-skip-sel" class="az-input" type="text" readonly placeholder="目前使用自動偵測" value="${state.skipSelector.replace(/"/g, '&quot;')}">
+                        </div>
+
+                        <div class="az-field">
+                            <label class="az-label">取消配對（若點 🛑 沒反應請點此指定原站按鈕）：</label>
+                            <div class="az-row" style="margin-bottom:5px;">
+                                <button id="azar-pick-cancel" class="az-btn" type="button" style="flex:1;">🎯 點選畫面綁定</button>
+                                <button id="azar-clear-cancel" class="az-btn" type="button">清除</button>
+                            </div>
+                            <input id="azar-cancel-sel" class="az-input" type="text" readonly placeholder="目前使用自動偵測" value="${state.cancelSelector.replace(/"/g, '&quot;')}">
+                        </div>
+
+                        <div class="az-kbd-box">
+                            電腦快捷鍵：<strong>Alt + S</strong> 跳過下一個 ／ <strong>Alt + X</strong> 取消配對
+                        </div>
+                    </div>
+
+                    <!-- 分頁 4：冷卻加速 -->
+                    <div class="az-tab-panel" data-tab-panel="cool">
+                        <div class="az-field">
+                            <label class="az-check">
+                                <input id="azar-speedup-toggle" type="checkbox" ${state.speedupEnabled ? 'checked' : ''}>
+                                <span>自動加速前端冷卻倒數（低耗能模式）</span>
+                            </label>
+                        </div>
+
+                        <div class="az-field">
+                            <div class="az-row">
+                                <span style="color:#9ca3af;font-size:11.5px;">加速倍率：</span>
+                                <select id="azar-multiplier" class="az-select">
+                                    <option value="3" ${state.speedMultiplier === 3 ? 'selected' : ''}>3x（最穩最省電）</option>
+                                    <option value="5" ${state.speedMultiplier === 5 ? 'selected' : ''}>5x（推薦）</option>
+                                    <option value="10" ${state.speedMultiplier === 10 ? 'selected' : ''}>10x（快速）</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="az-field">
+                            <label class="az-check">
+                                <input id="azar-warp-date" type="checkbox" ${state.warpDateNow ? 'checked' : ''}>
+                                <span>進階：同步快進 Date.now()（冷卻仍倒數再開啟）</span>
+                            </label>
+                        </div>
+
+                        <div class="az-field">
+                            <button id="azar-manual-cool" class="az-btn az-btn-cool" type="button">⚡ 手動快進 15 秒清零冷卻</button>
+                            <div class="az-hint">若後端伺服器強制驗證最短通話秒數，純前端加速將無法提前放行。</div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -1166,16 +1275,24 @@
         document.getElementById('azar-btn-skip').addEventListener('click', guardClick(triggerSkipNext));
         document.getElementById('azar-btn-cancel').addEventListener('click', guardClick(triggerCancelMatch));
 
-        document.getElementById('azar-btn-clean').addEventListener('click', guardClick(() => {
-            state.cleanUiEnabled = !state.cleanUiEnabled;
+        const toggleCleanUi = (nextVal) => {
+            state.cleanUiEnabled = typeof nextVal === 'boolean' ? nextVal : !state.cleanUiEnabled;
             localStorage.setItem(STORAGE_KEYS.CLEAN_UI, String(state.cleanUiEnabled));
-            updateCleanUiButtonState();
+            updateCleanUiControls();
             syncCleanUiMode();
             showToast(state.cleanUiEnabled ? '👁️ 已隱藏原介面（保留雙方鏡頭）' : '👁️ 已恢復顯示原版介面');
-        }));
+        };
+
+        document.getElementById('azar-btn-clean').addEventListener('click', guardClick(() => toggleCleanUi()));
+        document.getElementById('azar-clean-toggle').addEventListener('change', (e) => toggleCleanUi(e.target.checked));
 
         document.getElementById('azar-btn-gear').addEventListener('click', guardClick(() => toggleSettings()));
         document.getElementById('azar-close-settings').addEventListener('click', () => toggleSettings(false));
+
+        // 綁定四個設定分類分頁按鈕
+        document.querySelectorAll('#azar-settings-panel .az-tab').forEach((tabBtn) => {
+            tabBtn.addEventListener('click', () => switchSettingsTab(tabBtn.dataset.tab));
+        });
 
         document.getElementById('azar-perf-toggle').addEventListener('change', (e) => {
             state.perfMode = e.target.checked;
@@ -1257,14 +1374,14 @@
 
         window.addEventListener('resize', clampDockIntoViewport);
 
-        // 輕量事件與定時檢查（移除高耗能 MutationObserver）
         document.addEventListener('play', syncCleanUiMode, true);
         document.addEventListener('loadedmetadata', syncCleanUiMode, true);
         origSetInterval(syncCleanUiMode, 800);
 
         applyPerfMode();
         applyMinimizedUI();
-        updateCleanUiButtonState();
+        updateCleanUiControls();
+        switchSettingsTab(state.activeTab);
         syncCleanUiMode();
     }
 
