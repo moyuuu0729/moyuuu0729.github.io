@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Azar 鏡頭切換與冷卻加速助手
+// @name         Azar 純淨視訊與鏡頭切換助手
 // @namespace    https://azarlive.com/
-// @version      1.1.0
-// @description  一鍵懸浮按鈕即時切換前後／虛擬鏡頭，並透過計時器加速與時間快進嘗試解除跳過冷卻（手機與電腦通用）
+// @version      1.2.0
+// @description  可最小化為單一符號按鈕並拉開操作列：一鍵切鏡頭、跳過下一個（含冷卻加速）、取消配對，以及隱藏視訊配對後的原版介面與按鈕（手機與電腦通用）
 // @match        https://azarlive.com/*
 // @run-at       document-start
 // @grant        none
@@ -11,7 +11,7 @@
 (function () {
     'use strict';
 
-    // 保存原生計時與時間 API（腳本自身 UI 使用原生函式，避免受加速影響）
+    // 保存原生計時與時間 API（腳本自身 UI 使用原生函式，不受加速影響）
     const origSetTimeout = window.setTimeout.bind(window);
     const origClearTimeout = window.clearTimeout.bind(window);
     const origSetInterval = window.setInterval.bind(window);
@@ -26,7 +26,10 @@
         MULTIPLIER: 'azar_helper_multiplier',
         WARP_DATE: 'azar_helper_warp_date',
         SKIP_SEL: 'azar_helper_skip_selector',
-        AUTO_CLICK: 'azar_helper_auto_click_skip',
+        CANCEL_SEL: 'azar_helper_cancel_selector',
+        CLEAN_UI: 'azar_helper_clean_ui',
+        CLEAN_VIDEO_ONLY: 'azar_helper_clean_video_only',
+        MINIMIZED: 'azar_helper_minimized',
     };
 
     const state = {
@@ -36,19 +39,21 @@
         speedMultiplier: Number(localStorage.getItem(STORAGE_KEYS.MULTIPLIER)) || 12,
         warpDateNow: localStorage.getItem(STORAGE_KEYS.WARP_DATE) === 'true',
         skipSelector: localStorage.getItem(STORAGE_KEYS.SKIP_SEL) || '',
-        autoClickSkip: localStorage.getItem(STORAGE_KEYS.AUTO_CLICK) !== 'false',
+        cancelSelector: localStorage.getItem(STORAGE_KEYS.CANCEL_SEL) || '',
+        cleanUiEnabled: localStorage.getItem(STORAGE_KEYS.CLEAN_UI) !== 'false',
+        cleanOnlyInVideo: localStorage.getItem(STORAGE_KEYS.CLEAN_VIDEO_ONLY) !== 'false',
+        minimized: localStorage.getItem(STORAGE_KEYS.MINIMIZED) === 'true',
         perfOffsetMs: 0,
         dateOffsetMs: 0,
         peerConnections: new Set(),
         localStreams: new Set(),
         pendingCooldownTimers: new Map(),
         switching: false,
-        pickingSkipBtn: false,
+        pickingTarget: null, // 'skip' | 'cancel' | null
         settingsOpen: false,
     };
 
     // ==================== 1. 冷卻計時器加速與時間快進 ====================
-    // 僅針對常見 UI 冷卻倒數區間 (300ms ~ 12000ms) 進行加速，避開長週期連線心跳
     function shouldAccelerate(ms) {
         return state.speedupEnabled && ms >= 300 && ms <= 12000;
     }
@@ -110,70 +115,193 @@
         el.disabled = false;
         el.removeAttribute('disabled');
         el.removeAttribute('aria-disabled');
-        el.style.pointerEvents = 'auto';
-        el.style.opacity = '1';
     }
 
-    function triggerBoundSkipButton() {
-        if (!state.skipSelector) return false;
-        let btn = null;
-        try {
-            btn = document.querySelector(state.skipSelector);
-        } catch (_) {
-            return false;
-        }
-        if (!btn) return false;
-
-        unlockElement(btn);
-        btn.click();
-
-        const reactPropsKey = Object.keys(btn).find((k) => k.startsWith('__reactProps$'));
-        if (reactPropsKey && typeof btn[reactPropsKey]?.onClick === 'function') {
-            try {
-                btn[reactPropsKey].onClick(new MouseEvent('click', { bubbles: true }));
-            } catch (_) {}
-        }
-        return true;
-    }
-
-    function flushCooldown() {
-        // 1. 快進前端時鐘 15 秒
+    function flushCooldown(silent = false) {
         state.perfOffsetMs += 15000;
         if (state.warpDateNow) {
             state.dateOffsetMs += 15000;
         }
 
-        // 2. 立即觸發所有待命中的倒數 setTimeout
         const runners = Array.from(state.pendingCooldownTimers.values());
         runners.forEach((run) => run());
 
-        // 3. 解除頁面上所有 disabled 按鈕（排除自身面板）
         document.querySelectorAll('button[disabled], [aria-disabled="true"]').forEach((el) => {
             if (!el.closest('#azar-helper-root')) unlockElement(el);
         });
 
-        // 4. 若已綁定跳過按鈕且開啟自動點擊，順便觸發跳過
-        let clicked = false;
-        if (state.autoClickSkip && state.skipSelector) {
-            clicked = triggerBoundSkipButton();
+        if (!silent) {
+            showToast(`⚡ 已快進 15 秒並清零 ${runners.length} 項倒數`);
         }
-
-        showToast(
-            clicked
-                ? `⚡ 已清零倒數（${runners.length} 項）並觸發跳過`
-                : `⚡ 已快進 15 秒並清零 ${runners.length} 項倒數`
-        );
+        return runners.length;
     }
 
-    // ==================== 2. 攔截 WebRTC 與攝影機串流 ====================
+    // ==================== 2. 觸發原站「跳過下一個」與「取消配對」 ====================
+    function clickElementRobust(btn) {
+        if (!btn) return false;
+        const wasDisabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true';
+        unlockElement(btn);
+
+        try {
+            btn.click();
+        } catch (_) {}
+
+        if (wasDisabled) {
+            const reactPropsKey = Object.keys(btn).find((k) => k.startsWith('__reactProps$'));
+            if (reactPropsKey && typeof btn[reactPropsKey]?.onClick === 'function') {
+                try {
+                    btn[reactPropsKey].onClick(new MouseEvent('click', { bubbles: true }));
+                } catch (_) {}
+            }
+        }
+        return true;
+    }
+
+    function findButtonBySelectorOrKeywords(customSelector, keywords) {
+        if (customSelector) {
+            try {
+                const bound = document.querySelector(customSelector);
+                if (bound && !bound.closest('#azar-helper-root')) return bound;
+            } catch (_) {}
+        }
+
+        const candidates = document.querySelectorAll('button, [role="button"]');
+        for (const el of candidates) {
+            if (el.closest('#azar-helper-root')) continue;
+            const text = (
+                el.innerText ||
+                el.getAttribute('aria-label') ||
+                el.getAttribute('title') ||
+                el.getAttribute('data-testid') ||
+                ''
+            ).toLowerCase();
+            if (keywords.some((k) => text.includes(k))) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    function triggerSkipNext() {
+        flushCooldown(true);
+
+        const skipKeywords = ['next', 'skip', '下一個', '下一位', '跳過', '換人', '換下'];
+        const btn = findButtonBySelectorOrKeywords(state.skipSelector, skipKeywords);
+
+        if (btn) {
+            clickElementRobust(btn);
+            showToast('⏭️ 已清冷卻並觸發「下一個」');
+            return;
+        }
+
+        // 找不到按鈕時嘗試送出方向鍵右鍵（部分版本支援鍵盤跳過）
+        try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
+        } catch (_) {}
+
+        showToast('⚠️ 找不到跳過鈕，請點 ⚙️ 綁定「跳過下一個」按鈕', 3200);
+    }
+
+    function triggerCancelMatch() {
+        const cancelKeywords = [
+            'cancel', 'stop', 'end', 'leave', 'exit', 'close', 'hangup', 'disconnect',
+            '取消', '停止', '結束', '離開', '掛斷', '關閉', '返回', '退出',
+        ];
+        const btn = findButtonBySelectorOrKeywords(state.cancelSelector, cancelKeywords);
+
+        if (btn) {
+            clickElementRobust(btn);
+            showToast('🛑 已觸發「取消配對」');
+            return;
+        }
+
+        showToast('⚠️ 找不到取消鈕，請點 ⚙️ 綁定「取消配對」按鈕', 3200);
+    }
+
+    // ==================== 3. 隱藏視訊配對後的原版介面（純淨視訊模式） ====================
+    function isVideoMediaElement(el) {
+        if (!el || el.closest('#azar-helper-root')) return false;
+        if (el.tagName === 'VIDEO') {
+            const rect = el.getBoundingClientRect();
+            return Boolean(el.srcObject) || (rect.width >= 90 && rect.height >= 90);
+        }
+        if (el.tagName === 'CANVAS') {
+            const rect = el.getBoundingClientRect();
+            return rect.width >= 180 && rect.height >= 180;
+        }
+        return false;
+    }
+
+    function syncCleanUiMode() {
+        if (!document.body) return;
+
+        // 綁定按鈕模式或關閉純淨模式時，立即還原原版介面
+        if (!state.cleanUiEnabled || state.pickingTarget) {
+            document.body.classList.remove('azar-clean-active');
+            return;
+        }
+
+        const mediaNodes = [];
+        document.querySelectorAll('video, canvas').forEach((el) => {
+            if (isVideoMediaElement(el)) mediaNodes.push(el);
+        });
+
+        const inVideoSession =
+            mediaNodes.length > 0 ||
+            state.localStreams.size > 0 ||
+            state.peerConnections.size > 0;
+
+        if (state.cleanOnlyInVideo && !inVideoSession) {
+            document.body.classList.remove('azar-clean-active');
+            return;
+        }
+
+        const keepAncestors = new Set();
+        const keepMedia = new Set(mediaNodes);
+
+        mediaNodes.forEach((media) => {
+            let cur = media.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+                keepAncestors.add(cur);
+                cur = cur.parentElement;
+            }
+        });
+
+        document.querySelectorAll('.azar-clean-ancestor').forEach((el) => {
+            if (!keepAncestors.has(el)) el.classList.remove('azar-clean-ancestor');
+        });
+        document.querySelectorAll('.azar-clean-media').forEach((el) => {
+            if (!keepMedia.has(el)) el.classList.remove('azar-clean-media');
+        });
+
+        keepAncestors.forEach((el) => el.classList.add('azar-clean-ancestor'));
+        keepMedia.forEach((el) => el.classList.add('azar-clean-media'));
+
+        document.body.classList.add('azar-clean-active');
+    }
+
+    let cleanSyncQueued = false;
+    function scheduleCleanUiSync() {
+        if (cleanSyncQueued) return;
+        cleanSyncQueued = true;
+        origSetTimeout(() => {
+            cleanSyncQueued = false;
+            syncCleanUiMode();
+        }, 120);
+    }
+
+    // ==================== 4. 攔截 WebRTC 與攝影機串流 ====================
     const OrigRTCPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
     if (OrigRTCPeerConnection) {
         const WrappedPC = function (...args) {
             const pc = new OrigRTCPeerConnection(...args);
             state.peerConnections.add(pc);
+            scheduleCleanUiSync();
             pc.addEventListener('connectionstatechange', () => {
                 if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
                     state.peerConnections.delete(pc);
+                    scheduleCleanUiSync();
                 }
             });
             return pc;
@@ -206,6 +334,7 @@
                 const stream = await origGetUserMedia(modified);
                 if (stream.getVideoTracks().length > 0) {
                     state.localStreams.add(stream);
+                    scheduleCleanUiSync();
                 }
                 return stream;
             } catch (err) {
@@ -213,6 +342,7 @@
                 const fallback = await origGetUserMedia(constraints);
                 if (fallback.getVideoTracks().length > 0) {
                     state.localStreams.add(fallback);
+                    scheduleCleanUiSync();
                 }
                 return fallback;
             }
@@ -233,7 +363,6 @@
         try {
             return await origGetUserMedia({ video: videoConstraint, audio: false });
         } catch (err) {
-            // 手機裝置常不允許同時開啟前後鏡頭，先釋放舊視訊軌後重試
             stopCurrentLocalVideoTracks();
             await new Promise((resolve) => origSetTimeout(resolve, 150));
             return await origGetUserMedia({ video: videoConstraint, audio: false });
@@ -311,7 +440,6 @@
             const devices = await navigator.mediaDevices.enumerateDevices();
             const cams = devices.filter((d) => d.kind === 'videoinput');
 
-            // 多顆實體／虛擬鏡頭：依序輪換
             if (cams.length >= 2) {
                 let currentId = state.selectedDeviceId;
                 if (!currentId) {
@@ -332,7 +460,6 @@
                 return;
             }
 
-            // 手機瀏覽器若只回報 0~1 個裝置，直接切換前／後鏡頭
             state.switching = true;
             const nextFacing = state.facingMode === 'user' ? 'environment' : 'user';
             const newStream = await acquireVideoStream({ facingMode: { exact: nextFacing } });
@@ -357,7 +484,7 @@
         }
     }
 
-    // ==================== 3. 點選綁定畫面跳過按鈕 ====================
+    // ==================== 5. 點選畫面綁定原站按鈕（跳過／取消配對） ====================
     function buildUniqueSelector(el) {
         if (!el || el.nodeType !== 1) return '';
         if (el.id) return `#${CSS.escape(el.id)}`;
@@ -373,7 +500,7 @@
 
         const parts = [];
         let cur = el;
-        while (cur && cur.nodeType === 1 && cur !== document.body && parts.length < 5) {
+        while (cur && cur.nodeType === 1 && cur !== document.body && parts.length < 6) {
             let part = cur.tagName.toLowerCase();
             if (cur.parentElement) {
                 const siblings = Array.from(cur.parentElement.children).filter(
@@ -391,34 +518,49 @@
         return parts.join(' > ');
     }
 
-    function startPickSkipButton() {
-        state.pickingSkipBtn = true;
+    function startPickButton(targetType) {
+        state.pickingTarget = targetType;
         toggleSettings(false);
-        showToast('🎯 請直接點一下畫面上的「跳過／下一個」按鈕', 4000);
+        // 暫時還原原介面，讓使用者看得到原站按鈕
+        syncCleanUiMode();
+
+        const label = targetType === 'skip' ? '跳過／下一個' : '取消配對／結束';
+        showToast(`🎯 已暫時顯示原介面，請點一下「${label}」按鈕`, 4500);
 
         const onPick = (e) => {
-            if (!state.pickingSkipBtn) return;
+            if (!state.pickingTarget) return;
             if (e.target.closest('#azar-helper-root')) return;
 
             e.preventDefault();
             e.stopPropagation();
-            state.pickingSkipBtn = false;
+            const currentTarget = state.pickingTarget;
+            state.pickingTarget = null;
             window.removeEventListener('click', onPick, true);
 
             const targetBtn = e.target.closest('button, [role="button"]') || e.target;
             const selector = buildUniqueSelector(targetBtn);
-            state.skipSelector = selector;
-            localStorage.setItem(STORAGE_KEYS.SKIP_SEL, selector);
 
-            const input = document.getElementById('azar-skip-sel');
-            if (input) input.value = selector;
-            showToast('✅ 已綁定跳過按鈕');
+            if (currentTarget === 'skip') {
+                state.skipSelector = selector;
+                localStorage.setItem(STORAGE_KEYS.SKIP_SEL, selector);
+                const input = document.getElementById('azar-skip-sel');
+                if (input) input.value = selector;
+                showToast('✅ 已綁定「跳過下一個」按鈕');
+            } else {
+                state.cancelSelector = selector;
+                localStorage.setItem(STORAGE_KEYS.CANCEL_SEL, selector);
+                const input = document.getElementById('azar-cancel-sel');
+                if (input) input.value = selector;
+                showToast('✅ 已綁定「取消配對」按鈕');
+            }
+
+            syncCleanUiMode();
         };
 
         window.addEventListener('click', onPick, true);
     }
 
-    // ==================== 4. 懸浮直按按鈕列與設定面板 ====================
+    // ==================== 6. 可最小化懸浮工具列與設定面板 ====================
     let toastTimer = null;
     function showToast(msg, duration = 2200) {
         const el = document.getElementById('azar-toast');
@@ -456,12 +598,74 @@
         } catch (_) {}
     }
 
+    function clampDockIntoViewport() {
+        const dock = document.getElementById('azar-dock');
+        if (!dock) return;
+        const rect = dock.getBoundingClientRect();
+        const margin = 8;
+        let left = rect.left;
+        let top = rect.top;
+
+        if (left + rect.width > window.innerWidth - margin) {
+            left = Math.max(margin, window.innerWidth - rect.width - margin);
+        }
+        if (left < margin) left = margin;
+
+        if (top + rect.height > window.innerHeight - margin) {
+            top = Math.max(margin, window.innerHeight - rect.height - margin);
+        }
+        if (top < margin) top = margin;
+
+        dock.style.left = `${left}px`;
+        dock.style.top = `${top}px`;
+        dock.style.right = 'auto';
+        dock.style.bottom = 'auto';
+    }
+
+    function applyMinimizedUI() {
+        const dock = document.getElementById('azar-dock');
+        const toggleBtn = document.getElementById('azar-btn-toggle');
+        if (!dock || !toggleBtn) return;
+
+        dock.classList.toggle('minimized', state.minimized);
+        toggleBtn.title = state.minimized ? '展開控制列（可拖曳）' : '最小化為符號按鈕';
+        toggleBtn.innerHTML = state.minimized ? '🎛️' : '‹';
+
+        if (state.minimized) {
+            toggleSettings(false);
+        } else {
+            // 等待展開動畫完成後確保不超出螢幕邊界
+            origSetTimeout(clampDockIntoViewport, 240);
+        }
+    }
+
+    function updateCleanUiButtonState() {
+        const btn = document.getElementById('azar-btn-clean');
+        const dot = document.getElementById('azar-clean-dot');
+        if (btn) {
+            btn.classList.toggle('active', state.cleanUiEnabled);
+            btn.title = state.cleanUiEnabled ? '點擊恢復原版視訊介面' : '點擊隱藏原版視訊介面與按鈕';
+        }
+        if (dot) {
+            dot.style.display = state.cleanUiEnabled ? 'block' : 'none';
+        }
+    }
+
     function toggleSettings(forceState) {
         const panel = document.getElementById('azar-settings-panel');
         if (!panel) return;
         state.settingsOpen = typeof forceState === 'boolean' ? forceState : !state.settingsOpen;
         panel.classList.toggle('open', state.settingsOpen);
-        if (state.settingsOpen) syncCameraSelect();
+        if (state.settingsOpen) {
+            syncCameraSelect();
+            const dock = document.getElementById('azar-dock');
+            if (dock) {
+                const rect = dock.getBoundingClientRect();
+                const showAbove = rect.bottom + 360 > window.innerHeight && rect.top > 240;
+                panel.style.top = showAbove ? 'auto' : `${Math.min(window.innerHeight - 120, rect.bottom + 8)}px`;
+                panel.style.bottom = showAbove ? `${window.innerHeight - rect.top + 8}px` : 'auto';
+            }
+        }
     }
 
     function makeDockDraggable(dock) {
@@ -486,11 +690,11 @@
             if (!dragging) return;
             const dx = clientX - startX;
             const dy = clientY - startY;
-            if (Math.hypot(dx, dy) > 8) moved = true;
+            if (Math.hypot(dx, dy) > 7) moved = true;
             if (!moved) return;
 
-            const maxX = window.innerWidth - dock.offsetWidth - 8;
-            const maxY = window.innerHeight - dock.offsetHeight - 8;
+            const maxX = Math.max(8, window.innerWidth - dock.offsetWidth - 8);
+            const maxY = Math.max(8, window.innerHeight - dock.offsetHeight - 8);
             dock.style.left = `${Math.max(8, Math.min(maxX, origLeft + dx))}px`;
             dock.style.top = `${Math.max(8, Math.min(maxY, origTop + dy))}px`;
             dock.style.right = 'auto';
@@ -504,7 +708,7 @@
                 dock.dataset.justDragged = '1';
                 origSetTimeout(() => {
                     delete dock.dataset.justDragged;
-                }, 80);
+                }, 90);
             }
         };
 
@@ -529,8 +733,19 @@
 
         const style = document.createElement('style');
         style.textContent = `
+            /* 純淨視訊模式：隱藏原站視訊介面與所有按鈕，但保留 DOM 供腳本觸發點擊 */
+            body.azar-clean-active *:not(#azar-helper-root):not(#azar-helper-root *):not(.azar-clean-ancestor):not(.azar-clean-media) {
+                opacity: 0 !important;
+                pointer-events: none !important;
+            }
+            body.azar-clean-active .azar-clean-media {
+                opacity: 1 !important;
+                visibility: visible !important;
+            }
+
             #azar-helper-root {
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+                pointer-events: auto;
             }
             #azar-dock {
                 position: fixed;
@@ -539,31 +754,87 @@
                 z-index: 2147483646;
                 display: inline-flex;
                 align-items: center;
-                gap: 6px;
-                padding: 5px 6px;
+                gap: 5px;
+                padding: 5px;
+                max-width: calc(100vw - 16px);
                 border-radius: 999px;
-                background: rgba(16, 18, 24, 0.88);
-                border: 1.5px solid rgba(34, 197, 94, 0.72);
-                box-shadow: 0 6px 22px rgba(0, 0, 0, 0.48), 0 0 14px rgba(34, 197, 94, 0.25);
+                background: rgba(16, 18, 24, 0.9);
+                border: 1.5px solid rgba(34, 197, 94, 0.78);
+                box-shadow: 0 6px 22px rgba(0, 0, 0, 0.5), 0 0 14px rgba(34, 197, 94, 0.25);
                 backdrop-filter: blur(10px);
                 -webkit-backdrop-filter: blur(10px);
                 user-select: none;
                 touch-action: none;
+                transition: padding 0.22s ease, gap 0.22s ease;
+            }
+            #azar-dock.minimized {
+                padding: 3px;
+                gap: 0;
+            }
+            #azar-btn-toggle {
+                position: relative;
+                width: 36px;
+                height: 36px;
+                flex-shrink: 0;
+                border-radius: 50%;
+                border: none;
+                background: rgba(34, 197, 94, 0.18);
+                color: #4ade80;
+                font-size: 18px;
+                font-weight: 800;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                transition: background 0.16s ease, transform 0.12s ease;
+            }
+            #azar-btn-toggle:active {
+                transform: scale(0.92);
+            }
+            #azar-clean-dot {
+                position: absolute;
+                top: 4px;
+                right: 4px;
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                background: #22c55e;
+                box-shadow: 0 0 6px #22c55e;
+                pointer-events: none;
+            }
+            #azar-dock:not(.minimized) #azar-clean-dot {
+                display: none !important;
+            }
+            #azar-dock-drawer {
+                display: inline-flex;
+                align-items: center;
+                flex-wrap: nowrap;
+                gap: 5px;
+                overflow: hidden;
+                max-width: 520px;
+                opacity: 1;
+                transition: max-width 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+            }
+            #azar-dock.minimized #azar-dock-drawer {
+                max-width: 0;
+                opacity: 0;
+                pointer-events: none;
             }
             .az-dock-btn {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                gap: 4px;
+                gap: 3px;
                 height: 34px;
-                padding: 0 11px;
+                padding: 0 10px;
                 border-radius: 999px;
-                border: none;
-                font-size: 12.5px;
+                border: 1px solid transparent;
+                font-size: 12px;
                 font-weight: 700;
                 cursor: pointer;
                 white-space: nowrap;
-                transition: transform 0.1s ease, opacity 0.15s ease;
+                flex-shrink: 0;
+                transition: transform 0.1s ease, background 0.15s ease, border-color 0.15s ease;
             }
             .az-dock-btn:active {
                 transform: scale(0.94);
@@ -572,31 +843,55 @@
                 background: linear-gradient(135deg, #22c55e, #14b8a6);
                 color: #052e16;
             }
-            #azar-btn-cool {
-                background: rgba(250, 204, 21, 0.18);
-                color: #fde047;
-                border: 1px solid rgba(250, 204, 21, 0.45);
+            #azar-btn-skip {
+                background: rgba(56, 189, 248, 0.2);
+                color: #7dd3fc;
+                border-color: rgba(56, 189, 248, 0.48);
+            }
+            #azar-btn-cancel {
+                background: rgba(244, 63, 94, 0.22);
+                color: #fda4af;
+                border-color: rgba(244, 63, 94, 0.5);
+            }
+            #azar-btn-clean {
+                background: rgba(255, 255, 255, 0.08);
+                color: #d1d5db;
+                border-color: rgba(255, 255, 255, 0.16);
+            }
+            #azar-btn-clean.active {
+                background: rgba(34, 197, 94, 0.22);
+                color: #86efac;
+                border-color: rgba(34, 197, 94, 0.55);
             }
             #azar-btn-gear {
                 width: 34px;
                 padding: 0;
                 background: rgba(255, 255, 255, 0.1);
                 color: #e5e7eb;
-                font-size: 15px;
+                font-size: 14px;
             }
+            @media (max-width: 420px) {
+                .az-dock-btn {
+                    padding: 0 8px;
+                    font-size: 11.5px;
+                }
+            }
+
             #azar-settings-panel {
                 position: fixed;
                 top: 64px;
                 right: 14px;
                 z-index: 2147483647;
-                width: min(295px, calc(100vw - 24px));
+                width: min(305px, calc(100vw - 24px));
+                max-height: calc(100vh - 96px);
+                overflow-y: auto;
                 padding: 14px;
                 border-radius: 14px;
-                background: rgba(16, 18, 24, 0.95);
+                background: rgba(16, 18, 24, 0.96);
                 color: #f3f4f6;
                 font-size: 12.5px;
-                border: 1.5px solid rgba(34, 197, 94, 0.6);
-                box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+                border: 1.5px solid rgba(34, 197, 94, 0.65);
+                box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
                 backdrop-filter: blur(12px);
                 -webkit-backdrop-filter: blur(12px);
                 display: none;
@@ -623,12 +918,19 @@
             }
             .az-group {
                 margin-bottom: 10px;
+                padding-bottom: 10px;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            }
+            .az-group:last-child {
+                margin-bottom: 0;
+                padding-bottom: 0;
+                border-bottom: none;
             }
             .az-label {
                 display: block;
                 font-size: 11.5px;
                 color: #9ca3af;
-                margin-bottom: 4px;
+                margin-bottom: 5px;
             }
             .az-row {
                 display: flex;
@@ -660,6 +962,13 @@
                 cursor: pointer;
                 white-space: nowrap;
             }
+            .az-btn-cool {
+                width: 100%;
+                margin-top: 6px;
+                background: rgba(250, 204, 21, 0.16);
+                border-color: rgba(250, 204, 21, 0.45);
+                color: #fde047;
+            }
             .az-check {
                 display: flex;
                 align-items: flex-start;
@@ -684,7 +993,7 @@
                 padding: 8px 14px;
                 border-radius: 999px;
                 background: rgba(16, 18, 24, 0.94);
-                border: 1px solid rgba(34, 197, 94, 0.7);
+                border: 1px solid rgba(34, 197, 94, 0.72);
                 color: #fff;
                 font-size: 12.5px;
                 font-weight: 600;
@@ -705,23 +1014,53 @@
         root.id = 'azar-helper-root';
         root.innerHTML = `
             <div id="azar-dock" title="可拖曳移動位置">
-                <button id="azar-btn-cam" class="az-dock-btn" type="button">🔄 切鏡頭</button>
-                <button id="azar-btn-cool" class="az-dock-btn" type="button" title="快進冷卻倒數 (Alt+S)">⚡ 清冷卻</button>
-                <button id="azar-btn-gear" class="az-dock-btn" type="button" title="進階設定">⚙️</button>
+                <button id="azar-btn-toggle" type="button" aria-label="展開或最小化工具列">
+                    <span id="azar-clean-dot"></span>
+                </button>
+                <div id="azar-dock-drawer">
+                    <button id="azar-btn-cam" class="az-dock-btn" type="button" title="切換下一個鏡頭">🔄 鏡頭</button>
+                    <button id="azar-btn-skip" class="az-dock-btn" type="button" title="清冷卻並跳過下一個 (Alt+S)">⏭️ 下一個</button>
+                    <button id="azar-btn-cancel" class="az-dock-btn" type="button" title="取消配對 / 結束通話 (Alt+X)">🛑 取消</button>
+                    <button id="azar-btn-clean" class="az-dock-btn" type="button" title="隱藏原版視訊介面與按鈕">👁️ 隱介面</button>
+                    <button id="azar-btn-gear" class="az-dock-btn" type="button" title="設定">⚙️</button>
+                </div>
             </div>
 
             <div id="azar-settings-panel">
                 <div class="az-head">
-                    <span>Azar 助手設定 v1.1.0</span>
+                    <span>Azar 助手設定 v1.2.0</span>
                     <button id="azar-close-settings" class="az-close" type="button">✕</button>
                 </div>
 
                 <div class="az-group">
-                    <label class="az-label" for="azar-cam-select">指定攝影機（平時直接按「🔄 切鏡頭」即可輪換）：</label>
+                    <label class="az-label" for="azar-cam-select">指定攝影機（平時點「🔄 鏡頭」直接輪換）：</label>
                     <div class="az-row">
                         <select id="azar-cam-select" class="az-select"></select>
                         <button id="azar-cam-refresh" class="az-btn" type="button">↻</button>
                     </div>
+                </div>
+
+                <div class="az-group">
+                    <label class="az-check">
+                        <input id="azar-clean-only-video" type="checkbox" ${state.cleanOnlyInVideo ? 'checked' : ''}>
+                        <span>僅在進入視訊配對後隱藏原介面（首頁保留原樣）</span>
+                    </label>
+                    <div class="az-hint">若開啟純淨模式後想點原站其他功能，點工具列「👁️ 隱介面」即可瞬間切回。</div>
+                </div>
+
+                <div class="az-group">
+                    <label class="az-label">綁定原站按鈕（若「⏭️ 下一個」或「🛑 取消」沒反應請點此綁定）：</label>
+                    <div class="az-row" style="margin-bottom:5px;">
+                        <button id="azar-pick-skip" class="az-btn" type="button" style="flex:1;">🎯 綁定「跳過下一個」</button>
+                        <button id="azar-clear-skip" class="az-btn" type="button">清除</button>
+                    </div>
+                    <input id="azar-skip-sel" class="az-input" type="text" readonly placeholder="跳過鈕：自動偵測中" value="${state.skipSelector.replace(/"/g, '&quot;')}" style="margin-bottom:8px;">
+
+                    <div class="az-row" style="margin-bottom:5px;">
+                        <button id="azar-pick-cancel" class="az-btn" type="button" style="flex:1;">🎯 綁定「取消配對」</button>
+                        <button id="azar-clear-cancel" class="az-btn" type="button">清除</button>
+                    </div>
+                    <input id="azar-cancel-sel" class="az-input" type="text" readonly placeholder="取消鈕：自動偵測中" value="${state.cancelSelector.replace(/"/g, '&quot;')}">
                 </div>
 
                 <div class="az-group">
@@ -737,27 +1076,11 @@
                             <option value="25" ${state.speedMultiplier === 25 ? 'selected' : ''}>25x（極速）</option>
                         </select>
                     </div>
-                </div>
-
-                <div class="az-group">
-                    <label class="az-check">
-                        <input id="azar-warp-date" type="checkbox" ${state.warpDateNow ? 'checked' : ''}>
-                        <span>進階：同步快進 Date.now()（若冷卻仍倒數再開啟）</span>
-                    </label>
-                    <div class="az-hint">注意：若開啟後出現配對異常或斷線，請關閉並重新整理頁面。</div>
-                </div>
-
-                <div class="az-group" style="margin-bottom:0;">
-                    <label class="az-label">綁定畫面「跳過」按鈕（選用）：</label>
-                    <div class="az-row" style="margin-bottom:6px;">
-                        <button id="azar-pick-skip" class="az-btn" type="button" style="flex:1;">🎯 點選畫面上的跳過鈕</button>
-                        <button id="azar-clear-skip" class="az-btn" type="button">清除</button>
-                    </div>
-                    <input id="azar-skip-sel" class="az-input" type="text" readonly placeholder="尚未綁定" value="${state.skipSelector.replace(/"/g, '&quot;')}">
                     <label class="az-check" style="margin-top:6px;">
-                        <input id="azar-auto-click" type="checkbox" ${state.autoClickSkip ? 'checked' : ''}>
-                        <span>按「⚡ 清冷卻」時自動順便點擊跳過鈕</span>
+                        <input id="azar-warp-date" type="checkbox" ${state.warpDateNow ? 'checked' : ''}>
+                        <span>進階：同步快進 Date.now()（冷卻仍倒數再開啟）</span>
                     </label>
+                    <button id="azar-manual-cool" class="az-btn az-btn-cool" type="button">⚡ 手動快進 15 秒清零冷卻</button>
                 </div>
             </div>
 
@@ -773,8 +1096,24 @@
             fn();
         };
 
+        document.getElementById('azar-btn-toggle').addEventListener('click', guardClick(() => {
+            state.minimized = !state.minimized;
+            localStorage.setItem(STORAGE_KEYS.MINIMIZED, String(state.minimized));
+            applyMinimizedUI();
+        }));
+
         document.getElementById('azar-btn-cam').addEventListener('click', guardClick(cycleNextCamera));
-        document.getElementById('azar-btn-cool').addEventListener('click', guardClick(flushCooldown));
+        document.getElementById('azar-btn-skip').addEventListener('click', guardClick(triggerSkipNext));
+        document.getElementById('azar-btn-cancel').addEventListener('click', guardClick(triggerCancelMatch));
+
+        document.getElementById('azar-btn-clean').addEventListener('click', guardClick(() => {
+            state.cleanUiEnabled = !state.cleanUiEnabled;
+            localStorage.setItem(STORAGE_KEYS.CLEAN_UI, String(state.cleanUiEnabled));
+            updateCleanUiButtonState();
+            syncCleanUiMode();
+            showToast(state.cleanUiEnabled ? '👁️ 已開啟：進入視訊後隱藏原介面' : '👁️ 已恢復顯示原版介面');
+        }));
+
         document.getElementById('azar-btn-gear').addEventListener('click', guardClick(() => toggleSettings()));
         document.getElementById('azar-close-settings').addEventListener('click', () => toggleSettings(false));
 
@@ -786,6 +1125,30 @@
             }
         });
         document.getElementById('azar-cam-refresh').addEventListener('click', syncCameraSelect);
+
+        document.getElementById('azar-clean-only-video').addEventListener('change', (e) => {
+            state.cleanOnlyInVideo = e.target.checked;
+            localStorage.setItem(STORAGE_KEYS.CLEAN_VIDEO_ONLY, String(state.cleanOnlyInVideo));
+            syncCleanUiMode();
+        });
+
+        document.getElementById('azar-pick-skip').addEventListener('click', () => startPickButton('skip'));
+        document.getElementById('azar-clear-skip').addEventListener('click', () => {
+            state.skipSelector = '';
+            localStorage.removeItem(STORAGE_KEYS.SKIP_SEL);
+            const input = document.getElementById('azar-skip-sel');
+            if (input) input.value = '';
+            showToast('已清除「跳過下一個」綁定');
+        });
+
+        document.getElementById('azar-pick-cancel').addEventListener('click', () => startPickButton('cancel'));
+        document.getElementById('azar-clear-cancel').addEventListener('click', () => {
+            state.cancelSelector = '';
+            localStorage.removeItem(STORAGE_KEYS.CANCEL_SEL);
+            const input = document.getElementById('azar-cancel-sel');
+            if (input) input.value = '';
+            showToast('已清除「取消配對」綁定');
+        });
 
         document.getElementById('azar-speedup-toggle').addEventListener('change', (e) => {
             state.speedupEnabled = e.target.checked;
@@ -805,26 +1168,31 @@
             showToast(state.warpDateNow ? '⚡ 已開啟 Date.now() 同步快進' : '已關閉 Date.now() 快進');
         });
 
-        document.getElementById('azar-pick-skip').addEventListener('click', startPickSkipButton);
-        document.getElementById('azar-clear-skip').addEventListener('click', () => {
-            state.skipSelector = '';
-            localStorage.removeItem(STORAGE_KEYS.SKIP_SEL);
-            const input = document.getElementById('azar-skip-sel');
-            if (input) input.value = '';
-            showToast('已清除跳過按鈕綁定');
-        });
+        document.getElementById('azar-manual-cool').addEventListener('click', () => flushCooldown(false));
 
-        document.getElementById('azar-auto-click').addEventListener('change', (e) => {
-            state.autoClickSkip = e.target.checked;
-            localStorage.setItem(STORAGE_KEYS.AUTO_CLICK, String(state.autoClickSkip));
-        });
-
+        // 鍵盤快捷鍵（電腦版）
         window.addEventListener('keydown', (e) => {
-            if (e.altKey && e.key.toLowerCase() === 's') {
+            if (!e.altKey) return;
+            const k = e.key.toLowerCase();
+            if (k === 's') {
                 e.preventDefault();
-                flushCooldown();
+                triggerSkipNext();
+            } else if (k === 'x') {
+                e.preventDefault();
+                triggerCancelMatch();
             }
         });
+
+        window.addEventListener('resize', clampDockIntoViewport);
+
+        // 監聽視訊節點進出，自動切換純淨視訊介面
+        const observer = new MutationObserver(scheduleCleanUiSync);
+        observer.observe(document.body, { childList: true, subtree: true });
+        origSetInterval(syncCleanUiMode, 600);
+
+        applyMinimizedUI();
+        updateCleanUiButtonState();
+        syncCleanUiMode();
     }
 
     if (document.readyState === 'loading') {
