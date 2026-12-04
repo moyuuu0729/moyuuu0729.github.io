@@ -1,37 +1,36 @@
 // ==UserScript==
-// @name         Azar Web 鏡頭切換 & 跳過解鎖 & 封包探測工具
-// @namespace    http://tampermonkey.net/
-// @version      1.0
-// @description  支援 WebRTC 即時切換鏡頭、嘗試解除跳過按鈕冷卻、監聽配對封包中的性別欄位
+// @name         Azar 鏡頭切換與跳過助手
+// @namespace    https://azarlive.com/
+// @version      1.0.0
+// @description  支援 WebRTC 通話中無縫切換鏡頭並記憶裝置、嘗試解除跳過按鈕前端冷卻、監聽配對封包性別欄位（手機與電腦通用）
 // @match        https://azarlive.com/*
 // @run-at       document-start
 // @grant        none
-// @updateURL    https://moyuuu0729.github.io/xpink-plus.user.js
-// @downloadURL  https://moyuuu0729.github.io/xpink-plus.user.js
 // ==/UserScript==
 
 (function () {
     'use strict';
 
-    // ==================== 設定區 ====================
-    // 若「強制跳過」抓不到按鈕，請按 F12 檢查「下一個」按鈕的 class 或屬性後填在這裡
-    const CUSTOM_SKIP_SELECTOR = '';
-    // ===============================================
-
-    const state = {
-        selectedDeviceId: localStorage.getItem('azar_helper_cam_id') || '',
-        peerConnections: new Set(),
-        localStreams: new Set(),
-        lastDetectedGender: '尚無封包資料',
-        autoUnlockSkip: true
+    const STORAGE_KEYS = {
+        CAM_ID: 'azar_helper_cam_id',
+        SKIP_SEL: 'azar_helper_skip_selector',
+        AUTO_UNLOCK: 'azar_helper_auto_unlock',
     };
 
-    // ------------------------------------------------
-    // 1. 攔截 RTCPeerConnection (用於通話中無縫替換視訊軌)
-    // ------------------------------------------------
+    const state = {
+        selectedDeviceId: localStorage.getItem(STORAGE_KEYS.CAM_ID) || '',
+        customSkipSelector: localStorage.getItem(STORAGE_KEYS.SKIP_SEL) || '',
+        autoUnlockSkip: localStorage.getItem(STORAGE_KEYS.AUTO_UNLOCK) !== 'false',
+        peerConnections: new Set(),
+        localStreams: new Set(),
+        lastDetectedGender: '等待配對...',
+        panelOpen: false,
+    };
+
+    // ==================== 1. 攔截 RTCPeerConnection ====================
     const OrigRTCPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
     if (OrigRTCPeerConnection) {
-        window.RTCPeerConnection = function (...args) {
+        const WrappedPC = function (...args) {
             const pc = new OrigRTCPeerConnection(...args);
             state.peerConnections.add(pc);
             pc.addEventListener('connectionstatechange', () => {
@@ -41,60 +40,59 @@
             });
             return pc;
         };
-        window.RTCPeerConnection.prototype = OrigRTCPeerConnection.prototype;
-        Object.setPrototypeOf(window.RTCPeerConnection, OrigRTCPeerConnection);
+        WrappedPC.prototype = OrigRTCPeerConnection.prototype;
+        Object.setPrototypeOf(WrappedPC, OrigRTCPeerConnection);
+        window.RTCPeerConnection = WrappedPC;
     }
 
-    // ------------------------------------------------
-    // 2. 攔截 getUserMedia (確保配對切換時維持指定鏡頭)
-    // ------------------------------------------------
+    // ==================== 2. 攔截 getUserMedia ====================
+    let origGetUserMedia = null;
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 
         navigator.mediaDevices.getUserMedia = async function (constraints) {
-            const modifiedConstraints = constraints ? { ...constraints } : {};
-            if (state.selectedDeviceId && modifiedConstraints.video) {
-                if (modifiedConstraints.video === true) {
-                    modifiedConstraints.video = { deviceId: { exact: state.selectedDeviceId } };
-                } else if (typeof modifiedConstraints.video === 'object') {
-                    modifiedConstraints.video = {
-                        ...modifiedConstraints.video,
-                        deviceId: { exact: state.selectedDeviceId }
+            const modified = constraints ? { ...constraints } : {};
+            if (state.selectedDeviceId && modified.video) {
+                if (modified.video === true) {
+                    modified.video = { deviceId: { exact: state.selectedDeviceId } };
+                } else if (typeof modified.video === 'object') {
+                    modified.video = {
+                        ...modified.video,
+                        deviceId: { exact: state.selectedDeviceId },
                     };
                 }
             }
 
             try {
-                const stream = await origGetUserMedia(modifiedConstraints);
+                const stream = await origGetUserMedia(modified);
                 if (stream.getVideoTracks().length > 0) {
                     state.localStreams.add(stream);
                 }
                 return stream;
             } catch (err) {
-                // 若指定裝置失效則退回原始設定，避免黑畫面
-                console.warn('[AzarHelper] 指定鏡頭啟動失敗，退回預設:', err);
-                return origGetUserMedia(constraints);
+                console.warn('[AzarHelper] 指定鏡頭啟動失敗，退回預設裝置:', err);
+                const fallbackStream = await origGetUserMedia(constraints);
+                if (fallbackStream.getVideoTracks().length > 0) {
+                    state.localStreams.add(fallbackStream);
+                }
+                return fallbackStream;
             }
         };
-
-        // 提供給外部切換鏡頭使用的原始呼叫
-        window.__azarOrigGUM = origGetUserMedia;
     }
 
     async function switchCamera(deviceId) {
         state.selectedDeviceId = deviceId;
-        localStorage.setItem('azar_helper_cam_id', deviceId);
-        if (!deviceId || !window.__azarOrigGUM) return;
+        localStorage.setItem(STORAGE_KEYS.CAM_ID, deviceId);
+        if (!deviceId || !origGetUserMedia) return;
 
         try {
-            const newStream = await window.__azarOrigGUM({
+            const newStream = await origGetUserMedia({
                 video: { deviceId: { exact: deviceId } },
-                audio: false
+                audio: false,
             });
             const newVideoTrack = newStream.getVideoTracks()[0];
             if (!newVideoTrack) return;
 
-            // 替換所有進行中 WebRTC 連線的視訊軌
             let replacedCount = 0;
             for (const pc of state.peerConnections) {
                 const senders = pc.getSenders ? pc.getSenders() : [];
@@ -106,46 +104,41 @@
                 }
             }
 
-            // 同步更新本地預覽畫面
             for (const stream of state.localStreams) {
                 const oldTracks = stream.getVideoTracks();
-                oldTracks.forEach(t => {
+                oldTracks.forEach((t) => {
                     stream.removeTrack(t);
-                    t.stop();
+                    if (t !== newVideoTrack) t.stop();
                 });
                 stream.addTrack(newVideoTrack.clone());
             }
 
-            updateStatus(`鏡頭已切換 (更新 ${replacedCount} 條通話連線)`);
+            updateStatus(`鏡頭已切換（同步 ${replacedCount} 條連線）`);
         } catch (err) {
-            console.error('[AzarHelper] 切換鏡頭錯誤:', err);
-            updateStatus(`切換失敗: ${err.message}`);
+            console.error('[AzarHelper] 切換鏡頭失敗:', err);
+            updateStatus(`切換失敗：${err.message}`);
         }
     }
 
-    // ------------------------------------------------
-    // 3. 封包探測器 (攔截 WebSocket / Fetch 檢查性別欄位)
-    // ------------------------------------------------
+    // ==================== 3. WebSocket / Fetch 性別欄位探測 ====================
     function inspectPayloadForGender(rawText, source) {
         if (!rawText || typeof rawText !== 'string') return;
-        // 尋找常見的性別欄位關鍵字
         const match = rawText.match(/"(?:gender|sex|userGender|partnerGender)"\s*:\s*"?([A-Za-z0-9_-]+)"?/i);
-        if (match) {
-            const val = match[1].toUpperCase();
-            let label = val;
-            if (['M', 'MALE', '1', 'BOY'].includes(val)) label = '男生 (封包偵測)';
-            else if (['F', 'FEMALE', '2', 'GIRL'].includes(val)) label = '女生 (封包偵測)';
+        if (!match) return;
 
-            state.lastDetectedGender = `${label} [${source}]`;
-            console.log('[AzarHelper] 封包偵測到性別資訊:', match[0]);
-            updateGenderUI();
-        }
+        const val = match[1].toUpperCase();
+        let label = val;
+        if (['M', 'MALE', '1', 'BOY'].includes(val)) label = '男生';
+        else if (['F', 'FEMALE', '2', 'GIRL'].includes(val)) label = '女生';
+
+        state.lastDetectedGender = `${label}（${source} 封包）`;
+        console.log('[AzarHelper] 封包偵測到性別欄位:', match[0]);
+        updateGenderUI();
     }
 
-    // Hook WebSocket
     const OrigWebSocket = window.WebSocket;
     if (OrigWebSocket) {
-        window.WebSocket = function (...args) {
+        const WrappedWS = function (...args) {
             const ws = new OrigWebSocket(...args);
             ws.addEventListener('message', (event) => {
                 if (typeof event.data === 'string') {
@@ -154,16 +147,16 @@
             });
             return ws;
         };
-        window.WebSocket.prototype = OrigWebSocket.prototype;
-        Object.assign(window.WebSocket, {
+        WrappedWS.prototype = OrigWebSocket.prototype;
+        Object.assign(WrappedWS, {
             CONNECTING: OrigWebSocket.CONNECTING,
             OPEN: OrigWebSocket.OPEN,
             CLOSING: OrigWebSocket.CLOSING,
-            CLOSED: OrigWebSocket.CLOSED
+            CLOSED: OrigWebSocket.CLOSED,
         });
+        window.WebSocket = WrappedWS;
     }
 
-    // Hook Fetch
     const origFetch = window.fetch;
     if (origFetch) {
         window.fetch = async function (...args) {
@@ -172,74 +165,77 @@
                 const clone = res.clone();
                 const ct = clone.headers.get('content-type') || '';
                 if (ct.includes('application/json') || ct.includes('text/plain')) {
-                    clone.text().then(txt => inspectPayloadForGender(txt, 'API')).catch(() => {});
+                    clone.text().then((txt) => inspectPayloadForGender(txt, 'API')).catch(() => {});
                 }
             } catch (_) {}
             return res;
         };
     }
 
-    // ------------------------------------------------
-    // 4. 強制解鎖與觸發「跳過 / 下一個」按鈕
-    // ------------------------------------------------
+    // ==================== 4. 強制解鎖與觸發跳過按鈕 ====================
     function findSkipButton() {
-        if (CUSTOM_SKIP_SELECTOR) {
-            return document.querySelector(CUSTOM_SKIP_SELECTOR);
+        if (state.customSkipSelector) {
+            try {
+                const el = document.querySelector(state.customSkipSelector);
+                if (el) return el;
+            } catch (_) {}
         }
-        // 啟發式搜尋：比對按鈕文字或 aria-label
+
         const candidates = document.querySelectorAll('button, [role="button"]');
         const keywords = ['next', 'skip', '下一個', '跳過', '下一位'];
         for (const el of candidates) {
-            if (el.closest('#azar-helper-panel')) continue;
-            const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase();
-            if (keywords.some(k => text.includes(k))) {
+            if (el.closest('#azar-helper-root')) continue;
+            const label = (
+                el.innerText ||
+                el.getAttribute('aria-label') ||
+                el.getAttribute('title') ||
+                ''
+            ).toLowerCase();
+            if (keywords.some((k) => label.includes(k))) {
                 return el;
             }
         }
         return null;
     }
 
-    function forceSkip() {
-        const btn = findSkipButton();
-        if (!btn) {
-            updateStatus('找不到跳過按鈕，請用 F12 確認按鈕 Selector');
-            return;
-        }
-
-        // 移除前端禁用狀態與鎖定樣式
+    function unlockButtonElement(btn) {
+        if (!btn) return;
         btn.disabled = false;
         btn.removeAttribute('disabled');
         btn.removeAttribute('aria-disabled');
         btn.style.pointerEvents = 'auto';
         btn.style.opacity = '1';
+    }
 
-        // 嘗試直接點擊與觸發 React 綁定的 onClick
+    function forceSkip() {
+        const btn = findSkipButton();
+        if (!btn) {
+            updateStatus('找不到跳過按鈕，請於下方填入自訂 Selector');
+            return;
+        }
+
+        unlockButtonElement(btn);
         btn.click();
-        const reactPropsKey = Object.keys(btn).find(k => k.startsWith('__reactProps$'));
+
+        const reactPropsKey = Object.keys(btn).find((k) => k.startsWith('__reactProps$'));
         if (reactPropsKey && typeof btn[reactPropsKey]?.onClick === 'function') {
             try {
                 btn[reactPropsKey].onClick(new MouseEvent('click', { bubbles: true }));
             } catch (_) {}
         }
 
-        updateStatus('已嘗試強制觸發跳過 (若無反應代表後端有冷卻限制)');
+        updateStatus('已強制觸發跳過（若無反應代表後端有冷卻限制）');
     }
 
-    // 定期解除按鈕的 disabled 狀態（方便直接滑鼠點擊或按快捷鍵）
     setInterval(() => {
         if (!state.autoUnlockSkip) return;
         const btn = findSkipButton();
         if (btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) {
-            btn.disabled = false;
-            btn.removeAttribute('disabled');
-            btn.removeAttribute('aria-disabled');
-            btn.style.pointerEvents = 'auto';
+            unlockButtonElement(btn);
         }
     }, 300);
 
-    // ------------------------------------------------
-    // 5. 懸浮控制面板 UI
-    // ------------------------------------------------
+    // ==================== 5. 懸浮控制面板（手機 / 電腦通用） ====================
     function updateStatus(msg) {
         const el = document.getElementById('azar-helper-status');
         if (el) el.textContent = msg;
@@ -254,90 +250,324 @@
         const select = document.getElementById('azar-cam-select');
         if (!select || !navigator.mediaDevices?.enumerateDevices) return;
 
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const videoInputs = devices.filter(d => d.kind === 'videoinput');
+        try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const videoInputs = devices.filter((d) => d.kind === 'videoinput');
 
-        select.innerHTML = '';
-        if (videoInputs.length === 0) {
-            const opt = document.createElement('option');
-            opt.textContent = '未偵測到鏡頭 (請先授權權限)';
-            select.appendChild(opt);
-            return;
+            select.innerHTML = '';
+            if (videoInputs.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = '未偵測到鏡頭（請先授權權限）';
+                select.appendChild(opt);
+                return;
+            }
+
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+            defaultOpt.textContent = '跟隨網站預設鏡頭';
+            select.appendChild(defaultOpt);
+
+            videoInputs.forEach((device, idx) => {
+                const opt = document.createElement('option');
+                opt.value = device.deviceId;
+                opt.textContent = device.label || `攝影機 ${idx + 1}`;
+                if (device.deviceId === state.selectedDeviceId) opt.selected = true;
+                select.appendChild(opt);
+            });
+            updateStatus(`已偵測到 ${videoInputs.length} 個鏡頭`);
+        } catch (err) {
+            updateStatus(`讀取鏡頭清單失敗：${err.message}`);
         }
+    }
 
-        videoInputs.forEach((device, idx) => {
-            const opt = document.createElement('option');
-            opt.value = device.deviceId;
-            opt.textContent = device.label || `攝影機 ${idx + 1}`;
-            if (device.deviceId === state.selectedDeviceId) opt.selected = true;
-            select.appendChild(opt);
-        });
+    function makeDraggable(el, onTap) {
+        let startX = 0;
+        let startY = 0;
+        let origLeft = 0;
+        let origTop = 0;
+        let moved = false;
+        let dragging = false;
+
+        const onStart = (clientX, clientY) => {
+            dragging = true;
+            moved = false;
+            const rect = el.getBoundingClientRect();
+            origLeft = rect.left;
+            origTop = rect.top;
+            startX = clientX;
+            startY = clientY;
+        };
+
+        const onMove = (clientX, clientY) => {
+            if (!dragging) return;
+            const dx = clientX - startX;
+            const dy = clientY - startY;
+            if (Math.hypot(dx, dy) > 6) moved = true;
+            if (!moved) return;
+
+            const maxX = window.innerWidth - el.offsetWidth - 8;
+            const maxY = window.innerHeight - el.offsetHeight - 8;
+            const nextLeft = Math.max(8, Math.min(maxX, origLeft + dx));
+            const nextTop = Math.max(8, Math.min(maxY, origTop + dy));
+            el.style.left = `${nextLeft}px`;
+            el.style.top = `${nextTop}px`;
+            el.style.right = 'auto';
+            el.style.bottom = 'auto';
+        };
+
+        const onEnd = () => {
+            if (!dragging) return;
+            dragging = false;
+            if (!moved && typeof onTap === 'function') onTap();
+        };
+
+        el.addEventListener('mousedown', (e) => onStart(e.clientX, e.clientY));
+        window.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
+        window.addEventListener('mouseup', onEnd);
+
+        el.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) onStart(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: true });
+        el.addEventListener('touchmove', (e) => {
+            if (dragging && e.touches.length === 1) {
+                if (moved && e.cancelable) e.preventDefault();
+                onMove(e.touches[0].clientX, e.touches[0].clientY);
+            }
+        }, { passive: false });
+        el.addEventListener('touchend', onEnd, { passive: true });
     }
 
     function initUI() {
-        if (document.getElementById('azar-helper-panel')) return;
+        if (!document.body || document.getElementById('azar-helper-root')) return;
 
-        const panel = document.createElement('div');
-        panel.id = 'azar-helper-panel';
-        panel.style.cssText = `
-            position: fixed; top: 16px; right: 16px; z-index: 999999;
-            width: 260px; padding: 12px; border-radius: 10px;
-            background: rgba(20, 20, 24, 0.9); color: #fff;
-            font-family: system-ui, -apple-system, sans-serif; font-size: 13px;
-            box-shadow: 0 4px 16px rgba(0,0,0,0.4); backdrop-filter: blur(6px);
-            border: 1px solid rgba(255,255,255,0.12);
+        const style = document.createElement('style');
+        style.textContent = `
+            #azar-helper-root {
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+            }
+            #azar-fab {
+                position: fixed;
+                top: 16px;
+                right: 16px;
+                z-index: 2147483646;
+                width: 46px;
+                height: 46px;
+                border-radius: 50%;
+                border: 2px solid rgba(34, 197, 94, 0.85);
+                background: rgba(18, 20, 26, 0.92);
+                color: #4ade80;
+                font-size: 20px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                cursor: grab;
+                box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 14px rgba(34, 197, 94, 0.35);
+                user-select: none;
+                touch-action: none;
+            }
+            #azar-helper-panel {
+                position: fixed;
+                top: 70px;
+                right: 16px;
+                z-index: 2147483647;
+                width: min(290px, calc(100vw - 24px));
+                padding: 14px;
+                border-radius: 14px;
+                background: rgba(18, 20, 26, 0.94);
+                color: #f3f4f6;
+                font-size: 13px;
+                border: 1.5px solid rgba(34, 197, 94, 0.65);
+                box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                display: none;
+            }
+            #azar-helper-panel.open {
+                display: block;
+            }
+            .az-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                margin-bottom: 10px;
+                font-weight: 700;
+                font-size: 14px;
+                color: #fff;
+            }
+            .az-close {
+                background: rgba(255, 255, 255, 0.1);
+                border: none;
+                color: #d1d5db;
+                width: 26px;
+                height: 26px;
+                border-radius: 8px;
+                cursor: pointer;
+                font-size: 13px;
+            }
+            .az-group {
+                margin-bottom: 10px;
+            }
+            .az-label {
+                display: block;
+                font-size: 11.5px;
+                color: #9ca3af;
+                margin-bottom: 4px;
+            }
+            .az-row {
+                display: flex;
+                gap: 6px;
+                align-items: center;
+            }
+            .az-select, .az-input {
+                flex: 1;
+                min-width: 0;
+                padding: 6px 8px;
+                border-radius: 8px;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                background: rgba(255, 255, 255, 0.07);
+                color: #fff;
+                font-size: 12px;
+            }
+            .az-select option {
+                background: #181a20;
+                color: #fff;
+            }
+            .az-btn {
+                padding: 7px 10px;
+                border-radius: 8px;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.08);
+                color: #fff;
+                font-size: 12.5px;
+                font-weight: 700;
+                cursor: pointer;
+            }
+            .az-btn-primary {
+                width: 100%;
+                background: linear-gradient(135deg, #22c55e, #14b8a6);
+                border: none;
+                color: #062214;
+                padding: 9px 12px;
+            }
+            .az-box {
+                padding: 8px 10px;
+                border-radius: 8px;
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                font-size: 12px;
+            }
+            .az-check {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                font-size: 12px;
+                color: #d1d5db;
+                cursor: pointer;
+            }
+            #azar-helper-status {
+                margin-top: 8px;
+                font-size: 11.5px;
+                color: #86efac;
+                word-break: break-all;
+            }
         `;
+        document.head.appendChild(style);
 
-        panel.innerHTML = `
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-weight:bold;">
-                <span>Azar 控制面板</span>
-                <button id="azar-toggle-min" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:14px;">—</button>
-            </div>
-            <div id="azar-panel-body">
-                <div style="margin-bottom:8px;">
-                    <label style="display:block;color:#bbb;font-size:11px;margin-bottom:4px;">切換鏡頭：</label>
-                    <div style="display:flex;gap:4px;">
-                        <select id="azar-cam-select" style="flex:1;padding:4px;border-radius:4px;background:#2c2c34;color:#fff;border:1px solid #444;font-size:12px;"></select>
-                        <button id="azar-cam-refresh" title="重新整理清單" style="padding:4px 8px;border-radius:4px;background:#3a3a44;color:#fff;border:none;cursor:pointer;">↻</button>
+        const root = document.createElement('div');
+        root.id = 'azar-helper-root';
+        root.innerHTML = `
+            <div id="azar-fab" title="Azar 助手（可拖曳）">📷</div>
+            <div id="azar-helper-panel">
+                <div class="az-head">
+                    <span>Azar 控制面板 v1.0.0</span>
+                    <button id="azar-close-btn" class="az-close" type="button">✕</button>
+                </div>
+
+                <div class="az-group">
+                    <label class="az-label" for="azar-cam-select">切換鏡頭（通話中即時套用）：</label>
+                    <div class="az-row">
+                        <select id="azar-cam-select" class="az-select"></select>
+                        <button id="azar-cam-refresh" class="az-btn" type="button" title="重新整理鏡頭清單">↻</button>
                     </div>
                 </div>
 
-                <div style="margin-bottom:8px;display:flex;gap:6px;">
-                    <button id="azar-force-skip" style="flex:1;padding:6px;border-radius:6px;background:#00c853;color:#000;font-weight:bold;border:none;cursor:pointer;">
-                        強制跳過 (Alt+S)
+                <div class="az-group">
+                    <button id="azar-force-skip" class="az-btn az-btn-primary" type="button">
+                        ⏭️ 強制跳過 / 下一位（Alt+S）
                     </button>
                 </div>
 
-                <div style="margin-bottom:8px;padding:6px;border-radius:6px;background:rgba(255,255,255,0.06);font-size:12px;">
-                    <span style="color:#aaa;">封包性別探測：</span>
-                    <strong id="azar-helper-gender" style="color:#ffd54f;">等待配對...</strong>
+                <div class="az-group">
+                    <label class="az-check">
+                        <input id="azar-auto-unlock" type="checkbox" ${state.autoUnlockSkip ? 'checked' : ''}>
+                        <span>自動解除跳過按鈕前端冷卻鎖定</span>
+                    </label>
                 </div>
 
-                <div id="azar-helper-status" style="font-size:11px;color:#90caf9;word-break:break-all;">就緒</div>
+                <div class="az-group">
+                    <label class="az-label" for="azar-skip-sel">自訂跳過按鈕 Selector（抓不到時選填）：</label>
+                    <div class="az-row">
+                        <input id="azar-skip-sel" class="az-input" type="text" placeholder='例如 button[data-testid="next"]' value="${state.customSkipSelector.replace(/"/g, '&quot;')}">
+                        <button id="azar-save-sel" class="az-btn" type="button">儲存</button>
+                    </div>
+                </div>
+
+                <div class="az-box">
+                    <span style="color:#9ca3af;">封包性別探測：</span>
+                    <strong id="azar-helper-gender" style="color:#fde047;">${state.lastDetectedGender}</strong>
+                </div>
+
+                <div id="azar-helper-status">就緒</div>
             </div>
         `;
+        document.body.appendChild(root);
 
-        document.body.appendChild(panel);
+        const fab = document.getElementById('azar-fab');
+        const panel = document.getElementById('azar-helper-panel');
+
+        const togglePanel = () => {
+            state.panelOpen = !state.panelOpen;
+            panel.classList.toggle('open', state.panelOpen);
+            if (state.panelOpen) refreshCameraList();
+        };
+
+        makeDraggable(fab, togglePanel);
+        document.getElementById('azar-close-btn').addEventListener('click', togglePanel);
 
         document.getElementById('azar-cam-select').addEventListener('change', (e) => {
-            switchCamera(e.target.value);
-        });
-        document.getElementById('azar-cam-refresh').addEventListener('click', refreshCameraList);
-        document.getElementById('azar-force-skip').addEventListener('click', forceSkip);
-        document.getElementById('azar-toggle-min').addEventListener('click', () => {
-            const body = document.getElementById('azar-panel-body');
-            body.style.display = body.style.display === 'none' ? 'block' : 'none';
+            const val = e.target.value;
+            if (!val) {
+                state.selectedDeviceId = '';
+                localStorage.removeItem(STORAGE_KEYS.CAM_ID);
+                updateStatus('已恢復跟隨網站預設鏡頭');
+                return;
+            }
+            switchCamera(val);
         });
 
-        // 快捷鍵 Alt + S 強制跳過
+        document.getElementById('azar-cam-refresh').addEventListener('click', refreshCameraList);
+        document.getElementById('azar-force-skip').addEventListener('click', forceSkip);
+
+        document.getElementById('azar-auto-unlock').addEventListener('change', (e) => {
+            state.autoUnlockSkip = e.target.checked;
+            localStorage.setItem(STORAGE_KEYS.AUTO_UNLOCK, String(state.autoUnlockSkip));
+            updateStatus(state.autoUnlockSkip ? '已開啟自動解除按鈕鎖定' : '已關閉自動解除按鈕鎖定');
+        });
+
+        document.getElementById('azar-save-sel').addEventListener('click', () => {
+            const val = document.getElementById('azar-skip-sel').value.trim();
+            state.customSkipSelector = val;
+            localStorage.setItem(STORAGE_KEYS.SKIP_SEL, val);
+            updateStatus(val ? `已儲存自訂 Selector：${val}` : '已清除自訂 Selector，改回自動搜尋');
+        });
+
         window.addEventListener('keydown', (e) => {
             if (e.altKey && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 forceSkip();
             }
         });
-
-        refreshCameraList();
     }
 
     if (document.readyState === 'loading') {
