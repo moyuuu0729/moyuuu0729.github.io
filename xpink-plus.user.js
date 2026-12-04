@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.2
-// @description  為 xpink-video.com 打造收藏頁通用掃描與 localStorage 串流反查、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
+// @version      1.6.3
+// @description  修復收藏頁點擊預覽誤攔截、強化 API/localStorage/sessionStorage 串流反查、強化 HLS 與跨網域 Referer 容錯播放、點封面預覽再點進抖音。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -10,10 +10,9 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @require      https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js
 // @connect      *
 // @run-at       document-start
-// @updateURL    https://moyuuu0729.github.io/xpink-plus.user.js
-// @downloadURL  https://moyuuu0729.github.io/xpink-plus.user.js
 // ==/UserScript==
 
 (function () {
@@ -96,9 +95,11 @@
 
     const orientCache = new Map();
     const streamCache = new Map();
+    const streamPendingMap = new Map();
     const pageMetaCache = new Map();
     const hlsInstances = new Map();
     const activeBlobUrls = new Set();
+    let hlsLoadPromise = null;
 
     // 背景影片探測佇列（視窗優先 + 防卡死超時）
     const probeQueue = [];
@@ -107,15 +108,8 @@
     const MAX_CONCURRENT_PROBES = 4;
 
     function injectNoReferrerMeta() {
-        const head = document.head || document.documentElement;
-        if (!head || document.getElementById('xp-no-referrer')) return;
-        const meta = document.createElement('meta');
-        meta.id = 'xp-no-referrer';
-        meta.name = 'referrer';
-        meta.content = 'no-referrer';
-        head.appendChild(meta);
+        // 不強制覆蓋全站 Referrer（避免防盜鏈 CDN 與收藏頁 API 回傳 403），改由各影片/縮圖依網域動態切換 Referer
     }
-    injectNoReferrerMeta();
 
     function isFavoritesPage() {
         const target = `${location.pathname}${location.search}${location.hash}`;
@@ -204,7 +198,9 @@
         if (!url) return '';
         try {
             const u = new URL(url, location.origin);
-            u.hash = '';
+            if (!u.hash || u.hash === '#' || !/^#\//.test(u.hash)) {
+                u.hash = '';
+            }
             return u.href;
         } catch {
             return String(url).split('#')[0];
@@ -218,6 +214,18 @@
             return `${u.origin}${u.pathname}`.toLowerCase();
         } catch {
             return String(url).split('?')[0].split('#')[0].toLowerCase();
+        }
+    }
+
+    function extractAssetBasename(url) {
+        if (!url) return '';
+        try {
+            const u = new URL(url, location.origin);
+            const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+            const base = seg.replace(/\.[a-z0-9]{2,5}$/i, '').toLowerCase();
+            return base.length >= 6 ? base : '';
+        } catch {
+            return '';
         }
     }
 
@@ -293,88 +301,184 @@
         if (dirty) saveThumbMap();
     }
 
-    // 掃描原站 localStorage（僅讀取影片/收藏對應，跳過驗證類鍵名），讓收藏卡片免爬詳情頁即可秒解串流
-    function scanSiteStorageForStreams() {
-        try {
-            const mediaRe = /(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/i;
-            const imgRe = /(?:https?:)?\/\/[^"'\s<>]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^"'\s<>]*)?/i;
-            const pageRe = /^(?:https?:\/\/[^"'\s<>]*xpink-video\.com|\/)[^\s"'<>]{3,}/i;
+    function ingestJsonForStreams(parsed) {
+        if (!parsed || typeof parsed !== 'object') return;
+        const mediaRe = /(?:(?:https?:)?\/\/|\/)[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/i;
+        const imgRe = /(?:(?:https?:)?\/\/|\/)[^"'\s<>]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^"'\s<>]*)?/i;
+        const pageRe = /^(?:https?:\/\/[^"'\s<>]*xpink-video\.com|\/)[^\s"'<>]{2,}/i;
 
-            for (let i = 0; i < window.localStorage.length; i++) {
-                const k = window.localStorage.key(i);
-                if (!k || k.startsWith('xpink_plus_') || /token|auth|session|pass|secret|jwt|cookie/i.test(k)) continue;
-                const raw = window.localStorage.getItem(k);
-                if (!raw || raw.length < 12 || raw.length > 800000) continue;
-                if (raw[0] !== '[' && raw[0] !== '{') continue;
-
-                let parsed;
-                try { parsed = JSON.parse(raw); } catch { continue; }
-
-                let visited = 0;
-                const walk = (node, depth) => {
-                    if (!node || depth > 5 || visited > 1500) return;
-                    visited++;
-                    if (Array.isArray(node)) {
-                        for (let j = 0; j < node.length && visited <= 1500; j++) walk(node[j], depth + 1);
-                        return;
-                    }
-                    if (typeof node !== 'object') return;
-
-                    let foundStream = '';
-                    let foundPoster = '';
-                    let foundPage = '';
-                    let foundTitle = '';
-                    const foundIds = [];
-
-                    for (const [fk, fv] of Object.entries(node)) {
-                        if (typeof fv === 'string' && fv.trim()) {
-                            const s = fv.trim();
-                            if (!foundStream && mediaRe.test(s) && !AD_DOMAIN_RE.test(s)) {
-                                try { foundStream = new URL(s.match(mediaRe)[0], location.origin).href; } catch {}
-                            } else if (!foundPoster && (imgRe.test(s) || /thumb|poster|cover|img/i.test(fk))) {
-                                if (/^(?:https?:)?\/\/|\//.test(s)) {
-                                    try { foundPoster = new URL(s, location.origin).href; } catch {}
-                                }
-                            } else if (!foundPage && /url|href|link|page/i.test(fk) && pageRe.test(s) && !imgRe.test(s)) {
-                                try { foundPage = new URL(s, location.origin).href; } catch {}
-                            } else if (!foundTitle && /title|name|desc|text/i.test(fk) && s.length < 180) {
-                                foundTitle = s;
-                            }
-                            if (/^id$|video_?id|item_?id|tweet_?id|post_?id|key/i.test(fk) && s.length <= 40) {
-                                foundIds.push(s);
-                            }
-                            const mid = extractMediaId(s);
-                            if (mid) foundIds.push(`mid:${mid}`);
-                        } else if (typeof fv === 'number' && /^id$|video_?id|item_?id|tweet_?id|post_?id/i.test(fk)) {
-                            foundIds.push(String(fv));
-                        } else if (fv && typeof fv === 'object') {
-                            walk(fv, depth + 1);
+        let visited = 0;
+        const MAX_VISIT = 8000;
+        const walk = (node, depth, parentKey = '') => {
+            if (!node || depth > 7 || visited > MAX_VISIT) return;
+            visited++;
+            if (Array.isArray(node)) {
+                for (let j = 0; j < node.length && visited <= MAX_VISIT; j++) {
+                    const el = node[j];
+                    if (typeof el === 'string' && el.trim()) {
+                        const s = el.trim();
+                        if (mediaRe.test(s) && !AD_DOMAIN_RE.test(s)) {
+                            try {
+                                const abs = new URL(s.match(mediaRe)[0], location.origin).href;
+                                const mid = extractMediaId(abs);
+                                const rec = { streamUrl: abs, pageUrl: '', poster: '', title: '' };
+                                if (mid) siteStorageMap.set(`mid:${mid}`, rec);
+                                const bn = extractAssetBasename(abs);
+                                if (bn) siteStorageMap.set(`bn:${bn}`, rec);
+                            } catch {}
                         }
+                    } else if (el && typeof el === 'object') {
+                        walk(el, depth + 1, '');
                     }
-
-                    if (foundStream || foundPage) {
-                        const rec = {
-                            streamUrl: foundStream,
-                            pageUrl: foundPage,
-                            poster: foundPoster,
-                            title: foundTitle
-                        };
-                        if (foundPoster) {
-                            const ak = normalizeAssetKey(foundPoster);
-                            if (ak) siteStorageMap.set(`img:${ak}`, rec);
-                        }
-                        if (foundPage) {
-                            siteStorageMap.set(`url:${normalizeVideoKey(foundPage)}`, rec);
-                        }
-                        foundIds.forEach((idVal) => {
-                            if (idVal.startsWith('mid:')) siteStorageMap.set(idVal, rec);
-                            else siteStorageMap.set(`did:${idVal}`, rec);
-                        });
-                    }
-                };
-                walk(parsed, 0);
+                }
+                return;
             }
-        } catch {}
+            if (typeof node !== 'object') return;
+
+            let foundStream = '';
+            let foundPoster = '';
+            let foundPage = '';
+            let foundTitle = '';
+            const foundIds = [];
+            if (parentKey && parentKey.length <= 40 && !/^(?:items|list|data|results|videos|favorites|bookmarks)$/i.test(parentKey)) {
+                foundIds.push(parentKey);
+                const pMid = extractMediaId(parentKey);
+                if (pMid) foundIds.push(`mid:${pMid}`);
+            }
+
+            for (const [fk, fv] of Object.entries(node)) {
+                if (typeof fv === 'string' && fv.trim()) {
+                    const s = fv.trim();
+                    if (!foundStream && (mediaRe.test(s) || (/^(?:video|stream|mp4|hls|play_?url|video_?url|media_?url|source|src)$/i.test(fk) && /^(?:https?:)?\/\/|\//.test(s) && !imgRe.test(s))) && !AD_DOMAIN_RE.test(s)) {
+                        const m = s.match(mediaRe);
+                        try { foundStream = new URL(m ? m[0] : s, location.origin).href; } catch {}
+                    } else if (!foundPoster && (imgRe.test(s) || /thumb|poster|cover|img|pic|image/i.test(fk))) {
+                        if (/^(?:https?:)?\/\/|\//.test(s)) {
+                            try { foundPoster = new URL(s, location.origin).href; } catch {}
+                        }
+                    } else if (!foundPage && /url|href|link|page|path|slug/i.test(fk) && !imgRe.test(s)) {
+                        if (pageRe.test(s)) {
+                            try { foundPage = new URL(s, location.origin).href; } catch {}
+                        } else if (/^[a-z0-9_-]+\/[a-z0-9_.-]+/i.test(s)) {
+                            try { foundPage = new URL(`/${s}`, location.origin).href; } catch {}
+                        }
+                    } else if (!foundTitle && /title|name|desc|text|caption/i.test(fk) && s.length < 180) {
+                        foundTitle = s;
+                    }
+                    if (/^(?:id|vid|uid|code|slug|key)$|video_?id|item_?id|tweet_?id|post_?id/i.test(fk) && s.length <= 48) {
+                        foundIds.push(s);
+                    }
+                    const mid = extractMediaId(s);
+                    if (mid) foundIds.push(`mid:${mid}`);
+                } else if (typeof fv === 'number' && /^(?:id|vid)$|video_?id|item_?id|tweet_?id|post_?id/i.test(fk)) {
+                    foundIds.push(String(fv));
+                } else if (fv && typeof fv === 'object') {
+                    walk(fv, depth + 1, fk);
+                }
+            }
+
+            if (foundStream || foundPage) {
+                const rec = {
+                    streamUrl: foundStream,
+                    pageUrl: foundPage,
+                    poster: foundPoster,
+                    title: foundTitle
+                };
+                if (foundPoster) {
+                    const ak = normalizeAssetKey(foundPoster);
+                    if (ak) siteStorageMap.set(`img:${ak}`, rec);
+                    const bn = extractAssetBasename(foundPoster);
+                    if (bn) siteStorageMap.set(`bn:${bn}`, rec);
+                }
+                if (foundPage) {
+                    siteStorageMap.set(`url:${normalizeVideoKey(foundPage)}`, rec);
+                }
+                if (foundStream) {
+                    const sbn = extractAssetBasename(foundStream);
+                    if (sbn) siteStorageMap.set(`bn:${sbn}`, rec);
+                }
+                foundIds.forEach((idVal) => {
+                    if (idVal.startsWith('mid:')) siteStorageMap.set(idVal, rec);
+                    else siteStorageMap.set(`did:${idVal}`, rec);
+                });
+            }
+        };
+        walk(parsed, 0, '');
+    }
+
+    // 掃描原站 localStorage 與 sessionStorage（僅讀取影片/收藏對應，跳過驗證類鍵名），讓收藏卡片免爬詳情頁即可秒解串流
+    function scanSiteStorageForStreams() {
+        const stores = [];
+        try { if (window.localStorage) stores.push(window.localStorage); } catch {}
+        try { if (window.sessionStorage) stores.push(window.sessionStorage); } catch {}
+
+        for (const st of stores) {
+            try {
+                for (let i = 0; i < st.length; i++) {
+                    const k = st.key(i);
+                    if (!k || k.startsWith('xpink_plus_') || /token|auth|session|pass|secret|jwt|cookie/i.test(k)) continue;
+                    const raw = (st.getItem(k) || '').trim();
+                    if (!raw || raw.length < 10 || raw.length > 1500000) continue;
+                    if (raw[0] !== '[' && raw[0] !== '{') continue;
+                    try {
+                        ingestJsonForStreams(JSON.parse(raw));
+                    } catch {}
+                }
+            } catch {}
+        }
+    }
+
+    // 被動側錄站內 fetch / XHR 回傳的 JSON（例如 SPA 收藏清單 API），自動補齊串流反查表
+    function installApiSniffer() {
+        const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        [window, pageWin].forEach((win) => {
+            if (!win || win.__xpApiSniffed) return;
+            win.__xpApiSniffed = true;
+
+            if (typeof win.fetch === 'function') {
+                const origFetch = win.fetch.bind(win);
+                win.fetch = function (...args) {
+                    const p = origFetch(...args);
+                    try {
+                        p.then((res) => {
+                            if (!res || !res.ok) return;
+                            const ct = (res.headers?.get?.('content-type') || '').toLowerCase();
+                            if (!ct.includes('json') && !ct.includes('text/plain')) return;
+                            res.clone().text().then((txt) => {
+                                const trimmed = (txt || '').trim();
+                                if (trimmed && (trimmed[0] === '{' || trimmed[0] === '[') && trimmed.length < 1500000) {
+                                    try { ingestJsonForStreams(JSON.parse(trimmed)); } catch {}
+                                }
+                            }).catch(() => {});
+                        }).catch(() => {});
+                    } catch {}
+                    return p;
+                };
+            }
+
+            if (win.XMLHttpRequest && !win.XMLHttpRequest.prototype.__xpSniffed) {
+                win.XMLHttpRequest.prototype.__xpSniffed = true;
+                const origSend = win.XMLHttpRequest.prototype.send;
+                win.XMLHttpRequest.prototype.send = function (...args) {
+                    try {
+                        this.addEventListener('load', () => {
+                            try {
+                                if (this.responseType && this.responseType !== 'text' && this.responseType !== 'json') return;
+                                if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
+                                    ingestJsonForStreams(this.response);
+                                    return;
+                                }
+                                const txt = (typeof this.responseText === 'string' ? this.responseText : '').trim();
+                                if (txt && (txt[0] === '{' || txt[0] === '[') && txt.length < 1500000) {
+                                    ingestJsonForStreams(JSON.parse(txt));
+                                }
+                            } catch {}
+                        });
+                    } catch {}
+                    return origSend.apply(this, args);
+                };
+            }
+        });
     }
 
     function lookupSavedStream({ url, poster, dataId } = {}) {
@@ -383,12 +487,16 @@
             lookupKeys.push(`url:${normalizeVideoKey(url)}`);
             const mid = extractMediaId(url);
             if (mid) lookupKeys.push(`mid:${mid}`);
+            const bn = extractAssetBasename(url);
+            if (bn) lookupKeys.push(`bn:${bn}`);
         }
         if (poster) {
             const pk = normalizeAssetKey(poster);
             if (pk) lookupKeys.push(`img:${pk}`);
             const mid = extractMediaId(poster);
             if (mid) lookupKeys.push(`mid:${mid}`);
+            const bn = extractAssetBasename(poster);
+            if (bn) lookupKeys.push(`bn:${bn}`);
         }
         if (dataId) lookupKeys.push(`did:${String(dataId).trim()}`);
 
@@ -1498,20 +1606,87 @@
     // ==================== 3. 跨網域串流解析、Blob 穿透播放與視窗優先探測 ====================
     function ensureHlsLibrary() {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        if (typeof Hls !== 'undefined') return Promise.resolve(Hls);
         if (window.Hls || pageWin?.Hls) return Promise.resolve(window.Hls || pageWin.Hls);
-        return new Promise((resolve) => {
+        if (hlsLoadPromise) return hlsLoadPromise;
+
+        hlsLoadPromise = new Promise((resolve) => {
             const existing = document.getElementById('xp-hls-lib');
-            if (existing) {
-                existing.addEventListener('load', () => resolve(window.Hls || pageWin?.Hls || null), { once: true });
-                return;
-            }
+            if (existing) existing.remove();
             const sc = document.createElement('script');
             sc.id = 'xp-hls-lib';
             sc.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
-            sc.onload = () => resolve(window.Hls || pageWin?.Hls || null);
-            sc.onerror = () => resolve(null);
+            const timer = setTimeout(() => {
+                hlsLoadPromise = null;
+                resolve(null);
+            }, 8000);
+            sc.onload = () => {
+                clearTimeout(timer);
+                const lib = (typeof Hls !== 'undefined' ? Hls : null) || window.Hls || pageWin?.Hls || null;
+                if (!lib) hlsLoadPromise = null;
+                resolve(lib);
+            };
+            sc.onerror = () => {
+                clearTimeout(timer);
+                sc.remove();
+                hlsLoadPromise = null;
+                resolve(null);
+            };
             (document.head || document.documentElement).appendChild(sc);
         });
+        return hlsLoadPromise;
+    }
+
+    function createGmHlsLoader(HlsLib, customReferer = '') {
+        const BaseLoader = HlsLib.DefaultConfig?.loader;
+        if (!BaseLoader || typeof GM_xmlhttpRequest !== 'function') return null;
+        return class XpGmLoader extends BaseLoader {
+            load(context, config, callbacks) {
+                const startTime = performance.now();
+                let req = null;
+                this._gmAbort = () => { try { req?.abort(); } catch {} };
+                const isArrayBuf = context.responseType === 'arraybuffer';
+                const headers = {};
+                if (customReferer !== null) headers['Referer'] = customReferer;
+                if (context.rangeEnd) {
+                    headers['Range'] = `bytes=${context.rangeStart || 0}-${context.rangeEnd - 1}`;
+                }
+                req = GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: context.url,
+                    responseType: isArrayBuf ? 'arraybuffer' : 'text',
+                    headers,
+                    timeout: config?.timeout || 15000,
+                    onload: (res) => {
+                        const endTime = performance.now();
+                        const data = isArrayBuf ? res.response : (res.responseText || '');
+                        const len = isArrayBuf ? (data?.byteLength || 0) : data.length;
+                        const stats = {
+                            aborted: false,
+                            loaded: len,
+                            total: len,
+                            retry: 0,
+                            chunkCount: 1,
+                            bwEstimate: 0,
+                            loading: { start: startTime, first: endTime, end: endTime },
+                            parsing: { start: 0, end: 0 },
+                            buffering: { start: 0, first: 0, end: 0 }
+                        };
+                        if (res.status >= 200 && res.status < 400 && data) {
+                            callbacks.onSuccess({ url: res.finalUrl || context.url, data }, stats, context, null);
+                        } else {
+                            callbacks.onError({ code: res.status || 0, text: `HTTP ${res.status || 0}` }, context, null, stats);
+                        }
+                    },
+                    onerror: () => callbacks.onError({ code: 0, text: 'GM network error' }, context, null, {}),
+                    ontimeout: () => callbacks.onTimeout({}, context, null)
+                });
+            }
+            abort() {
+                if (this._gmAbort) this._gmAbort();
+                super.abort();
+            }
+        };
     }
 
     function parseOrientFromUrl(url) {
@@ -1677,6 +1852,10 @@
         const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/gi) || [];
         candidates.push(...directMatches);
 
+        // 支援站內相對路徑的 mp4/m3u8（例如 "/uploads/xxx.mp4"）
+        const relMatches = normalized.match(/["'](\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?)["']/gi) || [];
+        relMatches.forEach((rm) => candidates.push(rm.slice(1, -1)));
+
         // 支援 URL 編碼過後的 mp4/m3u8 網址（例如 https%3A%2F%2Fvideo.twimg.com...）
         const encMatches = normalized.match(/https?%3A%2F%2F[^"'\s<>&]+\.(?:mp4|m3u8|webm)(?:%3F[^"'\s<>]*)?/gi) || [];
         encMatches.forEach((em) => {
@@ -1684,8 +1863,12 @@
         });
 
         const doc = new DOMParser().parseFromString(html, 'text/html');
-        doc.querySelectorAll('video source[src], video[data-source], video[src], [data-video-url], [data-video], [data-mp4], [data-src*=".mp4"], [data-src*=".m3u8"]').forEach((vEl) => {
-            const vSrc = vEl.getAttribute('src') || vEl.getAttribute('data-source') || vEl.getAttribute('data-video-url') || vEl.getAttribute('data-video') || vEl.getAttribute('data-mp4') || vEl.getAttribute('data-src') || '';
+        doc.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"], meta[name="twitter:player:stream"]').forEach((mEl) => {
+            const c = (mEl.getAttribute('content') || '').trim();
+            if (c) candidates.push(c);
+        });
+        doc.querySelectorAll('video source[src], video[data-source], video[src], [data-video-url], [data-video], [data-mp4], [data-hls], [data-stream], [data-src*=".mp4"], [data-src*=".m3u8"]').forEach((vEl) => {
+            const vSrc = vEl.getAttribute('src') || vEl.getAttribute('data-source') || vEl.getAttribute('data-video-url') || vEl.getAttribute('data-video') || vEl.getAttribute('data-mp4') || vEl.getAttribute('data-hls') || vEl.getAttribute('data-stream') || vEl.getAttribute('data-src') || '';
             if (vSrc) candidates.push(vSrc);
         });
 
@@ -1793,42 +1976,49 @@
         });
     }
 
+    function normalizeSameSiteUrl(rawUrl) {
+        if (!rawUrl) return '';
+        try {
+            const u = new URL(rawUrl, location.href);
+            const curBase = location.hostname.split('.').slice(-2).join('.');
+            if (u.hostname.endsWith(curBase) && (u.hostname !== location.hostname || u.protocol !== location.protocol)) {
+                return `${location.origin}${u.pathname}${u.search}${u.hash}`;
+            }
+            return u.href;
+        } catch {
+            return rawUrl;
+        }
+    }
+
     async function resolvePageMetaAndStream(pageUrl) {
         if (!pageUrl) return { streamUrl: '', isAi: false, related: [] };
-        const normPage = normalizeVideoKey(pageUrl);
+        const targetUrl = normalizeSameSiteUrl(pageUrl);
+        const normPage = normalizeVideoKey(targetUrl);
         const normCur = normalizeVideoKey(location.href);
         if (!normPage || normPage === normCur) return { streamUrl: '', isAi: false, related: [] };
 
-        if (pageMetaCache.has(pageUrl)) return pageMetaCache.get(pageUrl);
+        if (pageMetaCache.has(normPage)) return pageMetaCache.get(normPage);
 
-        if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(pageUrl)) {
-            const resObj = { streamUrl: pageUrl, isAi: detectIsAiVideo(pageUrl), related: [] };
-            streamCache.set(pageUrl, pageUrl);
-            pageMetaCache.set(pageUrl, resObj);
+        if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(targetUrl)) {
+            const resObj = { streamUrl: targetUrl, isAi: detectIsAiVideo(targetUrl), related: [] };
+            streamCache.set(normPage, targetUrl);
+            pageMetaCache.set(normPage, resObj);
             return resObj;
         }
 
-        let merged = { streamUrl: '', isAi: detectIsAiVideo(pageUrl), related: [] };
+        let merged = { streamUrl: '', isAi: detectIsAiVideo(targetUrl), related: [] };
+        const isSameOrigin = (() => {
+            try { return new URL(targetUrl, location.origin).origin === location.origin; } catch { return false; }
+        })();
 
-        const gmRes = await resolveViaGM(pageUrl);
-        if (gmRes) {
-            if (gmRes.streamUrl) merged.streamUrl = gmRes.streamUrl;
-            if (gmRes.isAi) merged.isAi = true;
-            if (Array.isArray(gmRes.related) && gmRes.related.length) merged.related = gmRes.related;
-            if (!merged.streamUrl && gmRes.iframeUrl) {
-                const inner = await resolveViaGM(gmRes.iframeUrl);
-                if (inner?.streamUrl) merged.streamUrl = inner.streamUrl;
-            }
-        }
-
-        if (!merged.streamUrl) {
+        const tryFetchPage = async () => {
             try {
                 const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
                 const t = ctrl ? setTimeout(() => ctrl.abort(), 7500) : null;
-                const res = await fetch(pageUrl, { credentials: 'include', redirect: 'follow', signal: ctrl?.signal });
+                const res = await fetch(targetUrl, { credentials: 'include', redirect: 'follow', signal: ctrl?.signal });
                 if (t) clearTimeout(t);
                 if (res.ok) {
-                    const finalUrl = res.url || pageUrl;
+                    const finalUrl = res.url || targetUrl;
                     if (/\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(finalUrl)) {
                         merged.streamUrl = finalUrl;
                     } else {
@@ -1844,43 +2034,81 @@
                     }
                 }
             } catch {}
+        };
+
+        const tryGmPage = async () => {
+            const gmRes = await resolveViaGM(targetUrl);
+            if (gmRes) {
+                if (gmRes.streamUrl) merged.streamUrl = gmRes.streamUrl;
+                if (gmRes.isAi) merged.isAi = true;
+                if (Array.isArray(gmRes.related) && gmRes.related.length) merged.related = gmRes.related;
+                if (!merged.streamUrl && gmRes.iframeUrl) {
+                    const inner = await resolveViaGM(gmRes.iframeUrl);
+                    if (inner?.streamUrl) merged.streamUrl = inner.streamUrl;
+                }
+            }
+        };
+
+        // 同源頁面優先用瀏覽器原生 fetch（帶完整 Cookie 與 Cloudflare 狀態），失敗才退回 GM_xmlhttpRequest
+        if (isSameOrigin) {
+            await tryFetchPage();
+            if (!merged.streamUrl) await tryGmPage();
+        } else {
+            await tryGmPage();
+            if (!merged.streamUrl) await tryFetchPage();
         }
 
         if (merged.streamUrl) {
+            streamCache.set(normPage, merged.streamUrl);
             streamCache.set(pageUrl, merged.streamUrl);
-            pageMetaCache.set(pageUrl, merged);
-            rememberStreamMapping({ pageUrl, streamUrl: merged.streamUrl, isAi: merged.isAi });
+            pageMetaCache.set(normPage, merged);
+            rememberStreamMapping({ pageUrl: targetUrl, streamUrl: merged.streamUrl, isAi: merged.isAi });
         }
         return merged;
     }
 
-    async function resolveStreamUrl(item) {
-        if (!item) return '';
-        if (item.source) return item.source;
-        if (item.url && streamCache.has(item.url)) return streamCache.get(item.url);
+    function resolveStreamUrl(item) {
+        if (!item) return Promise.resolve('');
+        if (item.source) return Promise.resolve(item.source);
 
-        // 先查站內 localStorage 與本腳本記憶表（收藏頁秒解）
-        scanSiteStorageForStreams();
-        const saved = lookupSavedStream(item);
-        if (saved?.streamUrl) {
-            item.source = saved.streamUrl;
-            if (item.url) streamCache.set(item.url, saved.streamUrl);
-            return saved.streamUrl;
-        }
-        if (saved?.pageUrl && !item.url) {
-            item.url = saved.pageUrl;
-        }
+        const normKey = normalizeVideoKey(item.url) || item.poster || item.dataId || '';
+        if (item.url && streamCache.has(item.url)) return Promise.resolve(streamCache.get(item.url));
+        if (normKey && streamCache.has(normKey)) return Promise.resolve(streamCache.get(normKey));
+        if (normKey && streamPendingMap.has(normKey)) return streamPendingMap.get(normKey);
 
-        if (!item.url) return '';
-        const meta = await resolvePageMetaAndStream(item.url);
-        if (meta.streamUrl) {
-            item.source = meta.streamUrl;
-            rememberStreamMapping({ poster: item.poster, pageUrl: item.url, streamUrl: meta.streamUrl, orient: item.orient, isAi: item.isAi || meta.isAi, dataId: item.dataId });
-        }
-        return meta.streamUrl || '';
+        const task = (async () => {
+            try {
+                // 先查站內 localStorage/sessionStorage、側錄 API 與本腳本記憶表（收藏頁秒解）
+                scanSiteStorageForStreams();
+                const saved = lookupSavedStream(item);
+                if (saved?.streamUrl) {
+                    item.source = saved.streamUrl;
+                    if (item.url) streamCache.set(item.url, saved.streamUrl);
+                    if (normKey) streamCache.set(normKey, saved.streamUrl);
+                    return saved.streamUrl;
+                }
+                if (saved?.pageUrl && !item.url) {
+                    item.url = saved.pageUrl;
+                }
+
+                if (!item.url) return '';
+                const meta = await resolvePageMetaAndStream(item.url);
+                if (meta.streamUrl) {
+                    item.source = meta.streamUrl;
+                    if (normKey) streamCache.set(normKey, meta.streamUrl);
+                    rememberStreamMapping({ poster: item.poster, pageUrl: item.url, streamUrl: meta.streamUrl, orient: item.orient, isAi: item.isAi || meta.isAi, dataId: item.dataId });
+                }
+                return meta.streamUrl || '';
+            } finally {
+                if (normKey) streamPendingMap.delete(normKey);
+            }
+        })();
+
+        if (normKey) streamPendingMap.set(normKey, task);
+        return task;
     }
 
-    function fetchBlobViaGM(url, timeoutMs = 15000) {
+    function fetchBlobViaGM(url, timeoutMs = 25000, customReferer = '') {
         return new Promise((resolve) => {
             if (!url || typeof GM_xmlhttpRequest !== 'function') {
                 resolve(null);
@@ -1897,17 +2125,23 @@
             const guard = setTimeout(() => {
                 try { req?.abort(); } catch {}
                 done(null);
-            }, timeoutMs + 1000);
+            }, timeoutMs + 1500);
             try {
+                const headers = customReferer !== null ? { 'Referer': customReferer } : {};
                 req = GM_xmlhttpRequest({
                     method: 'GET',
                     url,
                     responseType: 'blob',
-                    headers: { 'Referer': '' },
+                    headers,
                     timeout: timeoutMs,
                     onload(res) {
-                        if (res.status >= 200 && res.status < 400 && res.response) done(res.response);
-                        else done(null);
+                        const blob = res.response;
+                        const bType = String(blob?.type || '').toLowerCase();
+                        if (res.status >= 200 && res.status < 400 && blob && blob.size > 1024 && !bType.includes('text/html')) {
+                            done(blob);
+                        } else {
+                            done(null);
+                        }
                     },
                     onerror() { done(null); },
                     ontimeout() { done(null); }
@@ -1936,56 +2170,105 @@
         }
         revokeVideoBlob(videoEl);
 
-        videoEl.referrerPolicy = 'no-referrer';
+        let cleanUrl = streamUrl;
+        if (location.protocol === 'https:' && cleanUrl.startsWith('http://')) {
+            cleanUrl = cleanUrl.replace(/^http:\/\//i, 'https://');
+        }
+
+        const preferNoRef = /twimg\.com/i.test(cleanUrl);
+        videoEl.referrerPolicy = preferNoRef ? 'no-referrer' : 'strict-origin-when-cross-origin';
         videoEl.removeAttribute('crossorigin');
 
-        const isHls = /\.m3u8(?:\?|$|#)/i.test(streamUrl);
+        const isHls = /\.m3u8(?:\?|$|#)/i.test(cleanUrl);
         if (isHls && !videoEl.canPlayType('application/vnd.apple.mpegurl')) {
             const HlsLib = await ensureHlsLibrary();
-            if (HlsLib && HlsLib.isSupported()) {
-                const hls = new HlsLib({ enableWorker: true });
+            if (!HlsLib || !HlsLib.isSupported()) {
+                if (typeof onFatalError === 'function') onFatalError('HLS 元件載入失敗');
+                return 'none';
+            }
+
+            const startHls = (useGmLoader = false, gmRef = '') => {
+                if (keyId !== null && hlsInstances.has(keyId)) {
+                    try { hlsInstances.get(keyId).destroy(); } catch {}
+                    hlsInstances.delete(keyId);
+                }
+                const hlsCfg = { enableWorker: false, lowLatencyMode: false };
+                if (useGmLoader) {
+                    const LoaderCls = createGmHlsLoader(HlsLib, gmRef);
+                    if (LoaderCls) hlsCfg.loader = LoaderCls;
+                }
+                let recoveredMedia = false;
+                const hls = new HlsLib(hlsCfg);
                 hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
                     if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
                 });
                 hls.on(HlsLib.Events.ERROR, (_e, data) => {
-                    if (data?.fatal && typeof onFatalError === 'function') onFatalError();
+                    if (!data?.fatal) return;
+                    if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
+                        recoveredMedia = true;
+                        try { hls.recoverMediaError(); return; } catch {}
+                    }
+                    if (!useGmLoader && data.type === HlsLib.ErrorTypes.NETWORK_ERROR && typeof GM_xmlhttpRequest === 'function') {
+                        startHls(true, preferNoRef ? '' : `${location.origin}/`);
+                        return;
+                    }
+                    if (useGmLoader && gmRef !== `${location.origin}/`) {
+                        startHls(true, `${location.origin}/`);
+                        return;
+                    }
+                    if (typeof onFatalError === 'function') onFatalError(`HLS 錯誤:${data.details || data.type}`);
                 });
-                hls.loadSource(streamUrl);
+                hls.loadSource(cleanUrl);
                 hls.attachMedia(videoEl);
                 if (keyId !== null) hlsInstances.set(keyId, hls);
-                return 'hls';
-            }
+            };
+
+            startHls(false, '');
+            return 'hls';
         }
 
-        let triedBlob = false;
+        let step = 0; // 0: 首次直連 -> 1: 切換 ReferrerPolicy 重試直連 -> 2: GM Blob 穿透（無Ref / 帶Ref）
         const onDirectError = async () => {
-            if (triedBlob || !videoEl.isConnected) {
-                if (typeof onFatalError === 'function') onFatalError();
-                return;
-            }
-            triedBlob = true;
-            const blob = await fetchBlobViaGM(streamUrl, 15000);
             if (!videoEl.isConnected) return;
-            if (!blob) {
-                if (typeof onFatalError === 'function') onFatalError();
+            if (step === 0) {
+                step = 1;
+                videoEl.referrerPolicy = preferNoRef ? 'strict-origin-when-cross-origin' : 'no-referrer';
+                videoEl.addEventListener('error', onDirectError, { once: true });
+                videoEl.src = cleanUrl;
+                videoEl.load();
+                if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
                 return;
             }
-            const typed = blob.type && blob.type.startsWith('video/')
-                ? blob
-                : new Blob([blob], { type: 'video/mp4' });
-            const bUrl = URL.createObjectURL(typed);
-            activeBlobUrls.add(bUrl);
-            videoEl.dataset.xpBlobUrl = bUrl;
-            videoEl.addEventListener('error', () => {
-                if (typeof onFatalError === 'function') onFatalError();
-            }, { once: true });
-            videoEl.src = bUrl;
-            videoEl.load();
-            if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
+            if (step === 1 && !isHls) {
+                step = 2;
+                let blob = await fetchBlobViaGM(cleanUrl, 25000, preferNoRef ? '' : `${location.origin}/`);
+                if (!blob && videoEl.isConnected) {
+                    blob = await fetchBlobViaGM(cleanUrl, 25000, preferNoRef ? `${location.origin}/` : '');
+                }
+                if (!videoEl.isConnected) return;
+                if (!blob) {
+                    if (typeof onFatalError === 'function') onFatalError('串流被阻擋或逾時');
+                    return;
+                }
+                const typed = blob.type && blob.type.startsWith('video/')
+                    ? blob
+                    : new Blob([blob], { type: 'video/mp4' });
+                const bUrl = URL.createObjectURL(typed);
+                activeBlobUrls.add(bUrl);
+                videoEl.dataset.xpBlobUrl = bUrl;
+                videoEl.addEventListener('error', () => {
+                    if (typeof onFatalError === 'function') onFatalError('瀏覽器無法解碼影片');
+                }, { once: true });
+                videoEl.src = bUrl;
+                videoEl.load();
+                if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
+                return;
+            }
+            if (typeof onFatalError === 'function') onFatalError('無法載入串流');
         };
 
         videoEl.addEventListener('error', onDirectError, { once: true });
-        videoEl.src = streamUrl;
+        videoEl.src = cleanUrl;
         videoEl.load();
         return 'native';
     }
@@ -2140,8 +2423,9 @@
             const attrHint = extractUrlFromAttrs(card, baseUrl);
             const imgHint = extractUrlFromAttrs(img, baseUrl);
             const savedHint = lookupSavedStream({ poster: realSrc, dataId: attrHint.dataId || imgHint.dataId });
+            const favCardFallback = isFavoritesPage() && /(?:twimg\.com|thumb|poster|cover|video)/i.test(realSrc);
 
-            if (siblingA || attrHint.source || attrHint.url || imgHint.source || imgHint.url || savedHint) {
+            if (siblingA || attrHint.source || attrHint.url || imgHint.source || imgHint.url || savedHint || favCardFallback) {
                 addTarget(card, siblingA, img, null);
             }
         });
@@ -2536,6 +2820,10 @@
 
     // ==================== 5. 列表卡片強化與原地有聲預覽（只預覽不算已看過） ====================
     function closeAllInlinePreviews(exceptContainer = null) {
+        if (!exceptContainer && hlsInstances.has('__inline_preview__')) {
+            try { hlsInstances.get('__inline_preview__').destroy(); } catch {}
+            hlsInstances.delete('__inline_preview__');
+        }
         document.querySelectorAll('.xp-inline-preview').forEach((box) => {
             if (exceptContainer && box.parentElement === exceptContainer) return;
             const parentCard = box.closest('.xp-card-wrap');
@@ -2558,7 +2846,7 @@
         wrap.className = 'xp-inline-preview';
         wrap.dataset.xpTrigger = triggerMode;
         wrap.innerHTML = `
-            <video playsinline webkit-playsinline referrerpolicy="no-referrer" preload="metadata" loop></video>
+            <video playsinline webkit-playsinline preload="metadata" loop></video>
             <div class="xp-inline-status">⏳ 載入預覽...</div>
             <div class="xp-inline-bar">
                 <input type="range" class="xp-inline-range" min="0" max="1000" value="0">
@@ -2645,18 +2933,18 @@
         if (!wrap.isConnected) return;
 
         if (!streamUrl) {
-            showInlineErr('⚠️ 無法解析串流');
+            showInlineErr(item.url ? '⚠️ 無法解析串流' : '⚠️ 未找到收藏影片網址');
             return;
         }
 
         const mode = await attachVideoSource(
             video,
             streamUrl,
-            null,
+            '__inline_preview__',
             playWithSound,
-            () => showInlineErr('⚠️ 串流無法播放')
+            (reason) => showInlineErr(`⚠️ ${reason || '串流無法播放'}`)
         );
-        if (mode !== 'hls') {
+        if (mode === 'native') {
             playWithSound(video);
         }
     }
@@ -2668,8 +2956,16 @@
         targets.forEach((t) => {
             const { card, anchor: a, img, video: vid, coverEl, mediaBox } = t;
 
-            if (card.dataset.xpEnhanced === '1') {
+            if (card.dataset.xpEnhanced === '1' && card.dataset.xpClickBound === '1') {
                 cleanCardOverlays(card, mediaBox, coverEl);
+                // 若先前尚未抓到網址，嘗試補抓一次（相容 SPA／收藏頁延遲渲染）
+                if (!card.dataset.xpUrl) {
+                    const lateInfo = extractCardInfo(t, location.href);
+                    if (lateInfo.url || lateInfo.source) {
+                        card.dataset.xpUrl = lateInfo.url || lateInfo.source;
+                        if (lateInfo.source && lateInfo.url) streamCache.set(lateInfo.url, lateInfo.source);
+                    }
+                }
                 if (card.dataset.xpOrientVerified !== '1') {
                     const realPoster = img ? getImgRealSrc(img, location.href) : '';
                     if (!card.dataset.xpOrient && img && img.complete && img.naturalWidth > 40 && !isPlaceholderImgUrl(img.currentSrc || img.src)) {
@@ -2698,7 +2994,7 @@
             }
 
             const info = extractCardInfo(t, location.href);
-            const canEnhancePlayback = Boolean(info.source || info.url);
+            const canEnhancePlayback = Boolean(info.source || info.url || (isFavoritesPage() && info.poster));
 
             card.dataset.xpEnhanced = '1';
             card.classList.add('xp-card-wrap');
@@ -2755,12 +3051,33 @@
                 enqueueVideoProbe({ card, info });
             }
 
-            if (!canEnhancePlayback) return;
+            if (!canEnhancePlayback || card.dataset.xpClickBound === '1') return;
+            card.dataset.xpClickBound = '1';
+
+            const getLatestInfo = () => {
+                const fresh = extractCardInfo(t, location.href);
+                return Object.assign({}, info, fresh, {
+                    url: fresh.url || card.dataset.xpUrl || info.url,
+                    poster: fresh.poster || card.dataset.xpPoster || info.poster,
+                    orient: card.dataset.xpOrient || fresh.orient || info.orient,
+                    isAi: card.dataset.xpAi === '1' || fresh.isAi || info.isAi,
+                    source: fresh.source || (fresh.url ? streamCache.get(fresh.url) : '') || (info.url ? streamCache.get(info.url) : '') || info.source
+                });
+            };
 
             const onCoverClick = (e) => {
-                // 點擊原本的收藏／愛心／刪除收藏按鈕時放行給原站
+                // 只放行卡片內「不含封面本身」的收藏／愛心／刪除小按鈕，避免把外層 .favorite 容器誤當按鈕導致封面點不動
                 const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart, [class*="remove"], [class*="delete"]');
-                if (clickedCtrl && !clickedCtrl.closest('.xp-inline-preview')) return;
+                if (
+                    clickedCtrl &&
+                    clickedCtrl !== card &&
+                    clickedCtrl !== mediaBox &&
+                    card.contains(clickedCtrl) &&
+                    !clickedCtrl.contains(coverEl) &&
+                    !clickedCtrl.closest('.xp-inline-preview')
+                ) {
+                    return;
+                }
 
                 if (e.target.closest('.xp-inline-status a')) {
                     e.stopPropagation();
@@ -2769,21 +3086,20 @@
 
                 e.preventDefault();
                 e.stopPropagation();
+                e.stopImmediatePropagation();
 
                 if (e.target.closest('.xp-inline-bar') || Date.now() - lastInlineScrubTs < 260) {
                     return;
                 }
 
+                const curInfo = getLatestInfo();
                 const activeWrap = mediaBox.querySelector('.xp-inline-preview');
                 if (!activeWrap) {
-                    openInlineCardPreview(card, mediaBox, info, 'click');
+                    // 第 1 下點擊封面任何地方：直接就地預覽
+                    openInlineCardPreview(card, mediaBox, curInfo, 'click');
                 } else {
-                    const startItem = Object.assign({}, info, {
-                        orient: card.dataset.xpOrient || info.orient,
-                        isAi: card.dataset.xpAi === '1' || info.isAi,
-                        source: (info.url ? streamCache.get(info.url) : '') || info.source
-                    });
-                    openFeedMode(startItem);
+                    // 第 2 下點擊（預覽中／預覽完再點一下）：進入抖音模式該部影片
+                    openFeedMode(curInfo);
                 }
             };
 
@@ -2799,7 +3115,7 @@
                 if (Date.now() - lastTouchTs < 800) return;
                 hoverTimer = setTimeout(() => {
                     if (!mediaBox.querySelector('.xp-inline-preview')) {
-                        openInlineCardPreview(card, mediaBox, info, 'hover');
+                        openInlineCardPreview(card, mediaBox, getLatestInfo(), 'hover');
                     }
                 }, 420);
             });
@@ -3391,7 +3707,7 @@
             slide.className = 'xp-feed-slide';
             slide.innerHTML = `
                 ${item.poster ? `<img class="xp-feed-poster" referrerpolicy="no-referrer" src="${item.poster}" alt="" />` : ''}
-                <video class="xp-feed-video" playsinline webkit-playsinline referrerpolicy="no-referrer" preload="metadata" loop></video>
+                <video class="xp-feed-video" playsinline webkit-playsinline preload="metadata" loop></video>
                 <div class="xp-feed-status">⏳ 正在載入影片...</div>
                 <div class="xp-feed-center-icon">▶</div>
             `;
@@ -3657,7 +3973,7 @@
                 if (!feedOpen || idx !== feedIndex) return;
 
                 if (!streamUrl) {
-                    showSlideError(slide, item, '⚠️ 無法解析此影片串流');
+                    showSlideError(slide, item, item.url ? '⚠️ 無法解析此影片串流' : '⚠️ 此收藏項目缺少影片網址');
                     return;
                 }
                 slide.dataset.loaded = '1';
@@ -3666,11 +3982,11 @@
                     streamUrl,
                     idx,
                     tryPlayVideo,
-                    () => {
-                        if (feedOpen && idx === feedIndex) showSlideError(slide, item, '⚠️ 串流無法播放');
+                    (reason) => {
+                        if (feedOpen && idx === feedIndex) showSlideError(slide, item, `⚠️ ${reason || '串流無法播放'}`);
                     }
                 );
-                if (mode !== 'hls') tryPlayVideo(video);
+                if (mode === 'native') tryPlayVideo(video);
             } else {
                 if (!checkOrientAndSkip(idx, video)) tryPlayVideo(video);
             }
@@ -4004,7 +4320,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.6.2</span>
+                <span>⚡ Xpink 增強 v1.6.3</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -4118,6 +4434,7 @@
     injectStyles();
     applyRootFlags();
     installAdHooks();
+    installApiSniffer();
 
     function checkBottomAndLoad() {
         if (!cfg.infiniteScroll || infLoading || infDone || !infNextUrl || feedOpen) return;
