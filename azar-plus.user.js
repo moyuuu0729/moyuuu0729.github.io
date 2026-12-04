@@ -1,23 +1,35 @@
 // ==UserScript==
-// @name         Azar 純淨視訊與效能優化助手
+// @name         Azar 純淨視訊、效能優化與 AI 性別濾男助手
 // @namespace    https://azarlive.com/
-// @version      1.5.0
-// @description  縮小時僅顯示各功能符號、拉開顯示按鈕名稱；設定面板採四大分類分頁，安全隱藏原版介面並保留雙方鏡頭，內建網站流暢度優化、一鍵切鏡頭、跳過下一個與取消配對
+// @version      1.6.0
+// @description  本地 AI 偵測對方頭像與視訊鏡頭判斷性別，是男生自動跳過；設定五大分類分頁、縮小時只顯示功能符號、安全隱藏原介面保留雙方鏡頭並優化網站流暢度
 // @match        https://azarlive.com/*
 // @run-at       document-start
-// @grant        none
+// @require      https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      cdn.jsdelivr.net
+// @connect      unpkg.com
+// @connect      *
 // ==/UserScript==
 
 (function () {
     'use strict';
 
-    // 保存原生計時與時間 API（腳本自身 UI 使用原生函式）
-    const origSetTimeout = window.setTimeout.bind(window);
-    const origClearTimeout = window.clearTimeout.bind(window);
-    const origSetInterval = window.setInterval.bind(window);
-    const origClearInterval = window.clearInterval.bind(window);
-    const origPerfNow = performance.now.bind(performance);
-    const origDateNow = Date.now.bind(Date);
+    const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+    // 保存原生計時與時間 API（腳本自身 UI 與 AI 排程使用原生函式，不受加速影響）
+    const origSetTimeout = pageWin.setTimeout.bind(pageWin);
+    const origClearTimeout = pageWin.clearTimeout.bind(pageWin);
+    const origSetInterval = pageWin.setInterval.bind(pageWin);
+    const origClearInterval = pageWin.clearInterval.bind(pageWin);
+    const origPerfNow = pageWin.performance.now.bind(pageWin.performance);
+    const origDateNow = pageWin.Date.now.bind(pageWin.Date);
+
+    const MODEL_CDN_LIST = [
+        'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model',
+        'https://unpkg.com/@vladmandic/face-api/model',
+    ];
 
     const STORAGE_KEYS = {
         CAM_ID: 'azar_helper_cam_id',
@@ -33,9 +45,15 @@
         CLEAN_VIDEO_ONLY: 'azar_helper_clean_video_only',
         MINIMIZED: 'azar_helper_minimized',
         ACTIVE_TAB: 'azar_helper_active_tab',
+        AI_ENABLED: 'azar_helper_ai_enabled',
+        AI_VIDEO: 'azar_helper_ai_video',
+        AI_AVATAR: 'azar_helper_ai_avatar',
+        AI_THRESHOLD: 'azar_helper_ai_threshold',
+        AI_STREAK: 'azar_helper_ai_streak',
+        AI_INTERVAL: 'azar_helper_ai_interval',
     };
 
-    const VALID_TABS = ['cam', 'ui', 'bind', 'cool'];
+    const VALID_TABS = ['cam', 'ai', 'ui', 'bind', 'cool'];
 
     const CAM_QUALITY_PRESETS = {
         smooth: { width: { ideal: 640, max: 640 }, height: { ideal: 480, max: 480 }, frameRate: { ideal: 20, max: 20 } },
@@ -59,10 +77,30 @@
         cleanOnlyInVideo: localStorage.getItem(STORAGE_KEYS.CLEAN_VIDEO_ONLY) !== 'false',
         minimized: localStorage.getItem(STORAGE_KEYS.MINIMIZED) !== 'false',
         activeTab: VALID_TABS.includes(savedTab) ? savedTab : 'cam',
+
+        // AI 性別偵測設定與狀態
+        aiEnabled: localStorage.getItem(STORAGE_KEYS.AI_ENABLED) === 'true',
+        aiDetectVideo: localStorage.getItem(STORAGE_KEYS.AI_VIDEO) !== 'false',
+        aiDetectAvatar: localStorage.getItem(STORAGE_KEYS.AI_AVATAR) !== 'false',
+        aiThreshold: Number(localStorage.getItem(STORAGE_KEYS.AI_THRESHOLD)) || 0.75,
+        aiRequiredStreak: Number(localStorage.getItem(STORAGE_KEYS.AI_STREAK)) || 2,
+        aiIntervalMs: Number(localStorage.getItem(STORAGE_KEYS.AI_INTERVAL)) || 1000,
+        aiModelState: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
+        aiBusy: false,
+        aiMaleStreak: 0,
+        aiLastPartnerKey: '',
+        aiLastSkipAt: 0,
+        aiLastStatusText: '尚未啟動',
+        aiLoopTimer: null,
+        lobbyImageSrcs: new Set(),
+        checkedAvatars: new Map(),
+
         perfOffsetMs: 0,
         dateOffsetMs: 0,
         peerConnections: new Set(),
         localStreams: new Set(),
+        localTrackIds: new Set(),
+        remoteTrackIds: new Set(),
         pendingCooldownTimers: new Map(),
         switching: false,
         pickingTarget: null, // 'skip' | 'cancel' | null
@@ -70,7 +108,7 @@
     };
 
     // ==================== 1. 低負載冷卻計時器加速 ====================
-    window.setTimeout = function (callback, delay, ...args) {
+    pageWin.setTimeout = function (callback, delay, ...args) {
         const ms = Number(delay) || 0;
         const isCooldownRange = ms >= 900 && ms <= 12000 && typeof callback === 'function';
         const effectiveDelay =
@@ -85,25 +123,25 @@
         let timerId;
         const wrapped = () => {
             state.pendingCooldownTimers.delete(timerId);
-            callback.apply(window, args);
+            callback.apply(pageWin, args);
         };
         timerId = origSetTimeout(wrapped, effectiveDelay);
         state.pendingCooldownTimers.set(timerId, () => {
             origClearTimeout(timerId);
             state.pendingCooldownTimers.delete(timerId);
             try {
-                callback.apply(window, args);
+                callback.apply(pageWin, args);
             } catch (_) {}
         });
         return timerId;
     };
 
-    window.clearTimeout = function (id) {
+    pageWin.clearTimeout = function (id) {
         state.pendingCooldownTimers.delete(id);
         return origClearTimeout(id);
     };
 
-    window.setInterval = function (callback, delay, ...args) {
+    pageWin.setInterval = function (callback, delay, ...args) {
         const ms = Number(delay) || 0;
         const isOneSecTick = ms >= 950 && ms <= 3000;
         const effectiveDelay =
@@ -113,15 +151,15 @@
         return origSetInterval(callback, effectiveDelay, ...args);
     };
 
-    window.clearInterval = function (id) {
+    pageWin.clearInterval = function (id) {
         return origClearInterval(id);
     };
 
-    performance.now = function () {
+    pageWin.performance.now = function () {
         return origPerfNow() + state.perfOffsetMs;
     };
 
-    Date.now = function () {
+    pageWin.Date.now = function () {
         return state.warpDateNow ? origDateNow() + state.dateOffsetMs : origDateNow();
     };
 
@@ -153,18 +191,19 @@
     // ==================== 2. 觸發原站「跳過下一個」與「取消配對」 ====================
     function clickElementRobust(btn) {
         if (!btn) return false;
-        const wasDisabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true';
-        unlockElement(btn);
+        const rawBtn = btn.wrappedJSObject || btn;
+        const wasDisabled = rawBtn.disabled || rawBtn.getAttribute('aria-disabled') === 'true';
+        unlockElement(rawBtn);
 
         try {
-            btn.click();
+            rawBtn.click();
         } catch (_) {}
 
         if (wasDisabled) {
-            const reactPropsKey = Object.keys(btn).find((k) => k.startsWith('__reactProps$'));
-            if (reactPropsKey && typeof btn[reactPropsKey]?.onClick === 'function') {
+            const reactPropsKey = Object.keys(rawBtn).find((k) => k.startsWith('__reactProps$'));
+            if (reactPropsKey && typeof rawBtn[reactPropsKey]?.onClick === 'function') {
                 try {
-                    btn[reactPropsKey].onClick(new MouseEvent('click', { bubbles: true }));
+                    rawBtn[reactPropsKey].onClick(new MouseEvent('click', { bubbles: true }));
                 } catch (_) {}
             }
         }
@@ -197,7 +236,7 @@
         return null;
     }
 
-    function triggerSkipNext() {
+    function triggerSkipNext(customToastMsg = '') {
         flushCooldown(true);
 
         const skipKeywords = ['next', 'skip', '下一個', '下一位', '跳過', '換人', '換下'];
@@ -205,16 +244,17 @@
 
         if (btn) {
             clickElementRobust(btn);
-            showToast('⏭️ 已清冷卻並觸發「下一個」');
-            return;
+            showToast(customToastMsg || '⏭️ 已清冷卻並觸發「下一個」');
+            return true;
         }
 
         try {
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
+            pageWin.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, bubbles: true }));
         } catch (_) {}
 
         showToast('⚠️ 找不到跳過鈕，請到 ⚙️ → 🎯 按鈕 綁定', 3000);
+        return false;
     }
 
     function triggerCancelMatch() {
@@ -233,7 +273,7 @@
         showToast('⚠️ 找不到取消鈕，請到 ⚙️ → 🎯 按鈕 綁定', 3000);
     }
 
-    // ==================== 3. 零卡頓純淨介面（保留雙方視訊）與網站效能優化 ====================
+    // ==================== 3. 純淨介面（保留雙方視訊）與網站效能優化 ====================
     function hasActiveLocalStream() {
         for (const stream of state.localStreams) {
             if (stream.getTracks().some((t) => t.readyState === 'live')) return true;
@@ -253,20 +293,42 @@
         return false;
     }
 
+    function isInVideoSession() {
+        const videos = document.getElementsByTagName('video');
+        for (let i = 0; i < videos.length; i++) {
+            const v = videos[i];
+            if (!v.closest('#azar-helper-root') && v.srcObject) return true;
+        }
+        return hasActiveLocalStream() || hasActivePeerConnection();
+    }
+
     function applyPerfMode() {
         if (!document.body) return;
         document.body.classList.toggle('azar-perf-mode', state.perfMode);
     }
 
+    function snapshotLobbyImages() {
+        const imgs = document.getElementsByTagName('img');
+        for (let i = 0; i < imgs.length; i++) {
+            const src = imgs[i].currentSrc || imgs[i].src;
+            if (src) state.lobbyImageSrcs.add(src);
+        }
+    }
+
     function syncCleanUiMode() {
         if (!document.body) return;
+
+        const inVideoSession = isInVideoSession();
+        if (!inVideoSession) {
+            // 在首頁／大廳時記錄既有圖片，避免 AI 誤掃站內圖示或自己的頭像
+            snapshotLobbyImages();
+        }
 
         if (!state.cleanUiEnabled || state.pickingTarget) {
             document.body.classList.remove('azar-clean-active');
             return;
         }
 
-        let hasLiveStreamVideo = false;
         let hasVisibleMedia = false;
 
         const videos = document.getElementsByTagName('video');
@@ -274,7 +336,6 @@
             const v = videos[i];
             if (v.closest('#azar-helper-root')) continue;
             if (v.srcObject) {
-                hasLiveStreamVideo = true;
                 hasVisibleMedia = true;
             } else {
                 const rect = v.getBoundingClientRect();
@@ -308,24 +369,30 @@
             }
         }
 
-        const inVideoSession =
-            hasLiveStreamVideo ||
-            hasActiveLocalStream() ||
-            hasActivePeerConnection();
-
         const shouldHide =
             hasVisibleMedia && (!state.cleanOnlyInVideo || inVideoSession);
 
         document.body.classList.toggle('azar-clean-active', shouldHide);
     }
 
-    // ==================== 4. 攔截 WebRTC 與攝影機（含畫質節流優化） ====================
-    const OrigRTCPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+    // ==================== 4. 攔截 WebRTC 與攝影機（追蹤本地／遠端視訊軌） ====================
+    const OrigRTCPeerConnection = pageWin.RTCPeerConnection || pageWin.webkitRTCPeerConnection;
     if (OrigRTCPeerConnection) {
         const WrappedPC = function (...args) {
             const pc = new OrigRTCPeerConnection(...args);
             state.peerConnections.add(pc);
             origSetTimeout(syncCleanUiMode, 150);
+
+            pc.addEventListener('track', (ev) => {
+                if (ev.track && ev.track.kind === 'video') {
+                    const tid = ev.track.id;
+                    state.remoteTrackIds.add(tid);
+                    ev.track.addEventListener('ended', () => {
+                        state.remoteTrackIds.delete(tid);
+                    });
+                }
+            });
+
             pc.addEventListener('connectionstatechange', () => {
                 if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
                     state.peerConnections.delete(pc);
@@ -336,7 +403,7 @@
         };
         WrappedPC.prototype = OrigRTCPeerConnection.prototype;
         Object.setPrototypeOf(WrappedPC, OrigRTCPeerConnection);
-        window.RTCPeerConnection = WrappedPC;
+        pageWin.RTCPeerConnection = WrappedPC;
     }
 
     function applyQualityConstraint(videoObj) {
@@ -350,11 +417,21 @@
         };
     }
 
-    let origGetUserMedia = null;
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    function registerLocalStream(stream) {
+        if (!stream) return;
+        const vTracks = stream.getVideoTracks();
+        if (vTracks.length > 0) {
+            state.localStreams.add(stream);
+            vTracks.forEach((t) => state.localTrackIds.add(t.id));
+            origSetTimeout(syncCleanUiMode, 150);
+        }
+    }
 
-        navigator.mediaDevices.getUserMedia = async function (constraints) {
+    let origGetUserMedia = null;
+    if (pageWin.navigator?.mediaDevices?.getUserMedia) {
+        origGetUserMedia = pageWin.navigator.mediaDevices.getUserMedia.bind(pageWin.navigator.mediaDevices);
+
+        pageWin.navigator.mediaDevices.getUserMedia = async function (constraints) {
             const modified = constraints ? { ...constraints } : {};
             if (modified.video) {
                 let videoConstraint =
@@ -372,18 +449,12 @@
 
             try {
                 const stream = await origGetUserMedia(modified);
-                if (stream.getVideoTracks().length > 0) {
-                    state.localStreams.add(stream);
-                    origSetTimeout(syncCleanUiMode, 150);
-                }
+                registerLocalStream(stream);
                 return stream;
             } catch (err) {
                 console.warn('[AzarHelper] 自訂鏡頭參數套用失敗，退回預設:', err);
                 const fallback = await origGetUserMedia(constraints);
-                if (fallback.getVideoTracks().length > 0) {
-                    state.localStreams.add(fallback);
-                    origSetTimeout(syncCleanUiMode, 150);
-                }
+                registerLocalStream(fallback);
                 return fallback;
             }
         };
@@ -415,6 +486,7 @@
     }
 
     async function applyVideoTrack(newVideoTrack) {
+        state.localTrackIds.add(newVideoTrack.id);
         let replacedCount = 0;
 
         for (const pc of state.peerConnections) {
@@ -445,7 +517,9 @@
                     } catch (_) {}
                 }
             });
-            stream.addTrack(newVideoTrack.clone());
+            const cloned = newVideoTrack.clone();
+            state.localTrackIds.add(cloned.id);
+            stream.addTrack(cloned);
         }
 
         origSetTimeout(syncCleanUiMode, 120);
@@ -475,14 +549,14 @@
     }
 
     async function cycleNextCamera() {
-        if (!origGetUserMedia || !navigator.mediaDevices?.enumerateDevices) {
+        if (!origGetUserMedia || !pageWin.navigator?.mediaDevices?.enumerateDevices) {
             showToast('⚠️ 瀏覽器不支援鏡頭切換');
             return;
         }
         if (state.switching) return;
 
         try {
-            const devices = await navigator.mediaDevices.enumerateDevices();
+            const devices = await pageWin.navigator.mediaDevices.enumerateDevices();
             const cams = devices.filter((d) => d.kind === 'videoinput');
 
             if (cams.length >= 2) {
@@ -529,7 +603,344 @@
         }
     }
 
-    // ==================== 5. 點選畫面綁定原站按鈕（跳過／取消配對） ====================
+    // ==================== 5. 本地 AI 性別偵測引擎（視訊鏡頭 ＋ 對方頭像） ====================
+    let aiCaptureCanvas = null;
+    let aiCaptureCtx = null;
+
+    function getCaptureCanvas(w, h) {
+        if (!aiCaptureCanvas) {
+            aiCaptureCanvas = document.createElement('canvas');
+            aiCaptureCtx = aiCaptureCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        if (aiCaptureCanvas.width !== w) aiCaptureCanvas.width = w;
+        if (aiCaptureCanvas.height !== h) aiCaptureCanvas.height = h;
+        return { canvas: aiCaptureCanvas, ctx: aiCaptureCtx };
+    }
+
+    // 使用 GM_xmlhttpRequest 包裝成標準 Response，繞過網站 CSP 與 CORS
+    function gmFetch(input) {
+        const url = typeof input === 'string' ? input : input.url;
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            return fetch(url);
+        }
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url,
+                responseType: 'arraybuffer',
+                timeout: 20000,
+                onload: (res) => {
+                    const status = res.status || 200;
+                    resolve(
+                        new Response(res.response, {
+                            status,
+                            statusText: res.statusText || '',
+                        })
+                    );
+                },
+                onerror: () => reject(new Error('GM_xmlhttpRequest 網路錯誤')),
+                ontimeout: () => reject(new Error('模型下載逾時')),
+            });
+        });
+    }
+
+    function loadCrossOriginImageToCanvas(url) {
+        return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                reject(new Error('缺少 GM_xmlhttpRequest 權限'));
+                return;
+            }
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url,
+                responseType: 'blob',
+                timeout: 8000,
+                onload: (res) => {
+                    if (res.status < 200 || res.status >= 300 || !res.response) {
+                        reject(new Error('頭像下載失敗'));
+                        return;
+                    }
+                    const blobUrl = URL.createObjectURL(res.response);
+                    const img = new Image();
+                    img.onload = () => {
+                        const maxDim = 240;
+                        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                        const w = Math.max(32, Math.round((img.naturalWidth || 160) * scale));
+                        const h = Math.max(32, Math.round((img.naturalHeight || 160) * scale));
+                        const { canvas, ctx } = getCaptureCanvas(w, h);
+                        ctx.drawImage(img, 0, 0, w, h);
+                        URL.revokeObjectURL(blobUrl);
+                        resolve(canvas);
+                    };
+                    img.onerror = () => {
+                        URL.revokeObjectURL(blobUrl);
+                        reject(new Error('頭像解碼失敗'));
+                    };
+                    img.src = blobUrl;
+                },
+                onerror: () => reject(new Error('頭像抓取失敗')),
+                ontimeout: () => reject(new Error('頭像抓取逾時')),
+            });
+        });
+    }
+
+    function updateAiStatusUI(text) {
+        state.aiLastStatusText = text;
+        const el = document.getElementById('azar-ai-status');
+        if (el) el.textContent = text;
+    }
+
+    async function ensureAiModelsLoaded(forceRetry = false) {
+        if (typeof faceapi === 'undefined') {
+            state.aiModelState = 'error';
+            updateAiStatusUI('⚠️ face-api.js 未載入（請確認 Tampermonkey 網路權限）');
+            return false;
+        }
+        if (state.aiModelState === 'ready' && !forceRetry) return true;
+        if (state.aiModelState === 'loading') return false;
+
+        state.aiModelState = 'loading';
+        updateAiStatusUI('⏳ 首次下載輕量 AI 模型中（約 600KB）...');
+
+        try {
+            if (faceapi.env && typeof faceapi.env.monkeyPatch === 'function') {
+                faceapi.env.monkeyPatch({ fetch: gmFetch });
+            }
+
+            let loaded = false;
+            let lastErr = null;
+            for (const baseUrl of MODEL_CDN_LIST) {
+                try {
+                    await Promise.all([
+                        faceapi.nets.tinyFaceDetector.loadFromUri(baseUrl),
+                        faceapi.nets.ageGenderNet.loadFromUri(baseUrl),
+                    ]);
+                    loaded = true;
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                    console.warn('[AzarHelper] 模型來源失敗，嘗試備援 CDN:', baseUrl, err);
+                }
+            }
+
+            if (!loaded) throw lastErr || new Error('所有模型 CDN 均無法連線');
+
+            state.aiModelState = 'ready';
+            updateAiStatusUI('✅ AI 模型就緒，進入配對後自動偵測');
+            return true;
+        } catch (err) {
+            state.aiModelState = 'error';
+            console.error('[AzarHelper] AI 模型載入失敗:', err);
+            updateAiStatusUI(`⚠️ 模型載入失敗：${err.message || '請點重試'}`);
+            return false;
+        }
+    }
+
+    function isLocalVideoElement(video) {
+        const stream = video.srcObject;
+        if (!stream || typeof stream.getVideoTracks !== 'function') return false;
+        if (state.localStreams.has(stream)) return true;
+        const tracks = stream.getVideoTracks();
+        return tracks.some((t) => state.localTrackIds.has(t.id));
+    }
+
+    function findRemoteVideoElement() {
+        const videos = document.getElementsByTagName('video');
+        let bestCandidate = null;
+        let bestScore = -1;
+
+        for (let i = 0; i < videos.length; i++) {
+            const v = videos[i];
+            if (v.closest('#azar-helper-root')) continue;
+            if (v.readyState < 2 || v.videoWidth < 64 || v.videoHeight < 64) continue;
+            if (isLocalVideoElement(v)) continue;
+
+            const stream = v.srcObject;
+            const tracks = stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+            const isExplicitRemote = tracks.some((t) => state.remoteTrackIds.has(t.id));
+            const rect = v.getBoundingClientRect();
+            const area = rect.width * rect.height;
+
+            // 優先選擇明確來自 WebRTC 遠端軌道的視訊，其次依畫面面積最大者判斷
+            const score = (isExplicitRemote ? 1e9 : 0) + (stream ? 1e7 : 0) + area;
+            if (score > bestScore) {
+                bestScore = score;
+                bestCandidate = v;
+            }
+        }
+        return bestCandidate;
+    }
+
+    function findPartnerAvatarImage() {
+        const imgs = document.getElementsByTagName('img');
+        let bestImg = null;
+        let bestArea = 0;
+
+        for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
+            if (img.closest('#azar-helper-root')) continue;
+            if (!img.complete || img.naturalWidth < 48 || img.naturalHeight < 48) continue;
+
+            const src = img.currentSrc || img.src;
+            if (!src || src.startsWith('data:image/svg') || /\.svg(\?|$)/i.test(src)) continue;
+            if (state.lobbyImageSrcs.has(src)) continue;
+            if (state.checkedAvatars.has(src)) continue;
+
+            const rect = img.getBoundingClientRect();
+            if (rect.width < 36 || rect.height < 36 || rect.width > 420 || rect.height > 420) continue;
+
+            // 過濾極度細長的橫幅圖，頭像比例通常接近正方形或直向
+            const ratio = rect.width / rect.height;
+            if (ratio < 0.5 || ratio > 2.0) continue;
+
+            const area = rect.width * rect.height;
+            if (area > bestArea) {
+                bestArea = area;
+                bestImg = img;
+            }
+        }
+        return bestImg;
+    }
+
+    async function runGenderInferenceOnCanvas(canvas) {
+        const options = new faceapi.TinyFaceDetectorOptions({
+            inputSize: 160,
+            scoreThreshold: 0.42,
+        });
+        const result = await faceapi.detectSingleFace(canvas, options).withAgeAndGender();
+        if (!result) return null;
+        return {
+            gender: result.gender, // 'male' | 'female'
+            prob: Number(result.genderProbability || 0),
+        };
+    }
+
+    function handleAiDetectionResult(res, sourceLabel, isStaticAvatar) {
+        const pct = Math.round(res.prob * 100);
+        const now = origDateNow();
+
+        if (res.gender === 'female') {
+            state.aiMaleStreak = 0;
+            updateAiStatusUI(`✅ ${sourceLabel}：女生 (${pct}%) → 保留通話`);
+            return;
+        }
+
+        if (res.gender === 'male') {
+            if (res.prob < state.aiThreshold) {
+                updateAiStatusUI(`🤔 ${sourceLabel}：疑似男生 (${pct}% < 門檻 ${Math.round(state.aiThreshold * 100)}%)`);
+                return;
+            }
+
+            if (isStaticAvatar) {
+                updateAiStatusUI(`🚫 ${sourceLabel}：男生 (${pct}%) → 自動跳過`);
+                if (now - state.aiLastSkipAt >= 3500) {
+                    state.aiLastSkipAt = now;
+                    state.aiMaleStreak = 0;
+                    triggerSkipNext(`🤖 頭像偵測為男生 (${pct}%) → 自動跳過`);
+                }
+                return;
+            }
+
+            state.aiMaleStreak += 1;
+            if (state.aiMaleStreak >= state.aiRequiredStreak) {
+                updateAiStatusUI(`🚫 ${sourceLabel}：男生 (${pct}%) → 已自動跳過`);
+                if (now - state.aiLastSkipAt >= 3500) {
+                    state.aiLastSkipAt = now;
+                    state.aiMaleStreak = 0;
+                    triggerSkipNext(`🤖 視訊偵測為男生 (${pct}%) → 自動跳過`);
+                }
+            } else {
+                updateAiStatusUI(`⚠️ ${sourceLabel}：男生 (${pct}%) 確認中 (${state.aiMaleStreak}/${state.aiRequiredStreak})`);
+            }
+        }
+    }
+
+    async function runAiScanTick() {
+        if (!state.aiEnabled || state.aiBusy || state.pickingTarget) return;
+        if (state.aiModelState !== 'ready') return;
+
+        // 剛觸發完自動跳過後冷卻 3.5 秒，避免連續誤跳下一位
+        if (origDateNow() - state.aiLastSkipAt < 3500) return;
+
+        if (!isInVideoSession()) {
+            state.aiMaleStreak = 0;
+            state.aiLastPartnerKey = '';
+            return;
+        }
+
+        state.aiBusy = true;
+        try {
+            // 1. 優先偵測對方視訊畫面
+            const remoteVideo = state.aiDetectVideo ? findRemoteVideoElement() : null;
+            if (remoteVideo) {
+                const trackId =
+                    remoteVideo.srcObject?.getVideoTracks?.()[0]?.id ||
+                    `${remoteVideo.videoWidth}x${remoteVideo.videoHeight}`;
+
+                if (trackId !== state.aiLastPartnerKey) {
+                    state.aiLastPartnerKey = trackId;
+                    state.aiMaleStreak = 0;
+                }
+
+                const maxW = 240;
+                const scale = Math.min(1, maxW / remoteVideo.videoWidth);
+                const w = Math.max(64, Math.round(remoteVideo.videoWidth * scale));
+                const h = Math.max(64, Math.round(remoteVideo.videoHeight * scale));
+                const { canvas, ctx } = getCaptureCanvas(w, h);
+                ctx.drawImage(remoteVideo, 0, 0, w, h);
+
+                const res = await runGenderInferenceOnCanvas(canvas);
+                if (res) {
+                    handleAiDetectionResult(res, '視訊', false);
+                    return;
+                }
+                updateAiStatusUI('👀 視訊偵測中（畫面尚未拍到清晰人臉）');
+            }
+
+            // 2. 若對方視訊尚未拍到臉或仍在配對，改掃描對方頭像圖片
+            if (state.aiDetectAvatar) {
+                const avatarImg = findPartnerAvatarImage();
+                if (avatarImg) {
+                    const src = avatarImg.currentSrc || avatarImg.src;
+                    // 避免記憶體累積過大
+                    if (state.checkedAvatars.size > 120) state.checkedAvatars.clear();
+                    state.checkedAvatars.set(src, 'checked');
+
+                    try {
+                        const avatarCanvas = await loadCrossOriginImageToCanvas(src);
+                        const res = await runGenderInferenceOnCanvas(avatarCanvas);
+                        if (res) {
+                            handleAiDetectionResult(res, '頭像', true);
+                        }
+                    } catch (_) {}
+                }
+            }
+        } catch (err) {
+            console.warn('[AzarHelper] AI 掃描異常:', err);
+        } finally {
+            state.aiBusy = false;
+        }
+    }
+
+    function restartAiLoop() {
+        if (state.aiLoopTimer) {
+            origClearInterval(state.aiLoopTimer);
+            state.aiLoopTimer = null;
+        }
+        if (!state.aiEnabled) {
+            state.aiMaleStreak = 0;
+            updateAiStatusUI('已暫停 AI 偵測');
+            return;
+        }
+
+        ensureAiModelsLoaded(false).then((ok) => {
+            if (ok && state.aiEnabled && !state.aiLoopTimer) {
+                state.aiLoopTimer = origSetInterval(runAiScanTick, state.aiIntervalMs);
+            }
+        });
+    }
+
+    // ==================== 6. 點選畫面綁定原站按鈕（跳過／取消配對） ====================
     function buildUniqueSelector(el) {
         if (!el || el.nodeType !== 1) return '';
         if (el.id) return `#${CSS.escape(el.id)}`;
@@ -604,7 +1015,7 @@
         window.addEventListener('click', onPick, true);
     }
 
-    // ==================== 6. 工具列與分類分頁設定面板 ====================
+    // ==================== 7. 工具列與五大分類分頁設定面板 ====================
     let toastTimer = null;
     function showToast(msg, duration = 2200) {
         const el = document.getElementById('azar-toast');
@@ -617,10 +1028,10 @@
 
     async function syncCameraSelect() {
         const select = document.getElementById('azar-cam-select');
-        if (!select || !navigator.mediaDevices?.enumerateDevices) return;
+        if (!select || !pageWin.navigator?.mediaDevices?.enumerateDevices) return;
 
         try {
-            const devices = await navigator.mediaDevices.enumerateDevices();
+            const devices = await pageWin.navigator.mediaDevices.enumerateDevices();
             const cams = devices.filter((d) => d.kind === 'videoinput');
             select.innerHTML = '';
 
@@ -685,9 +1096,17 @@
             dockBtn.title = state.cleanUiEnabled ? '目前隱藏原介面（點擊恢復）' : '點擊隱藏原版視訊介面';
         }
         const checkbox = document.getElementById('azar-clean-toggle');
-        if (checkbox) {
-            checkbox.checked = state.cleanUiEnabled;
+        if (checkbox) checkbox.checked = state.cleanUiEnabled;
+    }
+
+    function updateAiControls() {
+        const dockBtn = document.getElementById('azar-btn-ai');
+        if (dockBtn) {
+            dockBtn.classList.toggle('active', state.aiEnabled);
+            dockBtn.title = state.aiEnabled ? 'AI 濾男偵測中（點擊關閉）' : '點擊開啟 AI 偵測（男生自動跳過）';
         }
+        const checkbox = document.getElementById('azar-ai-toggle');
+        if (checkbox) checkbox.checked = state.aiEnabled;
     }
 
     function switchSettingsTab(tabKey) {
@@ -720,7 +1139,7 @@
             const dock = document.getElementById('azar-dock');
             if (dock) {
                 const rect = dock.getBoundingClientRect();
-                const showAbove = rect.bottom + 300 > window.innerHeight && rect.top > 220;
+                const showAbove = rect.bottom + 320 > window.innerHeight && rect.top > 220;
                 panel.style.top = showAbove ? 'auto' : `${Math.min(window.innerHeight - 120, rect.bottom + 8)}px`;
                 panel.style.bottom = showAbove ? `${window.innerHeight - rect.top + 8}px` : 'auto';
             }
@@ -885,7 +1304,7 @@
                 transition: padding 0.18s ease, transform 0.1s ease;
             }
             #azar-dock.minimized .az-dock-btn {
-                padding: 0 7px;
+                padding: 0 6px;
             }
             .az-dock-btn:active {
                 transform: scale(0.94);
@@ -915,6 +1334,16 @@
                 background: linear-gradient(135deg, #22c55e, #14b8a6);
                 color: #052e16;
             }
+            #azar-btn-ai {
+                background: rgba(255, 255, 255, 0.08);
+                color: #d1d5db;
+                border-color: rgba(255, 255, 255, 0.16);
+            }
+            #azar-btn-ai.active {
+                background: rgba(168, 85, 247, 0.28);
+                color: #e9d5ff;
+                border-color: rgba(192, 132, 252, 0.72);
+            }
             #azar-btn-skip {
                 background: rgba(56, 189, 248, 0.22);
                 color: #7dd3fc;
@@ -941,13 +1370,13 @@
                 border-color: rgba(255, 255, 255, 0.16);
             }
 
-            /* 分類分頁設定面板 */
+            /* 五大分類分頁設定面板 */
             #azar-settings-panel {
                 position: fixed;
                 top: 64px;
                 right: 14px;
                 z-index: 2147483647;
-                width: min(312px, calc(100vw - 20px));
+                width: min(320px, calc(100vw - 20px));
                 max-height: calc(100vh - 90px);
                 display: none;
                 flex-direction: column;
@@ -980,23 +1409,30 @@
             }
             .az-tabs {
                 display: grid;
-                grid-template-columns: repeat(4, 1fr);
+                grid-template-columns: repeat(5, 1fr);
                 gap: 4px;
                 padding: 0 10px 10px;
                 border-bottom: 1px solid rgba(255, 255, 255, 0.08);
             }
             .az-tab {
-                padding: 6px 4px;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 2px;
+                padding: 5px 2px;
                 border-radius: 9px;
                 border: 1px solid rgba(255, 255, 255, 0.1);
                 background: rgba(255, 255, 255, 0.04);
                 color: #9ca3af;
-                font-size: 11.5px;
+                font-size: 10.5px;
                 font-weight: 700;
                 cursor: pointer;
-                text-align: center;
                 white-space: nowrap;
-                transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+            }
+            .az-tab-ico {
+                font-size: 14px;
+                line-height: 1.1;
             }
             .az-tab.active {
                 background: rgba(34, 197, 94, 0.22);
@@ -1061,6 +1497,12 @@
                 border-color: rgba(250, 204, 21, 0.45);
                 color: #fde047;
             }
+            .az-btn-ai {
+                width: 100%;
+                background: rgba(168, 85, 247, 0.22);
+                border-color: rgba(192, 132, 252, 0.55);
+                color: #f3e8ff;
+            }
             .az-check {
                 display: flex;
                 align-items: flex-start;
@@ -1075,6 +1517,16 @@
                 font-size: 11px;
                 color: #9ca3af;
                 line-height: 1.45;
+            }
+            .az-status-box {
+                padding: 8px 10px;
+                border-radius: 9px;
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                font-size: 11.5px;
+                color: #e5e7eb;
+                line-height: 1.45;
+                word-break: break-word;
             }
             .az-kbd-box {
                 padding: 7px 9px;
@@ -1119,6 +1571,9 @@
                 <button id="azar-btn-cam" class="az-dock-btn" type="button" title="切換鏡頭">
                     <span class="az-ico">🔄</span><span class="az-txt">切鏡頭</span>
                 </button>
+                <button id="azar-btn-ai" class="az-dock-btn" type="button" title="AI 偵測性別（男生自動跳過）">
+                    <span class="az-ico">🤖</span><span class="az-txt">AI濾男</span>
+                </button>
                 <button id="azar-btn-skip" class="az-dock-btn" type="button" title="清冷卻並跳過下一個 (Alt+S)">
                     <span class="az-ico">⏭️</span><span class="az-txt">下一個</span>
                 </button>
@@ -1135,15 +1590,16 @@
 
             <div id="azar-settings-panel">
                 <div class="az-head">
-                    <span>Azar 助手設定 v1.5.0</span>
+                    <span>Azar 助手設定 v1.6.0</span>
                     <button id="azar-close-settings" class="az-close" type="button">✕</button>
                 </div>
 
                 <div class="az-tabs" role="tablist">
-                    <button class="az-tab" type="button" role="tab" data-tab="cam">📷 鏡頭</button>
-                    <button class="az-tab" type="button" role="tab" data-tab="ui">👁️ 介面</button>
-                    <button class="az-tab" type="button" role="tab" data-tab="bind">🎯 按鈕</button>
-                    <button class="az-tab" type="button" role="tab" data-tab="cool">⚡ 冷卻</button>
+                    <button class="az-tab" type="button" role="tab" data-tab="cam"><span class="az-tab-ico">📷</span><span>鏡頭</span></button>
+                    <button class="az-tab" type="button" role="tab" data-tab="ai"><span class="az-tab-ico">🤖</span><span>AI</span></button>
+                    <button class="az-tab" type="button" role="tab" data-tab="ui"><span class="az-tab-ico">👁️</span><span>介面</span></button>
+                    <button class="az-tab" type="button" role="tab" data-tab="bind"><span class="az-tab-ico">🎯</span><span>按鈕</span></button>
+                    <button class="az-tab" type="button" role="tab" data-tab="cool"><span class="az-tab-ico">⚡</span><span>冷卻</span></button>
                 </div>
 
                 <div class="az-tab-body">
@@ -1168,7 +1624,67 @@
                         </div>
                     </div>
 
-                    <!-- 分頁 2：介面與效能 -->
+                    <!-- 分頁 2：AI 性別偵測 -->
+                    <div class="az-tab-panel" data-tab-panel="ai">
+                        <div class="az-field">
+                            <label class="az-check">
+                                <input id="azar-ai-toggle" type="checkbox" ${state.aiEnabled ? 'checked' : ''}>
+                                <span><strong>啟用 AI 性別偵測（男生自動跳過）</strong></span>
+                            </label>
+                        </div>
+
+                        <div class="az-field">
+                            <label class="az-check" style="margin-bottom:5px;">
+                                <input id="azar-ai-video" type="checkbox" ${state.aiDetectVideo ? 'checked' : ''}>
+                                <span>偵測對方視訊鏡頭畫面（自動排除自己鏡頭）</span>
+                            </label>
+                            <label class="az-check">
+                                <input id="azar-ai-avatar" type="checkbox" ${state.aiDetectAvatar ? 'checked' : ''}>
+                                <span>偵測對方頭像圖片（配對載入時搶先判斷）</span>
+                            </label>
+                        </div>
+
+                        <div class="az-field">
+                            <div class="az-row" style="margin-bottom:6px;">
+                                <span style="color:#9ca3af;font-size:11.5px;width:68px;">男生門檻：</span>
+                                <select id="azar-ai-threshold" class="az-select">
+                                    <option value="0.65" ${state.aiThreshold === 0.65 ? 'selected' : ''}>65%（較敏感）</option>
+                                    <option value="0.75" ${state.aiThreshold === 0.75 ? 'selected' : ''}>75%（均衡推薦）</option>
+                                    <option value="0.85" ${state.aiThreshold === 0.85 ? 'selected' : ''}>85%（嚴格防誤跳）</option>
+                                </select>
+                            </div>
+                            <div class="az-row" style="margin-bottom:6px;">
+                                <span style="color:#9ca3af;font-size:11.5px;width:68px;">連續確認：</span>
+                                <select id="azar-ai-streak" class="az-select">
+                                    <option value="1" ${state.aiRequiredStreak === 1 ? 'selected' : ''}>1 次（最快跳過）</option>
+                                    <option value="2" ${state.aiRequiredStreak === 2 ? 'selected' : ''}>2 次（推薦防誤判）</option>
+                                    <option value="3" ${state.aiRequiredStreak === 3 ? 'selected' : ''}>3 次（最穩）</option>
+                                </select>
+                            </div>
+                            <div class="az-row">
+                                <span style="color:#9ca3af;font-size:11.5px;width:68px;">掃描頻率：</span>
+                                <select id="azar-ai-interval" class="az-select">
+                                    <option value="700" ${state.aiIntervalMs === 700 ? 'selected' : ''}>每 0.7 秒（較快）</option>
+                                    <option value="1000" ${state.aiIntervalMs === 1000 ? 'selected' : ''}>每 1.0 秒（推薦省電）</option>
+                                    <option value="1500" ${state.aiIntervalMs === 1500 ? 'selected' : ''}>每 1.5 秒（最不卡）</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="az-field">
+                            <div class="az-status-box">
+                                <span style="color:#9ca3af;">AI 狀態：</span>
+                                <span id="azar-ai-status">${state.aiLastStatusText}</span>
+                            </div>
+                        </div>
+
+                        <div class="az-field">
+                            <button id="azar-ai-reload" class="az-btn az-btn-ai" type="button">📥 載入 / 重試 AI 模型</button>
+                            <div class="az-hint">提示：需確保 🎯 按鈕 分頁的「跳過下一個」能正常觸發，AI 才能自動幫你換下一位。</div>
+                        </div>
+                    </div>
+
+                    <!-- 分頁 3：介面與效能 -->
                     <div class="az-tab-panel" data-tab-panel="ui">
                         <div class="az-field">
                             <label class="az-check">
@@ -1189,14 +1705,14 @@
                                 <input id="azar-perf-toggle" type="checkbox" ${state.perfMode ? 'checked' : ''}>
                                 <span>⚡ 網站流暢度優化（關閉毛玻璃／陰影／動畫特效）</span>
                             </label>
-                            <div class="az-hint">可顯著減少手機與瀏覽器的渲染掉幀，並自動暫停無串流的背景影片。</div>
+                            <div class="az-hint">可減少手機與瀏覽器掉幀，並自動暫停無串流的背景影片。</div>
                         </div>
                     </div>
 
-                    <!-- 分頁 3：按鈕綁定 -->
+                    <!-- 分頁 4：按鈕綁定 -->
                     <div class="az-tab-panel" data-tab-panel="bind">
                         <div class="az-field">
-                            <label class="az-label">跳過下一個（若點 ⏭️ 沒反應請點此指定原站按鈕）：</label>
+                            <label class="az-label">跳過下一個（若點 ⏭️ 或 AI 自動跳過沒反應請先綁定）：</label>
                             <div class="az-row" style="margin-bottom:5px;">
                                 <button id="azar-pick-skip" class="az-btn" type="button" style="flex:1;">🎯 點選畫面綁定</button>
                                 <button id="azar-clear-skip" class="az-btn" type="button">清除</button>
@@ -1218,7 +1734,7 @@
                         </div>
                     </div>
 
-                    <!-- 分頁 4：冷卻加速 -->
+                    <!-- 分頁 5：冷卻加速 -->
                     <div class="az-tab-panel" data-tab-panel="cool">
                         <div class="az-field">
                             <label class="az-check">
@@ -1272,8 +1788,48 @@
         }));
 
         document.getElementById('azar-btn-cam').addEventListener('click', guardClick(cycleNextCamera));
-        document.getElementById('azar-btn-skip').addEventListener('click', guardClick(triggerSkipNext));
+        document.getElementById('azar-btn-skip').addEventListener('click', guardClick(() => triggerSkipNext()));
         document.getElementById('azar-btn-cancel').addEventListener('click', guardClick(triggerCancelMatch));
+
+        const toggleAiEnabled = (nextVal) => {
+            state.aiEnabled = typeof nextVal === 'boolean' ? nextVal : !state.aiEnabled;
+            localStorage.setItem(STORAGE_KEYS.AI_ENABLED, String(state.aiEnabled));
+            updateAiControls();
+            restartAiLoop();
+            showToast(state.aiEnabled ? '🤖 已開啟 AI 性別偵測（男生自動跳過）' : '🤖 已關閉 AI 性別偵測');
+        };
+
+        document.getElementById('azar-btn-ai').addEventListener('click', guardClick(() => toggleAiEnabled()));
+        document.getElementById('azar-ai-toggle').addEventListener('change', (e) => toggleAiEnabled(e.target.checked));
+
+        document.getElementById('azar-ai-video').addEventListener('change', (e) => {
+            state.aiDetectVideo = e.target.checked;
+            localStorage.setItem(STORAGE_KEYS.AI_VIDEO, String(state.aiDetectVideo));
+        });
+        document.getElementById('azar-ai-avatar').addEventListener('change', (e) => {
+            state.aiDetectAvatar = e.target.checked;
+            localStorage.setItem(STORAGE_KEYS.AI_AVATAR, String(state.aiDetectAvatar));
+        });
+        document.getElementById('azar-ai-threshold').addEventListener('change', (e) => {
+            state.aiThreshold = Number(e.target.value) || 0.75;
+            localStorage.setItem(STORAGE_KEYS.AI_THRESHOLD, String(state.aiThreshold));
+        });
+        document.getElementById('azar-ai-streak').addEventListener('change', (e) => {
+            state.aiRequiredStreak = Number(e.target.value) || 2;
+            localStorage.setItem(STORAGE_KEYS.AI_STREAK, String(state.aiRequiredStreak));
+        });
+        document.getElementById('azar-ai-interval').addEventListener('change', (e) => {
+            state.aiIntervalMs = Number(e.target.value) || 1000;
+            localStorage.setItem(STORAGE_KEYS.AI_INTERVAL, String(state.aiIntervalMs));
+            if (state.aiEnabled) restartAiLoop();
+        });
+        document.getElementById('azar-ai-reload').addEventListener('click', () => {
+            ensureAiModelsLoaded(true).then((ok) => {
+                if (ok && state.aiEnabled && !state.aiLoopTimer) {
+                    state.aiLoopTimer = origSetInterval(runAiScanTick, state.aiIntervalMs);
+                }
+            });
+        });
 
         const toggleCleanUi = (nextVal) => {
             state.cleanUiEnabled = typeof nextVal === 'boolean' ? nextVal : !state.cleanUiEnabled;
@@ -1289,7 +1845,6 @@
         document.getElementById('azar-btn-gear').addEventListener('click', guardClick(() => toggleSettings()));
         document.getElementById('azar-close-settings').addEventListener('click', () => toggleSettings(false));
 
-        // 綁定四個設定分類分頁按鈕
         document.querySelectorAll('#azar-settings-panel .az-tab').forEach((tabBtn) => {
             tabBtn.addEventListener('click', () => switchSettingsTab(tabBtn.dataset.tab));
         });
@@ -1381,8 +1936,13 @@
         applyPerfMode();
         applyMinimizedUI();
         updateCleanUiControls();
+        updateAiControls();
         switchSettingsTab(state.activeTab);
         syncCleanUiMode();
+
+        if (state.aiEnabled) {
+            restartAiLoop();
+        }
     }
 
     if (document.readyState === 'loading') {
