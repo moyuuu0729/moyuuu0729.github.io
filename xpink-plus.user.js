@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.3
-// @description  為 xpink-video.com 打造收藏頁通用掃描與串流反查（支援背景圖封面、API與Storage攔截、即時列表預覽播放）、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄與潔淨封面。
+// @version      1.6.4
+// @description  為 xpink-video.com 打造收藏頁通用掃描與串流反查（保持滿版封面、支援原位預覽播放）、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
 // @grant        GM_addStyle
@@ -54,6 +54,7 @@
     const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
     const STOP_TOKEN_RE = /^(?:https?|www|com|net|org|zh|tw|cn|en|jp|video|videos|watch|page|index|html|php|mp4|m3u8|影片|視頻|视频|最新|熱門|热门|推薦|推荐)$/i;
+    const GENERIC_LINK_TEXT_RE = /^(?:在\s*x\s*上開啟|在\s*x\s*上打开|open\s*on\s*x|開啟影片|打开视频|播放|play)$/i;
 
     let cfg = loadCfg();
     let watchedSet = loadWatchedSet();
@@ -123,7 +124,6 @@
         if (/(?:\/fav|\/favorite|\/bookmark|\/like|\/collection|\/collect|\/saved|\/mylist|\/heart|\/keep|\/star|[?&#](?:tab|view|page|type)=(?:fav|favorite|bookmark|like|collect))/i.test(target)) {
             return true;
         }
-        // 偵測畫面上是否開啟了收藏抽屜／彈窗
         const favModal = document.querySelector('[class*="fav" i][class*="modal" i], [class*="fav" i][class*="drawer" i], [class*="bookmark" i][class*="modal" i], [class*="collect" i][class*="list" i]');
         if (favModal && favModal.offsetParent !== null) return true;
         return false;
@@ -228,7 +228,6 @@
         }
     }
 
-    // 擷取 Twitter/X 媒體 15~20 位數字 ID（封面與 MP4 串流共用同一個 ID）
     function extractMediaId(str) {
         if (!str) return '';
         const m = String(str).match(/(?:^|[^0-9])(\d{15,20})(?:[^0-9]|$)/);
@@ -324,7 +323,7 @@
             let foundPage = '';
             let foundTitle = '';
             const foundIds = [];
-            if (parentKey && /^[a-zA-Z0-9_-]{4,40}$/.test(parentKey)) {
+            if (parentKey && /^[a-zA-Z0-9:_-]{4,64}$/.test(parentKey)) {
                 foundIds.push(parentKey);
             }
 
@@ -346,7 +345,7 @@
                     } else if (!foundTitle && /title|name|desc|text|caption/i.test(fk) && s.length < 200) {
                         foundTitle = s;
                     }
-                    if (/^id$|video_?id|item_?id|tweet_?id|post_?id|vid|key|code/i.test(fk) && s.length <= 48) {
+                    if (/^id$|video_?id|item_?id|tweet_?id|post_?id|video_?key|vid|key|code/i.test(fk) && s.length <= 64) {
                         foundIds.push(s);
                     }
                     const mid = extractMediaId(s);
@@ -391,7 +390,6 @@
         return added;
     }
 
-    // 掃描原站 localStorage / sessionStorage / 內嵌 JSON，讓收藏卡片秒解串流
     function scanSiteStorageForStreams() {
         try {
             [window.localStorage, window.sessionStorage].forEach((store) => {
@@ -402,7 +400,6 @@
                     let raw = store.getItem(k);
                     if (!raw || raw.length < 8 || raw.length > 1200000) continue;
 
-                    // 支援雙重 JSON.stringify 字串
                     if (raw[0] === '"' && raw[raw.length - 1] === '"') {
                         try {
                             const unwrapped = JSON.parse(raw);
@@ -418,7 +415,6 @@
                 }
             });
 
-            // 掃描頁面內嵌 JSON 資料（SSR / SPA 狀態）
             document.querySelectorAll('script[type="application/json"], script#__NEXT_DATA__, script#__NUXT_DATA__').forEach((sc) => {
                 if (sc.dataset.xpScanned === '1') return;
                 sc.dataset.xpScanned = '1';
@@ -457,7 +453,7 @@
 
         for (const k of lookupKeys) {
             const sHit = siteStorageMap.get(k);
-            if (sHit && (sHit.streamUrl || sHit.pageUrl)) {
+            if (sHit && (sHit.streamUrl || sHit.pageUrl || sHit.title)) {
                 return { streamUrl: sHit.streamUrl || '', pageUrl: sHit.pageUrl || '', orient: '', isAi: false, title: sHit.title || '' };
             }
             const tHit = thumbMap[k];
@@ -649,10 +645,6 @@
             position: relative !important;
             transition: opacity 0.2s ease, filter 0.2s ease;
         }
-        .xp-media-box {
-            position: relative !important;
-            min-height: 96px;
-        }
         html[data-xp-orient="landscape"] .xp-card-wrap:not([data-xp-orient="landscape"]),
         html[data-xp-orient="portrait"] .xp-card-wrap:not([data-xp-orient="portrait"]),
         html[data-xp-ai="only"] .xp-card-wrap:not([data-xp-ai="1"]),
@@ -746,7 +738,6 @@
             inset: 0 !important;
             width: 100% !important;
             height: 100% !important;
-            min-height: 96px !important;
             z-index: 25 !important;
             background: #000 !important;
             display: flex !important;
@@ -1458,7 +1449,6 @@
         [window, pageWin].forEach((win) => {
             if (!win) return;
 
-            // 彈窗廣告攔截
             if (typeof win.open === 'function' && !win.__xpOpenHooked) {
                 const origOpen = win.open.bind(win);
                 win.open = function (url, target, features) {
@@ -1471,7 +1461,6 @@
                 win.__xpOpenHooked = true;
             }
 
-            // 廣告腳本/框架攔截
             if (win.document && typeof win.document.createElement === 'function' && !win.document.__xpCreateHooked) {
                 const origCreate = win.document.createElement.bind(win.document);
                 win.document.createElement = function (tagName, options) {
@@ -1489,7 +1478,6 @@
                 win.document.__xpCreateHooked = true;
             }
 
-            // 被動監聽 API JSON 回應（讓非同步載入的收藏清單也能即時取得串流網址）
             if (typeof win.fetch === 'function' && !win.__xpFetchHooked) {
                 const origFetch = win.fetch.bind(win);
                 win.fetch = function (...args) {
@@ -1538,7 +1526,6 @@
             if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer')) return;
             if (el.querySelector('video, header, nav, main, .xp-card-wrap')) return;
 
-            // 保護原站收藏清單／書籤彈窗
             const sig = `${String(el.className || '')} ${String(el.id || '')}`;
             if (/fav|bookmark|collect|like|playlist|history|drawer|list/i.test(sig)) return;
             if (el.querySelectorAll('img').length >= 2) return;
@@ -1816,13 +1803,11 @@
         const directMatches = normalized.match(/(?:https?:)?\/\/[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?/gi) || [];
         candidates.push(...directMatches);
 
-        // 支援 URL 編碼過後的 mp4/m3u8 網址（例如 https%3A%2F%2Fvideo.twimg.com...）
         const encMatches = normalized.match(/https?%3A%2F%2F[^"'\s<>&]+\.(?:mp4|m3u8|webm)(?:%3F[^"'\s<>]*)?/gi) || [];
         encMatches.forEach((em) => {
             try { candidates.push(decodeURIComponent(em)); } catch {}
         });
 
-        // 支援 JSON 鍵值格式（如 "video_url":"https://..." / "play_url":"..."）
         const jsonKeyRe = /"(?:video_?url|play_?url|mp4_?url|stream_?url|hls_?url|media_?url|src|url)"\s*:\s*"((?:https?:)?\/\/[^"]+)"/gi;
         let jm;
         while ((jm = jsonKeyRe.exec(normalized)) !== null) {
@@ -2009,9 +1994,13 @@
     async function resolveStreamUrl(item) {
         if (!item) return '';
         if (item.source) return item.source;
+        if (item.url && /\.(?:mp4|m3u8|webm)(?:\?|$)/i.test(item.url)) {
+            item.source = item.url;
+            streamCache.set(item.url, item.url);
+            return item.url;
+        }
         if (item.url && streamCache.has(item.url)) return streamCache.get(item.url);
 
-        // 先查站內 Storage / API 與本腳本記憶表（收藏頁秒解）
         scanSiteStorageForStreams();
         const saved = lookupSavedStream(item);
         if (saved?.streamUrl) {
@@ -2023,7 +2012,6 @@
             item.url = saved.pageUrl;
         }
 
-        // 若無明確網址但有 ID（常見於收藏列表純 ID 項目），嘗試常見詳情頁路徑
         if (!item.url && item.dataId && /^[a-zA-Z0-9_-]{4,32}$/.test(item.dataId)) {
             const guessPaths = [`/video/${item.dataId}`, `/v/${item.dataId}`, `/watch/${item.dataId}`, `/post/${item.dataId}`];
             for (const p of guessPaths) {
@@ -2152,17 +2140,15 @@
                 if (typeof onFatalError === 'function') onFatalError();
             }, { once: true });
             videoEl.src = bUrl;
-            videoEl.load();
             if (typeof onReadyPlay === 'function') onReadyPlay(videoEl);
         };
 
         videoEl.addEventListener('error', onDirectError, { once: true });
         videoEl.src = streamUrl;
-        videoEl.load();
         return 'native';
     }
 
-    // ==================== 4. 通用卡片定位（相容一般頁、收藏頁與背景圖卡片） ====================
+    // ==================== 4. 通用卡片定位（保持原站滿版封面，不破壞 <a> 結構） ====================
     function countMediaItems(el) {
         let count = 0;
         const seen = new Set();
@@ -2200,7 +2186,23 @@
             }
             cur = parent;
         }
-        return anchorOrEl.closest('article, .card, .item, .video-item, .twi, li') || anchorOrEl.parentElement || anchorOrEl;
+        return anchorOrEl.closest('article, .video-card, .card, .item, .video-item, .twi, li') || anchorOrEl.parentElement || anchorOrEl;
+    }
+
+    // 選擇最適合掛載徽章與內嵌預覽的容器：若 <img> 包在 <a> 裡且外層有專屬的 .card-preview <div>，優先選外層 <div>，避免把 <video> 塞進 <a> 並保持原站滿版封面
+    function resolveBestMediaBox(card, anchor, coverEl, bgEl) {
+        if (bgEl) return bgEl;
+        const directParent = coverEl.parentElement;
+        if (directParent && directParent.tagName === 'A' && directParent.parentElement && card.contains(directParent.parentElement) && directParent.parentElement !== card) {
+            const outerBox = directParent.parentElement;
+            if (countMediaItems(outerBox) === 1) {
+                return outerBox;
+            }
+        }
+        if (directParent && card.contains(directParent) && directParent !== card) {
+            return directParent;
+        }
+        return anchor || card;
     }
 
     function extractUrlFromAttrs(el, baseUrl = location.href) {
@@ -2216,7 +2218,7 @@
                 const val = (attr.value || '').trim();
                 if (!val) continue;
 
-                if (!dataId && /^data-(?:id|video-?id|item-?id|post-?id|tweet-?id|vid|key|code)$/i.test(name)) {
+                if (!dataId && /^data-(?:id|video-?id|item-?id|post-?id|tweet-?id|video-?key|vid|key|code)$/i.test(name)) {
                     dataId = val;
                 }
 
@@ -2259,7 +2261,6 @@
         return true;
     }
 
-    // 通用卡片探測器：支援 <a><img></a>、直接 <video>、CSS 背景圖封面與收藏抽屜卡片
     function discoverCardTargets(rootDoc, baseUrl = location.href) {
         const targets = [];
         const seenCards = new Set();
@@ -2270,9 +2271,7 @@
             const coverEl = img || video || bgEl;
             if (!coverEl) return;
             seenCards.add(card);
-            const mediaBox = (coverEl !== card && coverEl.parentElement && card.contains(coverEl.parentElement))
-                ? (bgEl ? bgEl : coverEl.parentElement)
-                : (anchor || card);
+            const mediaBox = resolveBestMediaBox(card, anchor, coverEl, bgEl);
             targets.push({ card, anchor: anchor || null, img: img || null, video: video || null, bgEl: bgEl || null, coverEl, mediaBox });
         };
 
@@ -2295,7 +2294,7 @@
             addTarget(card, a, img, video, null);
         });
 
-        // 2. 直接內嵌 <video> 卡片（常見於收藏清單）
+        // 2. 直接內嵌 <video> 卡片
         rootDoc.querySelectorAll('video').forEach((v) => {
             if (v.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview')) return;
             const card = findGridItemContainer(v);
@@ -2304,7 +2303,7 @@
             addTarget(card, siblingA, card.querySelector('img'), v, null);
         });
 
-        // 3. 非 <a><img></a> 結構（例如收藏頁用 <div><img></div> 搭配並列 <a>、data-* 或 Storage）
+        // 3. 非 <a><img></a> 結構
         rootDoc.querySelectorAll('img').forEach((img) => {
             if (img.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview')) return;
             const card = findGridItemContainer(img);
@@ -2322,7 +2321,7 @@
             const siblingA = Array.from(card.querySelectorAll('a[href]')).find((a) => isValidNonAdLink(a, baseUrl)) || null;
             let hasHint = Boolean(siblingA);
             let foundDataId = '';
-            for (const el of [card, img, ...Array.from(card.querySelectorAll('[data-id], [data-video-id], [data-item-id], [data-url], [onclick]')).slice(0, 6)]) {
+            for (const el of [card, img, ...Array.from(card.querySelectorAll('[data-id], [data-video-key], [data-video-id], [data-item-id], [data-url], [onclick]')).slice(0, 6)]) {
                 const h = extractUrlFromAttrs(el, baseUrl);
                 if (h.source || h.url) hasHint = true;
                 if (!foundDataId && h.dataId) foundDataId = h.dataId;
@@ -2334,7 +2333,7 @@
             }
         });
 
-        // 4. CSS background-image 封面卡片（部分收藏列表不放 <img>，改用背景圖）
+        // 4. CSS background-image 封面卡片
         rootDoc.querySelectorAll('[style*="background-image"]').forEach((bgEl) => {
             if (bgEl.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview')) return;
             const bgUrl = getBgImageUrl(bgEl, baseUrl);
@@ -2373,7 +2372,7 @@
 
         const inspectNodes = [
             a, img, video, bgEl, card,
-            ...Array.from(card.querySelectorAll('[data-id], [data-video-id], [data-item-id], [data-url], [data-video], [data-mp4], [onclick]')).slice(0, 8)
+            ...Array.from(card.querySelectorAll('[data-id], [data-video-key], [data-video-id], [data-item-id], [data-url], [data-video], [data-mp4], [onclick]')).slice(0, 8)
         ];
         for (const el of inspectNodes) {
             const hint = extractUrlFromAttrs(el, baseUrl);
@@ -2393,7 +2392,6 @@
             if (mid) dataId = mid;
         }
 
-        // 若還沒抓到串流或連結，查站內 Storage / API 與縮圖記憶表
         const saved = lookupSavedStream({ url, poster, dataId });
         if (saved) {
             if (!source && saved.streamUrl) source = saved.streamUrl;
@@ -2410,24 +2408,25 @@
             const h = link.getAttribute('href') || '';
             if (h) cardHrefs.push(h);
             const t = (link.getAttribute('title') || link.textContent || '').trim();
-            if (t) textParts.push(t);
+            if (t && !GENERIC_LINK_TEXT_RE.test(t)) textParts.push(t);
         });
         card.querySelectorAll('h1, h2, h3, h4, p, span, div').forEach((node) => {
             if (node.closest('.xp-inline-preview')) return;
             if (Array.from(node.classList).some((c) => c.startsWith('xp-'))) return;
             if (node.children.length === 0) {
                 const t = (node.textContent || '').trim();
-                if (t) textParts.push(t);
+                if (t && !GENERIC_LINK_TEXT_RE.test(t)) textParts.push(t);
             }
         });
 
         const titleEl = card.querySelector('h1, h2, h3, h4, .title, [class*="title"]');
+        const rawTitleElText = (titleEl?.textContent || '').trim();
         const title = (
-            a?.getAttribute('title') ||
-            titleEl?.textContent ||
             saved?.title ||
+            (rawTitleElText && !GENERIC_LINK_TEXT_RE.test(rawTitleElText) ? rawTitleElText : '') ||
             textParts.find((t) => t.length >= 2 && !/^\d{1,2}:\d{2}/.test(t)) ||
             img?.getAttribute('alt') ||
+            a?.getAttribute('title') ||
             url.split('/').filter(Boolean).pop() ||
             '影片'
         ).replace(/\s+/g, ' ').trim();
@@ -2771,15 +2770,27 @@
     }
 
     async function openInlineCardPreview(card, mediaBox, item, triggerMode = 'click') {
-        if (!mediaBox || mediaBox.querySelector('.xp-inline-preview')) return;
-        closeAllInlinePreviews(mediaBox);
+        if (!mediaBox) return;
+        const existingWrap = mediaBox.querySelector('.xp-inline-preview');
+        if (existingWrap) {
+            const ev = existingWrap.querySelector('video');
+            if (ev) {
+                if (ev.muted) {
+                    ev.muted = false;
+                    const mb = existingWrap.querySelector('.xp-inline-mute');
+                    if (mb) mb.textContent = '🔊';
+                }
+                if (ev.paused) ev.play().catch(() => {});
+                else ev.pause();
+            }
+            return;
+        }
 
+        closeAllInlinePreviews(mediaBox);
         if (card) card.classList.add('xp-previewing');
 
-        // 確保封面容器有足夠高度，避免部分收藏列表卡片高度塌陷導致預覽看不到
-        const boxRect = mediaBox.getBoundingClientRect();
-        if (boxRect.height < 80) {
-            mediaBox.style.minHeight = '140px';
+        if (getComputedStyle(mediaBox).position === 'static') {
+            mediaBox.style.position = 'relative';
         }
 
         const isHover = triggerMode === 'hover';
@@ -2787,7 +2798,7 @@
         wrap.className = 'xp-inline-preview';
         wrap.dataset.xpTrigger = triggerMode;
         wrap.innerHTML = `
-            <video playsinline webkit-playsinline referrerpolicy="no-referrer" preload="auto" loop></video>
+            <video playsinline webkit-playsinline x5-playsinline x5-video-player-type="h5" referrerpolicy="no-referrer" preload="auto" loop></video>
             <div class="xp-inline-status">⏳ 載入預覽...</div>
             <div class="xp-inline-bar">
                 <input type="range" class="xp-inline-range" min="0" max="1000" value="0">
@@ -2807,12 +2818,8 @@
         const expandBtn = wrap.querySelector('.xp-inline-expand');
         const closeBtn = wrap.querySelector('.xp-inline-close');
 
-        // 懸停預覽必須先靜音才能自動播放；點擊預覽則在同步手勢階段先解鎖元素
         video.muted = isHover;
         video.volume = 1;
-        if (!isHover) {
-            try { video.load(); } catch {}
-        }
 
         ['click', 'pointerdown', 'touchstart', 'touchend'].forEach((evt) => {
             barEl.addEventListener(evt, (e) => {
@@ -2866,6 +2873,11 @@
         rangeEl.addEventListener('change', commitInlineSeek);
         rangeEl.addEventListener('pointerup', commitInlineSeek);
 
+        const hideStatus = () => {
+            if (statusEl.style.display !== 'none') statusEl.style.display = 'none';
+            muteBtn.textContent = video.muted ? '🔇' : '🔊';
+        };
+
         video.addEventListener('loadedmetadata', () => {
             if (video.videoWidth > 0 && video.videoHeight > 0) {
                 const orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
@@ -2875,21 +2887,19 @@
         });
 
         video.addEventListener('timeupdate', () => {
+            if (video.currentTime > 0) hideStatus();
             if (!scrubbing && Number.isFinite(video.duration) && video.duration > 0) {
                 rangeEl.value = String(Math.round((video.currentTime / video.duration) * 1000));
                 timeEl.textContent = `${formatSec(video.currentTime)} / ${formatSec(video.duration)}`;
             }
         });
-        video.addEventListener('playing', () => {
-            statusEl.style.display = 'none';
-            muteBtn.textContent = video.muted ? '🔇' : '🔊';
-        });
+        video.addEventListener('playing', hideStatus);
 
         const showInlineErr = (msg) => {
             if (!wrap.isConnected) return;
             statusEl.style.pointerEvents = 'auto';
             statusEl.innerHTML = item.url
-                ? `${msg} <a href="${item.url}" target="_blank" rel="noopener">🔗 原頁開啟</a>`
+                ? `${msg} <a href="${item.url}" target="_blank" rel="noopener">🔗 原片</a>`
                 : msg;
         };
 
@@ -2903,17 +2913,23 @@
             }
             v.muted = false;
             v.volume = 1;
-            v.play().then(() => {
-                muteBtn.textContent = '🔊';
-            }).catch((err) => {
-                if (!wrap.isConnected || (err && err.name === 'AbortError')) return;
-                // 若非同步解析後被瀏覽器擋下有聲播放，自動降級為靜音播放並亮起 🔇 提示可點開聲音
-                v.muted = true;
-                muteBtn.textContent = '🔇';
-                v.play().catch(() => {});
-            });
+            const p = v.play();
+            if (p && typeof p.then === 'function') {
+                p.then(() => {
+                    muteBtn.textContent = '🔊';
+                }).catch((err) => {
+                    if (!wrap.isConnected) return;
+                    if (err && err.name === 'AbortError') return;
+                    v.muted = true;
+                    muteBtn.textContent = '🔇';
+                    v.play().catch(() => {});
+                });
+            }
         };
 
+        video.addEventListener('loadeddata', () => {
+            if (video.paused && wrap.isConnected) playInlineVideo(video);
+        });
         video.addEventListener('canplay', () => {
             if (video.paused && wrap.isConnected) playInlineVideo(video);
         });
@@ -2936,6 +2952,49 @@
         if (mode !== 'hls') {
             playInlineVideo(video);
         }
+    }
+
+    const cardInfoMap = new WeakMap();
+
+    function handleCardCoverInteraction(e, card) {
+        if (feedOpen || !card || !card.classList.contains('xp-card-wrap')) return;
+        const entry = cardInfoMap.get(card);
+        if (!entry) return;
+        const { mediaBox, anchor: a, info } = entry;
+
+        // 點擊原本的收藏／愛心／刪除收藏按鈕時放行給原站
+        const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart, [class*="remove" i], [class*="delete" i], [class*="trash" i]');
+        if (clickedCtrl && !clickedCtrl.closest('.xp-inline-preview')) return;
+
+        // 預覽錯誤狀態下的原片連結放行
+        if (e.target.closest('.xp-inline-status a')) {
+            e.stopPropagation();
+            return;
+        }
+
+        // 卡片底部「在 X 上開啟」等文字外部連結（不在封面區內）放行給原站
+        const clickedLink = e.target.closest('a[href]');
+        if (clickedLink && !mediaBox.contains(clickedLink) && clickedLink !== a) {
+            return;
+        }
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (e.target.closest('.xp-inline-bar') || Date.now() - lastInlineScrubTs < 260) {
+            return;
+        }
+
+        const freshInfo = Object.assign({}, info, {
+            url: card.dataset.xpUrl || info.url,
+            poster: card.dataset.xpPoster || info.poster,
+            dataId: card.dataset.xpDataId || info.dataId,
+            orient: card.dataset.xpOrient || info.orient,
+            isAi: card.dataset.xpAi === '1' || info.isAi,
+            source: (card.dataset.xpUrl ? streamCache.get(card.dataset.xpUrl) : '') || (info.url ? streamCache.get(info.url) : '') || info.source
+        });
+
+        openInlineCardPreview(card, mediaBox, freshInfo, 'click');
     }
 
     function enhanceCardsOnPage() {
@@ -3034,50 +3093,7 @@
 
             if (!canEnhancePlayback) return;
 
-            const onCoverClick = (e) => {
-                // 點擊原本的收藏／愛心／刪除收藏按鈕時放行給原站
-                const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart, [class*="remove" i], [class*="delete" i], [class*="trash" i]');
-                if (clickedCtrl && !clickedCtrl.closest('.xp-inline-preview')) return;
-
-                if (e.target.closest('.xp-inline-status a')) {
-                    e.stopPropagation();
-                    return;
-                }
-
-                // 若點的是標題文字連結而非封面圖區，且目前尚未開啟預覽，則尊重封面點擊
-                if (!e.target.closest('.xp-media-box') && !mediaBox.contains(e.target) && e.target.closest('a[href]') && e.target.closest('a[href]') !== a) {
-                    return;
-                }
-
-                e.preventDefault();
-                e.stopPropagation();
-
-                if (e.target.closest('.xp-inline-bar') || Date.now() - lastInlineScrubTs < 260) {
-                    return;
-                }
-
-                // 點擊時同步更新最新 info（避免稍早 API 剛補齊資料但 info 還是舊的）
-                const freshInfo = Object.assign({}, info, {
-                    url: card.dataset.xpUrl || info.url,
-                    poster: card.dataset.xpPoster || info.poster,
-                    dataId: card.dataset.xpDataId || info.dataId,
-                    orient: card.dataset.xpOrient || info.orient,
-                    isAi: card.dataset.xpAi === '1' || info.isAi,
-                    source: (card.dataset.xpUrl ? streamCache.get(card.dataset.xpUrl) : '') || (info.url ? streamCache.get(info.url) : '') || info.source
-                });
-
-                const activeWrap = mediaBox.querySelector('.xp-inline-preview');
-                if (!activeWrap) {
-                    openInlineCardPreview(card, mediaBox, freshInfo, 'click');
-                } else {
-                    openFeedMode(freshInfo);
-                }
-            };
-
-            // 同時綁定在 mediaBox、a 與 card 捕獲階段，確保收藏頁框架的點擊跳轉不會搶先觸發
-            mediaBox.addEventListener('click', onCoverClick, true);
-            if (a && a !== mediaBox) a.addEventListener('click', onCoverClick, true);
-            if (card && card !== mediaBox && card !== a) card.addEventListener('click', onCoverClick, true);
+            cardInfoMap.set(card, { mediaBox, anchor: a, info });
 
             let hoverTimer = null;
             mediaBox.addEventListener('mouseenter', () => {
@@ -4293,7 +4309,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.6.3</span>
+                <span>⚡ Xpink 增強 v1.6.4</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -4408,6 +4424,17 @@
     applyRootFlags();
     installNetworkAndAdHooks();
 
+    // 全域捕獲點擊（優先於 SPA 頁面事件），讓收藏列表卡片可直接開啟原位預覽
+    window.addEventListener('click', (e) => {
+        if (feedOpen) return;
+        const card = e.target.closest?.('.xp-card-wrap');
+        if (card) {
+            handleCardCoverInteraction(e, card);
+        } else if (!e.target.closest?.('#xp-float-panel')) {
+            closeAllInlinePreviews();
+        }
+    }, true);
+
     function checkBottomAndLoad() {
         if (!cfg.infiniteScroll || infLoading || infDone || !infNextUrl || feedOpen) return;
         const bar = document.getElementById('xp-infinite-bar');
@@ -4454,13 +4481,6 @@
         document.addEventListener('touchstart', () => {
             lastTouchTs = Date.now();
         }, { passive: true, capture: true });
-
-        document.addEventListener('click', (e) => {
-            if (feedOpen) return;
-            if (!e.target.closest('.xp-card-wrap')) {
-                closeAllInlinePreviews();
-            }
-        });
 
         let scrollThrottle = null;
         const onScroll = () => {
