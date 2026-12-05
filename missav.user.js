@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.9
+// @version      8.10
 // @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結與列表自動載入下一頁
 // @match        https://missav.ws/*
 // @grant        GM_setValue
@@ -123,9 +123,23 @@
         }
 
         .missav-pl-matched-box {
-            outline: 3px solid var(--missav-pl-color, #10b981) !important;
-            outline-offset: -3px;
-            border-radius: 6px;
+            position: relative !important;
+        }
+        /* 獨立外框覆蓋層（z-index: 38），避免被載入後的 <img> / 預覽 <video> 或 overflow:hidden 蓋住原本的 outline */
+        .missav-pl-frame {
+            position: absolute !important;
+            top: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            left: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            z-index: 38 !important;
+            border: 3px solid var(--missav-pl-color, #10b981) !important;
+            border-radius: inherit !important;
+            box-sizing: border-box !important;
+            pointer-events: none !important;
+            background: transparent !important;
         }
 
         /* 標籤群組：支援四個角落動態切換（明確重置寬高與對邊，避免被 Tailwind aspect-w-* 撐滿整個封面） */
@@ -3077,7 +3091,7 @@
 
     function markPageVideos(forceRefresh = false) {
         if (forceRefresh) {
-            document.querySelectorAll('.missav-pl-badge-group, .missav-pl-title-badge, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-skip-btn, .missav-pl-copy-btn').forEach(el => el.remove());
+            document.querySelectorAll('.missav-pl-frame, .missav-pl-badge-group, .missav-pl-title-badge, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-skip-btn, .missav-pl-copy-btn').forEach(el => el.remove());
             document.querySelectorAll('.missav-pl-matched-box').forEach(el => {
                 el.classList.remove('missav-pl-matched-box');
                 el.style.removeProperty('--missav-pl-color');
@@ -3165,7 +3179,11 @@
                 cleanHref
             ].join('|');
 
-            if (container.dataset.missavSig === sig) {
+            const hasExpectedUi =
+                Boolean(container.querySelector('.missav-pl-copy-btn')) &&
+                (!hasPlaylistOrSkip || Boolean(container.querySelector('.missav-pl-frame')));
+
+            if (container.dataset.missavSig === sig && hasExpectedUi) {
                 if (hasPlaylistOrSkip && card) {
                     card.classList.add('missav-pl-matched-card');
                     card.dataset.missavCardAction = effectiveAction;
@@ -3173,8 +3191,8 @@
                 return;
             }
 
-            // 清除該縮圖框舊的按鈕與標籤後重繪
-            container.querySelectorAll('.missav-pl-skip-btn, .missav-pl-copy-btn, .missav-pl-badge-group').forEach(el => el.remove());
+            // 清除該縮圖框舊的按鈕、外框與標籤後重繪
+            container.querySelectorAll('.missav-pl-frame, .missav-pl-skip-btn, .missav-pl-copy-btn, .missav-pl-badge-group').forEach(el => el.remove());
             container.classList.remove('missav-pl-matched-box');
             container.style.removeProperty('--missav-pl-color');
             if (card) {
@@ -3231,6 +3249,11 @@
                 const primaryColor = matchedPlaylists.length > 0 ? (matchedPlaylists[0].color || '#10b981') : '#71717a';
                 container.style.setProperty('--missav-pl-color', primaryColor);
                 container.classList.add('missav-pl-matched-box');
+
+                const frameEl = document.createElement('div');
+                frameEl.className = 'missav-pl-frame';
+                frameEl.style.setProperty('border-color', primaryColor, 'important');
+                container.appendChild(frameEl);
             }
 
             const badgeGroup = document.createElement('div');
@@ -5409,6 +5432,7 @@
             node.id === 'missav-pl-toast' ||
             node.id === 'missav-pl-note-widget' ||
             node.id === 'missav-pl-autoload-bar' ||
+            node.classList?.contains('missav-pl-frame') ||
             node.classList?.contains('missav-pl-badge-group') ||
             node.classList?.contains('missav-pl-badge') ||
             node.classList?.contains('missav-pl-title-badge') ||
