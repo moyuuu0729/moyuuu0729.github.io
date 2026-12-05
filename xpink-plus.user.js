@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.3
+// @version      1.6.4
 // @description  為 xpink-video.com 打造收藏頁通用掃描與 localStorage 串流反查、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
@@ -4450,7 +4450,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.6.2</span>
+                <span>⚡ Xpink 增強 v1.6.4</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
