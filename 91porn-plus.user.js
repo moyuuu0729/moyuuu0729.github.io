@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         91Porn 全能增強：去廣告 / 極簡列表 / 無限滾動 / 抖音模式 / 播放器強化
 // @namespace    https://91porn.com/
-// @version      1.7.6
-// @description  徹底去除 91Porn 播放器與頁面廣告、封面零變形(內嵌添加時間與橫豎屏偵測)、滑到底部自動載入下一頁、抖音模式（頂部可橫滑、橫豎屏篩選、站內 11 大分類直選、過濾已看過自動續頁、選集抽屜順暢滾動零變形）與播放器強化。
+// @version      1.8.0
+// @description  徹底去除 91Porn 播放器與頁面廣告、4:3 封面零變形（單擊有聲預覽＋跑馬燈、雙擊進抖音模式）、滑到底部自動載入下一頁、抖音模式（拖動進度條即時預覽、橫豎屏篩選、11 大分類直選、過濾已看過）、解除搜尋等待限制與播放器強化。
 // @match        *://*.91porn.com/*
 // @match        *://91porn.com/*
 // @grant        GM_addStyle
@@ -88,6 +88,8 @@
     const streamCache = new Map();
     const hlsInstances = new Map();
     const orientCache = new Map();
+
+    let activePreview = null;
 
     function detectImageOrient(url) {
         if (!url) return Promise.resolve('');
@@ -280,11 +282,12 @@
             width: 100% !important;
             margin: 0 !important;
             padding: 0 !important;
+            cursor: pointer !important;
         }
         .p91-thumb-box {
             position: relative !important;
             width: 100% !important;
-            aspect-ratio: 16 / 9 !important;
+            aspect-ratio: 4 / 3 !important;
             overflow: hidden !important;
             border-radius: 8px !important;
             background: #07080c !important;
@@ -305,32 +308,42 @@
             border: none !important;
         }
 
-        .p91-cover-time {
-            position: absolute;
-            bottom: 6px;
-            left: 6px;
-            z-index: 12;
-            padding: 2px 7px;
-            border-radius: 5px;
-            background: rgba(10, 12, 18, 0.82);
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            color: #f3f4f6;
-            font-size: 11px;
-            font-weight: 700;
-            line-height: 1.3;
-            backdrop-filter: blur(4px);
-            -webkit-backdrop-filter: blur(4px);
-            pointer-events: none;
-            max-width: calc(100% - 68px);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+        /* 封面內嵌有聲預覽影片（橫屏不變形） */
+        .p91-preview-video {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            object-fit: contain !important;
+            object-position: center center !important;
+            background: #000 !important;
+            z-index: 6 !important;
+            pointer-events: none !important;
         }
+        .p91-preview-status {
+            position: absolute !important;
+            bottom: 6px !important;
+            right: 6px !important;
+            z-index: 14 !important;
+            padding: 2px 7px !important;
+            border-radius: 5px !important;
+            background: rgba(236, 72, 153, 0.88) !important;
+            color: #fff !important;
+            font-size: 10.5px !important;
+            font-weight: 700 !important;
+            pointer-events: none !important;
+        }
+        .p91-card.p91-is-previewing .p91-thumb-box,
+        .p91-drawer-item.p91-is-previewing {
+            box-shadow: 0 0 0 2px #ec4899 !important;
+        }
+
+        /* 影片時長：左上角 */
         .p91-cover-dur {
             position: absolute;
-            bottom: 6px;
-            right: 6px;
-            z-index: 12;
+            top: 6px;
+            left: 6px;
+            z-index: 13;
             padding: 2px 6px;
             border-radius: 5px;
             background: rgba(10, 12, 18, 0.85);
@@ -368,17 +381,17 @@
             display: none !important;
         }
 
+        /* 標題置於封面下方：預設單行截斷，預覽且超寬時跑馬燈循環播放 */
         .p91-card-title {
-            display: -webkit-box !important;
-            -webkit-line-clamp: 2 !important;
-            -webkit-box-orient: vertical !important;
+            display: block !important;
+            white-space: nowrap !important;
             overflow: hidden !important;
-            line-height: 1.42 !important;
-            min-height: 2.84em !important;
-            margin: 7px 2px 4px !important;
+            text-overflow: ellipsis !important;
+            line-height: 1.45 !important;
+            min-height: 1.45em !important;
+            margin: 7px 2px 2px !important;
             font-size: 13.5px !important;
             font-weight: 600 !important;
-            word-break: break-word !important;
             color: #1f2937 !important;
         }
         html[data-p91-dark="true"] .p91-card-title {
@@ -387,18 +400,21 @@
         .p91-card-title:hover {
             color: #a78bfa !important;
         }
-
-        .p91-card-views-bar {
-            display: flex !important;
-            align-items: center !important;
-            justify-content: flex-start !important;
-            gap: 5px !important;
-            margin-top: auto !important;
-            padding: 2px 2px 0 !important;
-            font-size: 12px !important;
-            font-weight: 700 !important;
-            color: #9ca3af !important;
-            font-variant-numeric: tabular-nums !important;
+        .p91-marquee-text {
+            display: inline-block;
+            white-space: nowrap;
+        }
+        .p91-is-previewing .p91-card-title,
+        .p91-is-previewing .p91-drawer-caption {
+            text-overflow: clip !important;
+        }
+        .p91-is-previewing .p91-marquee-active {
+            padding-left: 100%;
+            animation: p91-marquee var(--p91-marquee-dur, 8s) linear infinite;
+        }
+        @keyframes p91-marquee {
+            0%   { transform: translateX(0); }
+            100% { transform: translateX(-100%); }
         }
 
         html[data-p91-minimal="true"] .p91-card .p91-legacy-meta {
@@ -410,9 +426,10 @@
             color: #9ca3af;
         }
 
+        /* 已看過徽章改至左下角，避免與左上角時長重疊 */
         .p91-watched-badge {
             position: absolute;
-            top: 6px;
+            bottom: 6px;
             left: 6px;
             z-index: 13;
             padding: 2px 7px;
@@ -428,7 +445,8 @@
             opacity: 0.45 !important;
             filter: grayscale(40%);
         }
-        html[data-p91-watched="dim"] .p91-card-watched:hover {
+        html[data-p91-watched="dim"] .p91-card-watched:hover,
+        html[data-p91-watched="dim"] .p91-card-watched.p91-is-previewing {
             opacity: 0.96 !important;
             filter: none;
         }
@@ -897,7 +915,7 @@
             opacity: 1;
         }
 
-        /* 選集抽屜：外層純 block 捲動容器 + 內層自然高度 Grid，絕不壓扁且保證可滑動 */
+        /* 選集抽屜：外層純 block 捲動容器 + 內層自然高度 Grid，4:3 封面零變形 */
         #p91-feed-drawer {
             position: fixed !important;
             top: 0 !important;
@@ -980,7 +998,7 @@
             display: block !important;
             width: 100% !important;
             height: 0 !important;
-            padding-bottom: 56.25% !important;
+            padding-bottom: 75% !important;
             background: #07080c !important;
             overflow: hidden !important;
         }
@@ -1002,27 +1020,27 @@
         }
         .p91-drawer-idx {
             position: absolute !important;
-            top: 4px !important;
-            left: 4px !important;
-            z-index: 2 !important;
+            top: 6px !important;
+            right: 6px !important;
+            z-index: 13 !important;
             padding: 1px 6px !important;
             border-radius: 4px !important;
             background: rgba(0, 0, 0, 0.78) !important;
             color: #fff !important;
             font-size: 10px !important;
             font-weight: 800 !important;
+            pointer-events: none !important;
         }
         .p91-drawer-caption {
+            display: block !important;
             padding: 6px !important;
             font-size: 11.5px !important;
-            line-height: 1.35 !important;
+            line-height: 1.4 !important;
             color: #e5e7eb !important;
-            display: -webkit-box !important;
-            -webkit-line-clamp: 2 !important;
-            -webkit-box-orient: vertical !important;
+            white-space: nowrap !important;
             overflow: hidden !important;
-            word-break: break-word !important;
-            min-height: 3.1em !important;
+            text-overflow: ellipsis !important;
+            min-height: 1.4em !important;
         }
         .p91-drawer-footer {
             grid-column: 1 / -1 !important;
@@ -1243,7 +1261,7 @@
         }
     }
 
-    // ==================== 2. 早期彈窗、廣告腳本與播放器劫持攔截 ====================
+    // ==================== 2. 早期彈窗、廣告腳本、播放器劫持與搜尋冷卻處理 ====================
     function isExternalAdUrl(rawUrl) {
         const str = String(rawUrl || '').trim();
         if (!str || str === 'about:blank' || str.startsWith('javascript:')) return true;
@@ -1364,6 +1382,40 @@
         ['pointerdown', 'mousedown', 'touchstart', 'click'].forEach((evt) => {
             window.addEventListener(evt, guardPlayerClick, true);
         });
+    }
+
+    function bypassSearchCooldown() {
+        // 1. 解除搜尋表單與按鈕的前端 disabled / 冷卻狀態
+        document.querySelectorAll('form[action*="search"] button, form[action*="search"] input[type="submit"], #search_form button, #search_form input[type="submit"]').forEach((btn) => {
+            btn.disabled = false;
+            btn.removeAttribute('disabled');
+        });
+
+        // 2. 若在搜尋結果頁遇到後端「請等待 X 秒」提示，嘗試以不帶 Cookie 的方式重抓一次結果替換
+        if (location.pathname.includes('search_result.php')) {
+            const retryKey = `p91_search_retried:${location.href}`;
+            const bodyText = document.body?.innerText || '';
+            const hitWait = /等待|秒[後后]再|too\s*fast|wait\s*\d+/i.test(bodyText);
+            const hasVideos = Boolean(document.querySelector('a[href*="view_video.php"]'));
+
+            if (hitWait && !hasVideos && !window.__p91SearchBypassRunning && sessionStorage.getItem(retryKey) !== '1') {
+                window.__p91SearchBypassRunning = true;
+                sessionStorage.setItem(retryKey, '1');
+                fetch(location.href, { credentials: 'omit' })
+                    .then((r) => r.text())
+                    .then((html) => {
+                        if (/view_video\.php/.test(html)) {
+                            document.open();
+                            document.write(html);
+                            document.close();
+                        }
+                    })
+                    .catch(() => {})
+                    .finally(() => {
+                        window.__p91SearchBypassRunning = false;
+                    });
+            }
+        }
     }
 
     // ==================== 3. DOM 廣告清理 ====================
@@ -1543,7 +1595,7 @@
         }
     }
 
-    // ==================== 4. 列表卡片重構 ====================
+    // ==================== 4. 列表卡片重構與封面有聲預覽 ====================
     function extractViewKey(href) {
         if (!href) return '';
         try {
@@ -1557,7 +1609,6 @@
     function extractCardData(card, videoLink, img, baseUrl = location.href) {
         const fullText = (card.innerText || card.textContent || '').replace(/\s+/g, ' ').trim();
         let addedTime = '';
-        let views = '';
 
         card.querySelectorAll('span.info').forEach((span) => {
             const label = (span.textContent || '').trim();
@@ -1583,18 +1634,12 @@
 
             if (/添加[时時][间間]/.test(label) && nextText) {
                 addedTime = nextText;
-            } else if (/查看/.test(label) && nextText) {
-                views = nextText;
             }
         });
 
         if (!addedTime) {
             const mTime = fullText.match(/添加[时時][间間]\s*[:：]\s*(.+?)(?=\s*(?:作者|查看|收藏|留言|積分|积分|$))/i);
             if (mTime && mTime[1]) addedTime = mTime[1].trim();
-        }
-        if (!views) {
-            const mViews = fullText.match(/查看\s*[:：]\s*([\d,.\s萬万kKmM]+)/i);
-            if (mViews && mViews[1]) views = mViews[1].trim();
         }
 
         const durEl = card.querySelector('.duration, [class*="duration"]');
@@ -1643,10 +1688,121 @@
             poster,
             title: title || '未命名影片',
             addedTime,
-            views,
             duration,
             fullTextLower: fullText.toLowerCase()
         };
+    }
+
+    function stopActivePreview() {
+        if (!activePreview) return;
+        const { box, card, video, hls, statusBadge } = activePreview;
+        if (hls) {
+            try { hls.destroy(); } catch {}
+        }
+        if (video) {
+            try {
+                video.pause();
+                video.removeAttribute('src');
+                video.load();
+                video.remove();
+            } catch {}
+        }
+        if (statusBadge) {
+            try { statusBadge.remove(); } catch {}
+        }
+        if (box) delete box.dataset.p91Previewing;
+        if (card) {
+            card.classList.remove('p91-is-previewing');
+            const mText = card.querySelector('.p91-marquee-active');
+            if (mText) mText.classList.remove('p91-marquee-active');
+        }
+        activePreview = null;
+    }
+
+    async function startInlinePreview(thumbBox, containerEl, item) {
+        stopActivePreview();
+        thumbBox.dataset.p91Previewing = '1';
+        containerEl.classList.add('p91-is-previewing');
+
+        // 標題寬度超出封面時，啟用循環跑馬燈
+        const titleWrap = containerEl.querySelector('.p91-card-title, .p91-drawer-caption');
+        const titleSpan = titleWrap?.querySelector('.p91-marquee-text');
+        if (titleWrap && titleSpan && titleSpan.scrollWidth > titleWrap.clientWidth) {
+            const dur = Math.max(5, Math.round((titleSpan.scrollWidth + titleWrap.clientWidth) / 55));
+            titleSpan.style.setProperty('--p91-marquee-dur', `${dur}s`);
+            titleSpan.classList.add('p91-marquee-active');
+        }
+
+        const v = document.createElement('video');
+        v.className = 'p91-preview-video';
+        v.playsInline = true;
+        v.setAttribute('webkit-playsinline', '');
+        v.loop = true;
+        v.muted = false;
+        v.controls = false;
+        v.preload = 'auto';
+
+        const statusBadge = document.createElement('span');
+        statusBadge.className = 'p91-preview-status';
+        statusBadge.textContent = '⏳ 載入預覽...';
+
+        thumbBox.append(v, statusBadge);
+
+        const state = { box: thumbBox, card: containerEl, video: v, hls: null, statusBadge };
+        activePreview = state;
+
+        const playPreview = () => {
+            if (activePreview !== state) return;
+            v.muted = false;
+            const p = v.play();
+            if (p && typeof p.catch === 'function') {
+                p.catch(() => {
+                    if (activePreview !== state) return;
+                    v.muted = true;
+                    v.play().then(() => {
+                        if (activePreview === state && statusBadge) {
+                            statusBadge.textContent = '🔇 靜音預覽 · 再點進抖音';
+                        }
+                    }).catch(() => {});
+                });
+            }
+        };
+
+        v.addEventListener('playing', () => {
+            if (activePreview === state && statusBadge) {
+                statusBadge.textContent = v.muted ? '🔇 靜音預覽 · 再點進抖音' : '🔊 預覽中 · 再點進抖音';
+            }
+        });
+
+        const streamUrl = await resolveVideoStreamUrl(item);
+        if (activePreview !== state) return;
+        if (!streamUrl) {
+            statusBadge.textContent = '⚠️ 預覽載入失敗';
+            return;
+        }
+
+        const isHls = /\.m3u8(?:\?|$)/i.test(streamUrl);
+        if (isHls && !v.canPlayType('application/vnd.apple.mpegurl')) {
+            const HlsLib = await ensureHlsLibrary();
+            if (activePreview !== state) return;
+            if (HlsLib && HlsLib.isSupported()) {
+                const hls = new HlsLib({ enableWorker: true });
+                state.hls = hls;
+                hls.on(HlsLib.Events.MANIFEST_PARSED, playPreview);
+                hls.on(HlsLib.Events.ERROR, (_evt, data) => {
+                    if (data?.fatal && activePreview === state && statusBadge) {
+                        statusBadge.textContent = '⚠️ 預覽無法播放';
+                    }
+                });
+                hls.loadSource(streamUrl);
+                hls.attachMedia(v);
+                return;
+            }
+        }
+
+        v.src = streamUrl;
+        v.load();
+        playPreview();
     }
 
     function enhanceVideoCards() {
@@ -1689,7 +1845,6 @@
                 card.dataset.p91Title = data.title;
                 card.dataset.p91Poster = data.poster;
                 card.dataset.p91AddedTime = data.addedTime;
-                card.dataset.p91Views = data.views;
                 card.dataset.p91Duration = data.duration;
 
                 const legacyWrap = document.createElement('div');
@@ -1730,12 +1885,7 @@
                     detectImageOrient(data.poster || img.src).then(applyOrient);
                 }
 
-                if (data.addedTime) {
-                    const timeBadge = document.createElement('span');
-                    timeBadge.className = 'p91-cover-time';
-                    timeBadge.textContent = `🕒 ${data.addedTime}`;
-                    thumbBox.appendChild(timeBadge);
-                }
+                // 影片時間置於左上方（已移除幾小時前標籤）
                 if (data.duration) {
                     const durBadge = document.createElement('span');
                     durBadge.className = 'p91-cover-dur';
@@ -1744,17 +1894,33 @@
                 }
                 thumbLink.appendChild(thumbBox);
 
+                // 封面點擊：第一下有聲預覽＋跑馬燈，第二下進入抖音模式
+                thumbLink.addEventListener('click', (e) => {
+                    if (pickerActive) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (thumbBox.dataset.p91Previewing === '1') {
+                        stopActivePreview();
+                        const items = collectFeedItemsFromPage();
+                        const idx = items.findIndex((it) => (data.vk && it.vk === data.vk) || it.url === data.href);
+                        openFeedMode(idx >= 0 ? idx : 0);
+                    } else {
+                        startInlinePreview(thumbBox, card, { vk: data.vk, url: data.href });
+                    }
+                });
+
+                // 標題置於封面下方（已移除觀看數）
                 const titleLink = document.createElement('a');
                 titleLink.className = 'p91-card-title';
                 titleLink.href = data.href;
-                titleLink.textContent = data.title;
                 titleLink.title = data.title;
 
-                const viewsBar = document.createElement('div');
-                viewsBar.className = 'p91-card-views-bar';
-                viewsBar.textContent = `👁️ ${data.views || '--'}`;
+                const titleSpan = document.createElement('span');
+                titleSpan.className = 'p91-marquee-text';
+                titleSpan.textContent = data.title;
+                titleLink.appendChild(titleSpan);
 
-                card.append(thumbLink, titleLink, viewsBar, legacyWrap);
+                card.append(thumbLink, titleLink, legacyWrap);
             }
 
             const fullText = card.dataset.p91FullText || '';
@@ -1975,10 +2141,12 @@
         const vk = extractViewKey(location.href);
         if (vk) markVideoAsWatched(vk);
 
-        const nonFeedVideo = Array.from(document.querySelectorAll('video')).find((v) => !v.closest('#p91-feed-overlay'));
+        const nonFeedVideo = Array.from(document.querySelectorAll('video')).find(
+            (v) => !v.closest('#p91-feed-overlay, #p91-feed-drawer') && !v.classList.contains('p91-preview-video')
+        );
         const playerWrap = document.querySelector('#player_one, .video-js') || nonFeedVideo?.parentElement;
-        const video = playerWrap?.querySelector('video') || nonFeedVideo;
-        if (!playerWrap || !video || playerWrap.closest('#p91-feed-overlay')) return;
+        const video = playerWrap?.querySelector('video:not(.p91-preview-video)') || nonFeedVideo;
+        if (!playerWrap || !video || playerWrap.closest('#p91-feed-overlay, #p91-feed-drawer') || video.classList.contains('p91-preview-video')) return;
 
         if (getComputedStyle(playerWrap).position === 'static') {
             playerWrap.style.position = 'relative';
@@ -2173,7 +2341,7 @@
 
         const curVk = extractViewKey(location.href);
         if (curVk && location.pathname.includes('view_video.php')) {
-            const curVideo = document.querySelector('#player_one video, .video-js video, video');
+            const curVideo = document.querySelector('#player_one video, .video-js video, video:not(.p91-preview-video)');
             const curSrc = curVideo?.currentSrc || curVideo?.src || '';
             if (curSrc && !curSrc.startsWith('blob:') && !AD_DOMAIN_RE.test(curSrc) && !/ad-i18n-dsp|preroll/i.test(curSrc)) {
                 streamCache.set(curVk, curSrc);
@@ -2186,7 +2354,6 @@
                 title: (h1?.textContent || document.title || '目前播放影片').replace(/\s+/g, ' ').trim(),
                 poster: curVideo?.poster || '',
                 addedTime: '本頁影片',
-                views: '',
                 duration: '',
                 orient: ''
             });
@@ -2204,7 +2371,6 @@
                 title: card.dataset.p91Title || '未命名影片',
                 poster: card.dataset.p91Poster || card.querySelector('img')?.src || '',
                 addedTime: card.dataset.p91AddedTime || '',
-                views: card.dataset.p91Views || '',
                 duration: card.dataset.p91Duration || '',
                 orient: card.dataset.p91Orient || ''
             };
@@ -2242,7 +2408,6 @@
                     title: data.title,
                     poster: data.poster,
                     addedTime: data.addedTime,
-                    views: data.views,
                     duration: data.duration,
                     orient: ''
                 };
@@ -2251,14 +2416,15 @@
                 items.push(item);
             });
         } catch {}
-            if (cfg.feedOrient !== 'all' && items.length > 0) {
-                await Promise.all(items.map(async (it) => {
-                    it.orient = await detectImageOrient(it.poster);
-                }));
-                const filtered = items.filter((it) => it.orient === cfg.feedOrient);
-                return { items: filtered, nextUrl };
-            }
-            return { items, nextUrl };
+
+        if (cfg.feedOrient !== 'all' && items.length > 0) {
+            await Promise.all(items.map(async (it) => {
+                it.orient = await detectImageOrient(it.poster);
+            }));
+            const filtered = items.filter((it) => it.orient === cfg.feedOrient);
+            return { items: filtered, nextUrl };
+        }
+        return { items, nextUrl };
     }
 
     function ensureHlsLibrary() {
@@ -2428,6 +2594,7 @@
 
     function openFeedMode(startIdx = 0) {
         if (feedOpen) return;
+        stopActivePreview();
         enhanceVideoCards();
         feedCurrentCat = 'current';
         feedCatNextUrl = '';
@@ -2487,7 +2654,7 @@
         `;
         document.body.appendChild(overlay);
 
-        // 選集抽屜獨立掛載於 body，外層純捲動容器 + 內層自然高度 Grid
+        // 選集抽屜獨立掛載於 body
         document.getElementById('p91-feed-drawer')?.remove();
         const drawerEl = document.createElement('div');
         drawerEl.id = 'p91-feed-drawer';
@@ -2522,6 +2689,8 @@
         const orientBtn = overlay.querySelector('#p91-feed-orient-btn');
 
         let scrubbing = false;
+        let wasPlayingBeforeScrub = false;
+        let lastPreviewSeekTs = 0;
         let hudHideTimer = null;
         let lastNavDir = 1;
         let drawerLoadingMore = false;
@@ -2577,8 +2746,6 @@
             const metaParts = [];
             if (item.orient === 'landscape') metaParts.push('📺 橫屏');
             else if (item.orient === 'portrait') metaParts.push('📱 豎屏');
-            if (item.addedTime) metaParts.push(`🕒 ${item.addedTime}`);
-            if (item.views) metaParts.push(`👁️ ${item.views}`);
             if (item.duration) metaParts.push(`⏱ ${item.duration}`);
             metaEl.textContent = metaParts.join(' · ');
             titleEl.textContent = item.title || '';
@@ -2628,6 +2795,7 @@
         };
 
         const resetFeedTrack = () => {
+            stopActivePreview();
             hlsInstances.forEach((hls) => {
                 try { hls.destroy(); } catch {}
             });
@@ -2683,6 +2851,12 @@
                 img.alt = '';
                 thumb.appendChild(img);
             }
+            if (item.duration) {
+                const durSpan = document.createElement('span');
+                durSpan.className = 'p91-cover-dur';
+                durSpan.textContent = item.duration;
+                thumb.appendChild(durSpan);
+            }
             const idxSpan = document.createElement('span');
             idxSpan.className = 'p91-drawer-idx';
             idxSpan.textContent = `#${idx + 1}`;
@@ -2690,12 +2864,24 @@
 
             const caption = document.createElement('div');
             caption.className = 'p91-drawer-caption';
-            caption.textContent = item.title || '';
+            caption.title = item.title || '';
+            const captionSpan = document.createElement('span');
+            captionSpan.className = 'p91-marquee-text';
+            captionSpan.textContent = item.title || '';
+            caption.appendChild(captionSpan);
 
             cell.append(thumb, caption);
+
+            // 選集抽屜封面點擊：第一下有聲預覽＋跑馬燈，第二下跳轉至抖音播放
             cell.addEventListener('click', () => {
-                drawerEl.classList.remove('open');
-                goToSlide(idx);
+                if (thumb.dataset.p91Previewing === '1') {
+                    stopActivePreview();
+                    drawerEl.classList.remove('open');
+                    goToSlide(idx);
+                } else {
+                    getCurrentVideo()?.pause();
+                    startInlinePreview(thumb, cell, item);
+                }
             });
             return cell;
         };
@@ -2704,6 +2890,7 @@
             drawerEl.querySelector('#p91-drawer-title').textContent = `播放選集 · ${getCatLabel(feedCurrentCat)} (${feedItems.length})`;
 
             if (!appendOnly) {
+                stopActivePreview();
                 drawerGrid.innerHTML = '';
             }
 
@@ -2814,7 +3001,7 @@
                 showFeedHud(`⚠️「${labelForHud}」已沒有符合條件的影片`, 1800);
                 return;
             }
-            goToSlide(0);
+            goToSlide(Math.max(0, Math.min(feedIndex, feedItems.length - 1)));
         };
 
         const switchFeedCategory = async (catId) => {
@@ -2853,28 +3040,46 @@
             }
         }, { passive: true });
 
-        rangeEl.addEventListener('pointerdown', (e) => {
+        // 抖音進度條拖動即時預覽畫面
+        const beginScrub = (e) => {
             e.stopPropagation();
+            if (scrubbing) return;
             scrubbing = true;
-        });
-        rangeEl.addEventListener('touchstart', (e) => {
-            e.stopPropagation();
-            scrubbing = true;
-        }, { passive: true });
+            const curVideo = getCurrentVideo();
+            if (curVideo) {
+                wasPlayingBeforeScrub = !curVideo.paused;
+                curVideo.pause();
+            }
+        };
+        rangeEl.addEventListener('pointerdown', beginScrub);
+        rangeEl.addEventListener('touchstart', beginScrub, { passive: true });
+
         rangeEl.addEventListener('input', (e) => {
             e.stopPropagation();
             const curVideo = getCurrentVideo();
             if (curVideo && Number.isFinite(curVideo.duration) && curVideo.duration > 0) {
                 const preview = (Number(rangeEl.value) / 1000) * curVideo.duration;
                 timeEl.textContent = `${formatSec(preview)} / ${formatSec(curVideo.duration)}`;
+                showFeedHud(`⏱ ${formatSec(preview)}`, 0);
+
+                const now = Date.now();
+                if (now - lastPreviewSeekTs >= 120) {
+                    lastPreviewSeekTs = now;
+                    if (typeof curVideo.fastSeek === 'function') curVideo.fastSeek(preview);
+                    else curVideo.currentTime = preview;
+                }
             }
         });
+
         const commitScrub = () => {
+            if (!scrubbing) return;
+            scrubbing = false;
+            hud.classList.remove('show');
             const curVideo = getCurrentVideo();
             if (curVideo && Number.isFinite(curVideo.duration) && curVideo.duration > 0) {
                 curVideo.currentTime = (Number(rangeEl.value) / 1000) * curVideo.duration;
+                if (wasPlayingBeforeScrub) curVideo.play().catch(() => {});
             }
-            scrubbing = false;
         };
         rangeEl.addEventListener('change', (e) => {
             e.stopPropagation();
@@ -2884,6 +3089,12 @@
             e.stopPropagation();
             commitScrub();
         });
+        rangeEl.addEventListener('pointercancel', commitScrub);
+        rangeEl.addEventListener('touchend', (e) => {
+            e.stopPropagation();
+            commitScrub();
+        }, { passive: true });
+        rangeEl.addEventListener('touchcancel', commitScrub, { passive: true });
 
         overlay.querySelectorAll('[data-fseek]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
@@ -3009,10 +3220,16 @@
                     if (posterEl) posterEl.style.opacity = '0';
                 });
                 video.addEventListener('waiting', () => {
-                    if (idx === feedIndex && statusEl) {
+                    if (idx === feedIndex && statusEl && !scrubbing) {
                         statusEl.textContent = '⏳ 緩衝中...';
                         statusEl.style.display = 'block';
                     }
+                });
+                video.addEventListener('seeked', () => {
+                    if (idx === feedIndex && statusEl) {
+                        statusEl.style.display = 'none';
+                    }
+                    if (posterEl) posterEl.style.opacity = '0';
                 });
                 video.addEventListener('error', () => {
                     if (idx === feedIndex && statusEl) {
@@ -3146,6 +3363,8 @@
         let gestureMode = null;
         let scrubStartTime = 0;
         let lastTapTs = 0;
+        let lastSwipePreviewTs = 0;
+        let wasPlayingBeforeSwipe = false;
 
         track.addEventListener('touchstart', (e) => {
             if (e.touches.length !== 1) return;
@@ -3155,6 +3374,7 @@
             gestureMode = null;
             const curVideo = getCurrentVideo();
             scrubStartTime = curVideo?.currentTime || 0;
+            wasPlayingBeforeSwipe = Boolean(curVideo && !curVideo.paused);
         }, { passive: true });
 
         track.addEventListener('touchmove', (e) => {
@@ -3166,6 +3386,7 @@
                 if (Math.hypot(dx, dy) < 12) return;
                 gestureMode = Math.abs(dy) >= Math.abs(dx) ? 'vertical' : 'horizontal';
                 if (gestureMode === 'vertical') track.classList.add('dragging');
+                else if (gestureMode === 'horizontal') getCurrentVideo()?.pause();
             }
 
             if (gestureMode === 'vertical') {
@@ -3181,6 +3402,15 @@
                     const deltaSec = Math.round((dx / Math.max(240, window.innerWidth)) * 90 * mult);
                     const targetSec = Math.max(0, Math.min(curVideo.duration, scrubStartTime + deltaSec));
                     showFeedHud(`${deltaSec >= 0 ? '⏩ +' : '⏪ '}${deltaSec}s (${formatSec(targetSec)}) [${mult}x]`, 0);
+                    rangeEl.value = String(Math.round((targetSec / curVideo.duration) * 1000));
+                    timeEl.textContent = `${formatSec(targetSec)} / ${formatSec(curVideo.duration)}`;
+
+                    const now = Date.now();
+                    if (now - lastSwipePreviewTs >= 140) {
+                        lastSwipePreviewTs = now;
+                        if (typeof curVideo.fastSeek === 'function') curVideo.fastSeek(targetSec);
+                        else curVideo.currentTime = targetSec;
+                    }
                 }
             }
         }, { passive: true });
@@ -3210,6 +3440,7 @@
                     if (Math.abs(deltaSec) >= 2) {
                         curVideo.currentTime = Math.max(0, Math.min(curVideo.duration, scrubStartTime + deltaSec));
                     }
+                    if (wasPlayingBeforeSwipe) curVideo.play().catch(() => {});
                 }
             } else if (Math.hypot(dx, dy) < 10 && !e.target.closest('button, input')) {
                 const now = Date.now();
@@ -3275,6 +3506,7 @@
             drawerEl.classList.add('open');
         });
         drawerEl.querySelector('#p91-drawer-close').addEventListener('click', () => {
+            stopActivePreview();
             drawerEl.classList.remove('open');
         });
 
@@ -3284,6 +3516,7 @@
 
     function closeFeedMode() {
         if (!feedOpen) return;
+        stopActivePreview();
         stopFeedClock();
         if (feedProgressTimer) {
             clearInterval(feedProgressTimer);
@@ -3346,7 +3579,9 @@
             return;
         }
 
-        const video = document.querySelector('#player_one video, .video-js video, video');
+        const video = Array.from(document.querySelectorAll('#player_one video, .video-js video, video')).find(
+            (v) => !v.classList.contains('p91-preview-video') && !v.closest('#p91-feed-overlay, #p91-feed-drawer')
+        );
         if (!video) return;
 
         if (e.key === 'ArrowLeft') {
@@ -3526,7 +3761,7 @@
 
         panel.innerHTML = `
             <div class="p91-panel-head" id="p91-panel-head">
-                <span>⚡ 91Porn 增強 v1.7.5</span>
+                <span>⚡ 91Porn 增強 v1.8.0</span>
                 <div style="display:flex;align-items:center;gap:5px;">
                     <button type="button" id="p91-btn-feed-mini" class="p91-pbtn accent" style="padding:2px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="p91-panel-toggle" class="p91-pbtn" style="padding:2px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -3677,6 +3912,7 @@
             setTimeout(boot, 50);
             return;
         }
+        bypassSearchCooldown();
         createFloatingPanel();
         cleanAdsOnPage();
         enhanceVideoCards();
@@ -3698,7 +3934,7 @@
         window.addEventListener('touchmove', onScrollOrTouch, { passive: true });
 
         let timer = null;
-        const ignoredMutSelector = '#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-player-clock, #p91-seek-hud, #p91-toast, #p91-feed-overlay, #p91-feed-drawer, .vjs-control-bar, .vjs-loading-spinner, .vjs-text-track-display';
+        const ignoredMutSelector = '#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-player-clock, #p91-seek-hud, #p91-toast, #p91-feed-overlay, #p91-feed-drawer, .p91-thumb-box, .p91-preview-video, .vjs-control-bar, .vjs-loading-spinner, .vjs-text-track-display';
         const obs = new MutationObserver((mutations) => {
             if (feedOpen) return;
             const relevant = mutations.some((m) => {
@@ -3708,6 +3944,7 @@
             if (!relevant) return;
             clearTimeout(timer);
             timer = setTimeout(() => {
+                bypassSearchCooldown();
                 cleanAdsOnPage();
                 enhanceVideoCards();
                 setupInfiniteScroll();
