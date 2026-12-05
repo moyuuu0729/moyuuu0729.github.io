@@ -74,7 +74,7 @@
     const MAX_LOGS = 300;               // 最多保留操作紀錄筆數
     const MAX_DIFF_HISTORY = 120;       // 最多保留片單變動紀錄筆數
     // GitHub 一鍵登入 OAuth App Client ID（公開識別碼，非密鑰；建立 OAuth App 並勾選 Enable Device Flow 後填入，所有使用者即可一鍵登入自己的 GitHub 備份）
-    const DEFAULT_GITHUB_OAUTH_CLIENT_ID = '';
+    const DEFAULT_GITHUB_OAUTH_CLIENT_ID = 'Ov23li4Grwpt1azXcr7g';
     // ============================================
 
     const CONFIG_KEY = 'missav_playlists_config';
