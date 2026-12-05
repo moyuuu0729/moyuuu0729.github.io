@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.2
+// @version      1.6.3
 // @description  為 xpink-video.com 打造收藏頁通用掃描與 localStorage 串流反查、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
@@ -23,6 +23,7 @@
 
     const CFG_KEY = 'xpink_plus_cfg_v1';
     const WATCHED_KEY = 'xpink_plus_watched_v1';
+    const FAV_KEY = 'xpink_plus_favs_v1';
     const PREF_KEY = 'xpink_plus_pref_v1';
     const SHUFFLE_HIST_KEY = 'xpink_plus_shuffle_hist_v1';
     const THUMB_MAP_KEY = 'xpink_plus_thumb_map_v1';
@@ -50,13 +51,16 @@
     const AI_DETECT_RE = /(?:^|[^a-zA-Z0-9])(?:ai|aigc|deepfake|sora|kling|runway|luma|pika|hailuo|midjourney|flux|comfyui|stable\s*diffusion)(?:[^a-zA-Z0-9]|$)|(?:ai[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]|[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]ai)|(?:(?:^|[^a-zA-Z0-9])ai[_-][a-zA-Z0-9]+|[a-zA-Z0-9]+[_-]ai(?:[^a-zA-Z0-9]|$))|(?:人工智慧|人工智能|深度偽造|深度伪造)/i;
 
     const DOWNLOAD_ATTR_RE = /(?:download|dl[-_]?btn|save[-_]?btn|btn[-_]?dl|下載|下载|ダウンロード|保存)/i;
-    const KEEP_CTRL_RE = /(?:fav|favorite|bookmark|like|heart|star|play|collect|收藏|喜歡|好き)/i;
-    const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads)/i;
-    const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入)/i;
+    const NATIVE_FAV_RE = /(?:fav|favorite|bookmark|like|heart|star|collect|saved|收藏|喜歡|好き|お気に入り)/i;
+    const KEEP_CTRL_RE = /(?:play)/i;
+    const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads|magsrv|pemsrv|wpadmngr|bidgear|clickadu|monetag|a-ads|adskeeper|mgid|outbrain|taboola|bet365|1xbet|bc\.game)/i;
+    const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入|真人視訊|真人视讯|裸聊|首存|註冊送|注册送|官方入口|永久地址)/i;
     const STOP_TOKEN_RE = /^(?:https?|www|com|net|org|zh|tw|cn|en|jp|video|videos|watch|page|index|html|php|mp4|m3u8|影片|視頻|视频|最新|熱門|热门|推薦|推荐)$/i;
 
     let cfg = loadCfg();
     let watchedSet = loadWatchedSet();
+    let favMap = loadFavMap();
+    let favSaveTimer = null;
     let prefData = loadPrefData();
     let thumbMap = loadThumbMap();
     let thumbMapSaveTimer = null;
@@ -486,6 +490,212 @@
         showToast('🗑 已清除所有已看過紀錄');
     }
 
+    function loadFavMap() {
+        try {
+            const raw = GM_getValue(FAV_KEY, null);
+            if (!raw) return {};
+            const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return (obj && typeof obj === 'object') ? obj : {};
+        } catch {
+            return {};
+        }
+    }
+
+    function saveFavMap() {
+        clearTimeout(favSaveTimer);
+        favSaveTimer = setTimeout(() => {
+            try { GM_setValue(FAV_KEY, favMap); } catch {}
+        }, 200);
+    }
+
+    function getFavList() {
+        return Object.values(favMap).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    }
+
+    function isFavUrl(url) {
+        const key = normalizeVideoKey(url);
+        return Boolean(key && favMap[key]);
+    }
+
+    function updateFavCountUI() {
+        const cnt = Object.keys(favMap).length;
+        const panelBtn = document.getElementById('xp-btn-fav-list');
+        if (panelBtn) panelBtn.textContent = `⭐ 腳本收藏列表 (${cnt})`;
+        const feedListBtn = document.getElementById('xp-feed-fav-list-btn');
+        if (feedListBtn) feedListBtn.textContent = `⭐ 收藏 (${cnt})`;
+    }
+
+    function applyCardFavUI(card, fallbackInfo = null) {
+        if (!card) return;
+        const mediaBox = card.querySelector('.xp-media-box');
+        if (!mediaBox) return;
+        const url = card.dataset.xpUrl || fallbackInfo?.url || fallbackInfo?.source || '';
+        if (!url) return;
+
+        let btn = mediaBox.querySelector('.xp-fav-btn');
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'xp-fav-btn';
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const u = card.dataset.xpUrl || fallbackInfo?.url || fallbackInfo?.source || '';
+                toggleFavItem({
+                    url: u,
+                    poster: card.dataset.xpPoster || fallbackInfo?.poster || '',
+                    source: (u ? streamCache.get(u) : '') || fallbackInfo?.source || '',
+                    dataId: card.dataset.xpDataId || fallbackInfo?.dataId || '',
+                    title: card.dataset.xpTitle || fallbackInfo?.title || '影片',
+                    orient: card.dataset.xpOrient || fallbackInfo?.orient || '',
+                    isAi: card.dataset.xpAi === '1' || Boolean(fallbackInfo?.isAi)
+                });
+            });
+            mediaBox.appendChild(btn);
+        }
+
+        const faved = isFavUrl(url);
+        btn.classList.toggle('is-fav', faved);
+        btn.textContent = faved ? '★' : '☆';
+        btn.title = faved ? '取消收藏' : '加入腳本收藏';
+    }
+
+    function toggleFavItem(item) {
+        const rawUrl = item?.url || item?.source || '';
+        const key = normalizeVideoKey(rawUrl);
+        if (!key) {
+            showToast('⚠️ 無法取得影片網址，收藏失敗');
+            return false;
+        }
+
+        let added = false;
+        if (favMap[key]) {
+            delete favMap[key];
+            showToast('☆ 已從腳本收藏移除');
+        } else {
+            favMap[key] = {
+                url: item.url || rawUrl,
+                poster: item.poster || '',
+                source: item.source || (item.url ? streamCache.get(item.url) : '') || '',
+                dataId: item.dataId || '',
+                title: item.title || '影片',
+                orient: item.orient || '',
+                isAi: Boolean(item.isAi),
+                addedAt: Date.now()
+            };
+            added = true;
+            showToast('★ 已加入腳本收藏');
+        }
+        saveFavMap();
+        updateFavCountUI();
+
+        document.querySelectorAll('.xp-card-wrap').forEach((card) => {
+            if (normalizeVideoKey(card.dataset.xpUrl) === key) applyCardFavUI(card);
+        });
+
+        const feedFavBtn = document.getElementById('xp-fc-fav');
+        if (feedOpen && feedFavBtn) {
+            const cur = feedItems[feedIndex];
+            const curKey = normalizeVideoKey(cur?.url || cur?.source || '');
+            if (curKey === key) {
+                feedFavBtn.classList.toggle('fav-on', added);
+                feedFavBtn.textContent = added ? '★ 已收藏' : '☆ 收藏';
+            }
+        }
+
+        if (document.getElementById('xp-fav-drawer')?.classList.contains('open')) {
+            renderFavDrawer();
+        }
+        return added;
+    }
+
+    function ensureFavDrawer() {
+        let el = document.getElementById('xp-fav-drawer');
+        if (el) return el;
+        el = document.createElement('div');
+        el.id = 'xp-fav-drawer';
+        el.innerHTML = `
+            <div class="xp-drawer-head">
+                <span id="xp-fav-drawer-title">⭐ 腳本收藏列表 (0)</span>
+                <div style="display:flex;gap:6px;">
+                    <button type="button" id="xp-fav-play-all" class="xp-fbtn active">🎬 抖音播放</button>
+                    <button type="button" id="xp-fav-close" class="xp-fbtn">✕ 關閉</button>
+                </div>
+            </div>
+            <div class="xp-drawer-scroll">
+                <div id="xp-fav-grid" class="xp-drawer-grid"></div>
+            </div>
+        `;
+        ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
+            el.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
+        });
+        el.querySelector('#xp-fav-close').addEventListener('click', () => el.classList.remove('open'));
+        el.querySelector('#xp-fav-play-all').addEventListener('click', () => {
+            const list = getFavList();
+            if (!list.length) {
+                showToast('目前還沒有收藏影片');
+                return;
+            }
+            el.classList.remove('open');
+            if (feedOpen) closeFeedMode();
+            openFeedMode(list[0], list);
+        });
+        document.body.appendChild(el);
+        return el;
+    }
+
+    function renderFavDrawer() {
+        const el = ensureFavDrawer();
+        const list = getFavList();
+        el.querySelector('#xp-fav-drawer-title').textContent = `⭐ 腳本收藏列表 (${list.length})`;
+        const grid = el.querySelector('#xp-fav-grid');
+        grid.innerHTML = '';
+
+        if (!list.length) {
+            grid.innerHTML = '<div class="xp-drawer-footer">目前還沒有收藏影片，點擊封面右下角或抖音模式的 ☆ 即可收藏</div>';
+            return;
+        }
+
+        const frag = document.createDocumentFragment();
+        list.forEach((item, idx) => {
+            const watched = isWatchedUrl(item.url);
+            const cell = document.createElement('div');
+            cell.className = `xp-drawer-item${watched ? ' watched' : ''}`;
+            cell.innerHTML = `
+                <div class="xp-drawer-thumb">
+                    ${item.poster ? `<img referrerpolicy="no-referrer" src="${item.poster}" loading="lazy" alt="" />` : ''}
+                    <span class="xp-drawer-idx">#${idx + 1}</span>
+                    <div class="xp-drawer-tags">
+                        ${watched ? '<span class="xp-badge watched">✓</span>' : ''}
+                        ${item.isAi ? '<span class="xp-badge ai">AI</span>' : ''}
+                        ${item.orient ? `<span class="xp-badge ${item.orient === 'portrait' ? 'portrait' : ''}">${item.orient === 'portrait' ? '豎' : '橫'}</span>` : ''}
+                    </div>
+                    <button type="button" class="xp-fav-del" title="移除收藏">✕</button>
+                </div>
+                <div class="xp-drawer-caption"></div>
+            `;
+            cell.querySelector('.xp-drawer-caption').textContent = item.title || '影片';
+            cell.querySelector('.xp-fav-del').addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleFavItem(item);
+            });
+            cell.addEventListener('click', () => {
+                el.classList.remove('open');
+                if (feedOpen) closeFeedMode();
+                openFeedMode(item, list);
+            });
+            frag.appendChild(cell);
+        });
+        grid.appendChild(frag);
+    }
+
+    function openFavDrawer() {
+        const el = ensureFavDrawer();
+        renderFavDrawer();
+        el.classList.add('open');
+    }
+
     function getAiCountOnPage() {
         return document.querySelectorAll('.xp-card-wrap[data-xp-ai="1"]').length;
     }
@@ -553,6 +763,13 @@
         html[data-xp-ads="true"] iframe[src*="tsyndicate"],
         html[data-xp-ads="true"] iframe[src*="popads"],
         html[data-xp-ads="true"] iframe[src*="adsterra"],
+        html[data-xp-ads="true"] [class*="banner" i]:not([class^="xp-"]),
+        html[data-xp-ads="true"] [class*="promo" i]:not([class^="xp-"]),
+        html[data-xp-ads="true"] [class*="adv-" i]:not([class^="xp-"]),
+        html[data-xp-ads="true"] [class*="advert" i]:not([class^="xp-"]),
+        html[data-xp-ads="true"] [id*="banner" i]:not([id^="xp-"]),
+        html[data-xp-ads="true"] [data-zone],
+        html[data-xp-ads="true"] iframe:not([src*="xpink-video.com"]),
         html[data-xp-ads="true"] .xp-ad-hidden {
             display: none !important;
             visibility: hidden !important;
@@ -581,11 +798,81 @@
             height: 0 !important;
             pointer-events: none !important;
         }
+        
+        .xp-native-fav-hidden,
+        .xp-card-wrap [class*="fav" i]:not([class^="xp-"]),
+        .xp-card-wrap [class*="favorite" i]:not([class^="xp-"]),
+        .xp-card-wrap [class*="bookmark" i]:not([class^="xp-"]),
+        .xp-card-wrap [class*="collect" i]:not([class^="xp-"]),
+        .xp-card-wrap [class*="heart" i]:not([class^="xp-"]),
+        .xp-card-wrap [id*="fav" i]:not([id^="xp-"]),
+        a[href*="/fav"]:not([class^="xp-"]),
+        a[href*="/favorite"]:not([class^="xp-"]),
+        a[href*="/bookmark"]:not([class^="xp-"]),
+        a[href*="/collect"]:not([class^="xp-"]) {
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            width: 0 !important;
+            height: 0 !important;
+            pointer-events: none !important;
+        }
 
+        .xp-fav-btn {
+            position: absolute !important;
+            right: 7px !important;
+            bottom: 7px !important;
+            z-index: 26 !important;
+            width: 30px !important;
+            height: 30px !important;
+            border-radius: 50% !important;
+            border: 1px solid rgba(255, 255, 255, 0.28) !important;
+            background: rgba(15, 17, 23, 0.82) !important;
+            color: #e2e8f0 !important;
+            font-size: 15px !important;
+            line-height: 1 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            cursor: pointer !important;
+            backdrop-filter: blur(4px);
+            padding: 0 !important;
+        }
+        .xp-fav-btn.is-fav {
+            background: rgba(245, 158, 11, 0.94) !important;
+            border-color: #fde68a !important;
+            color: #111827 !important;
+        }
+        .xp-card-wrap.xp-previewing .xp-fav-btn {
+            bottom: 38px !important;
+            z-index: 28 !important;
+        }
+        .xp-fcbtn.fav-on {
+            background: linear-gradient(135deg, #f59e0b, #ec4899) !important;
+            border-color: transparent !important;
+            color: #fff !important;
+        }
+        .xp-fav-del {
+            position: absolute !important;
+            bottom: 4px !important;
+            right: 4px !important;
+            z-index: 3 !important;
+            width: 24px !important;
+            height: 24px !important;
+            border-radius: 50% !important;
+            border: 1px solid rgba(255, 255, 255, 0.28) !important;
+            background: rgba(15, 17, 23, 0.88) !important;
+            color: #fca5a5 !important;
+            font-size: 12px !important;
+            font-weight: 800 !important;
+            cursor: pointer !important;
+            padding: 0 !important;
+        }
         .xp-card-wrap {
             position: relative !important;
             transition: opacity 0.2s ease, filter 0.2s ease;
         }
+        
         html[data-xp-orient="landscape"] .xp-card-wrap:not([data-xp-orient="landscape"]),
         html[data-xp-orient="portrait"] .xp-card-wrap:not([data-xp-orient="portrait"]),
         html[data-xp-ai="only"] .xp-card-wrap:not([data-xp-ai="1"]),
@@ -838,7 +1125,9 @@
         #xp-feed-drawer,
         #xp-feed-drawer *,
         #xp-feed-rec-drawer,
-        #xp-feed-rec-drawer * {
+        #xp-feed-rec-drawer *,
+        #xp-fav-drawer,
+        #xp-fav-drawer * {
             box-sizing: border-box !important;
         }
         #xp-feed-overlay {
@@ -1128,7 +1417,8 @@
         #xp-feed-hud.show { opacity: 1; }
 
         #xp-feed-drawer,
-        #xp-feed-rec-drawer {
+        #xp-feed-rec-drawer,
+        #xp-fav-drawer {
             position: fixed !important;
             inset: 0 !important;
             width: 100% !important;
@@ -1141,7 +1431,8 @@
             overflow: hidden !important;
         }
         #xp-feed-drawer.open,
-        #xp-feed-rec-drawer.open { display: block !important; }
+        #xp-feed-rec-drawer.open,
+        #xp-fav-drawer.open { display: block !important; }
         .xp-drawer-head {
             position: absolute !important;
             top: 0; left: 0; right: 0;
@@ -1328,6 +1619,7 @@
             feedWatchedBtn.classList.toggle('ok-active', cfg.watchedMode === 'dim');
             feedWatchedBtn.classList.toggle('active', cfg.watchedMode === 'hide');
         }
+        updateFavCountUI();
     }
 
     function showToast(msg) {
@@ -1403,34 +1695,91 @@
         });
     }
 
+    function hideNativeFavoritesUI() {
+        document.querySelectorAll('a, button, li, div, section, aside').forEach((el) => {
+            if (el.id?.startsWith('xp-') || el.classList.contains('xp-native-fav-hidden')) return;
+            if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, .xp-card-wrap')) return;
+            if (el.querySelector('#xp-float-panel, .xp-card-wrap, main')) return;
+
+            const tag = el.tagName;
+            const href = (el.getAttribute('href') || '').trim();
+            const sig = `${String(el.className || '')} ${String(el.id || '')} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`;
+            const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+
+            const isFavLink = (tag === 'A' || tag === 'BUTTON' || tag === 'LI') && (
+                /(?:\/fav|\/favorite|\/bookmark|\/collect|\/saved|[?&](?:tab|view|page)=fav)/i.test(href) ||
+                (txt.length > 0 && txt.length <= 16 && /^(?:我的)?(?:收藏|收藏影片|收藏夾|已收藏|書籤|favorites?|bookmarks?|お気に入り)$/i.test(txt))
+            );
+            const isFavPanel = (tag === 'DIV' || tag === 'SECTION' || tag === 'ASIDE') &&
+                /(?:fav[-_]?list|favorite[-_]?modal|bookmark[-_]?drawer|my[-_]?fav|collect[-_]?box)/i.test(sig);
+
+            if (isFavLink || isFavPanel) {
+                el.classList.add('xp-native-fav-hidden');
+            }
+        });
+    }
+
     function cleanAdsOnPage() {
-        if (!cfg.blockAds || feedOpen || document.hidden) return;
+        if (feedOpen || document.hidden) return;
+        hideNativeFavoritesUI();
+        if (!cfg.blockAds) return;
+
         let removedOverlay = false;
 
+        // 1. 清除外部廣告網域的橫幅連結（含置頂／穿插在列表中的靜態廣告圖）
+        document.querySelectorAll('a[href]').forEach((a) => {
+            if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, .xp-card-wrap')) return;
+            if (a.classList.contains('xp-ad-hidden')) return;
+            const rawHref = (a.getAttribute('href') || '').trim();
+            if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
+
+            if (isExternalAdUrl(rawHref)) {
+                const hasBannerMedia = Boolean(a.querySelector('img, picture, canvas, gif, video'));
+                const hasAdWords = AD_MODAL_TEXT_RE.test(a.textContent || '');
+                if (hasBannerMedia || hasAdWords || AD_DOMAIN_RE.test(rawHref)) {
+                    const box = a.parentElement && a.parentElement.children.length === 1 && !a.parentElement.matches('body, main, header, nav')
+                        ? a.parentElement
+                        : a;
+                    box.classList.add('xp-ad-hidden');
+                    removedOverlay = true;
+                }
+            }
+        });
+
+        // 2. 清除非本站的第三方廣告 iframe
+        document.querySelectorAll('iframe').forEach((ifr) => {
+            if (ifr.closest('#xp-float-panel, #xp-feed-overlay')) return;
+            const src = ifr.getAttribute('src') || '';
+            if (!src || isExternalAdUrl(src) || AD_DOMAIN_RE.test(src)) {
+                ifr.classList.add('xp-ad-hidden');
+                ifr.remove();
+            }
+        });
+
+        // 3. 清除 fixed / sticky / 透明劫持浮層廣告（不再跳過多圖並列廣告）
         document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
             if (el.id?.startsWith('xp-') || el.classList.contains('xp-ad-hidden')) return;
-            if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer')) return;
+            if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer')) return;
             if (el.querySelector('video, header, nav, main, .xp-card-wrap')) return;
 
-            // 保護原站收藏清單／書籤彈窗（含有多張縮圖或收藏類 class/id 者不當成廣告）
-            const sig = `${String(el.className || '')} ${String(el.id || '')}`;
-            if (/fav|bookmark|collect|like|playlist|history|drawer|list/i.test(sig)) return;
-            if (el.querySelectorAll('img').length >= 2) return;
-
             const cs = getComputedStyle(el);
-            if (cs.position !== 'fixed') return;
-
+            const isFloating = cs.position === 'fixed' || cs.position === 'sticky';
             const z = parseInt(cs.zIndex, 10) || 0;
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
 
-            const isFullscreen = rect.width >= window.innerWidth * 0.75 && rect.height >= window.innerHeight * 0.5;
-            const isBanner = z >= 15 && (rect.width >= window.innerWidth * 0.6 || rect.height <= 150);
+            const isFullscreen = rect.width >= window.innerWidth * 0.72 && rect.height >= window.innerHeight * 0.45;
+            const isTransparentHijack = (isFloating || cs.position === 'absolute') && isFullscreen && z >= 50 && !(el.textContent || '').trim() && !el.querySelector('img, video, input, button');
+            const sig = `${String(el.className || '')} ${String(el.id || '')}`;
             const hasExtLink = Array.from(el.querySelectorAll('a[href]')).some((a) => isExternalAdUrl(a.href));
             const hasAdText = AD_MODAL_TEXT_RE.test(el.textContent || '');
-            const looksLikeAd = hasExtLink || hasAdText || (isFullscreen && /ad|promo|banner|interstitial/i.test(sig));
+            const isBanner = isFloating && (z >= 10 || rect.width >= window.innerWidth * 0.55 || rect.height <= 180);
 
-            if (looksLikeAd || (isBanner && hasExtLink && el.querySelector('img'))) {
+            if (
+                isTransparentHijack ||
+                (isFloating && (hasExtLink || hasAdText || /ad|promo|banner|interstitial|float|notice/i.test(sig))) ||
+                (isBanner && hasExtLink && el.querySelector('img'))
+            ) {
                 el.classList.add('xp-ad-hidden');
                 removedOverlay = true;
             }
@@ -1470,6 +1819,15 @@
 
             if (isDownloadControl) {
                 el.classList.add('xp-cover-clean-hidden');
+                return;
+            }
+
+            const isNativeFavControl =
+                NATIVE_FAV_RE.test(metaStr) ||
+                ((tag === 'A' || tag === 'BUTTON' || tag === 'SPAN' || tag === 'I') && shortText.length <= 12 && NATIVE_FAV_RE.test(shortText));
+
+            if (isNativeFavControl) {
+                el.classList.add('xp-native-fav-hidden');
                 return;
             }
 
@@ -2670,6 +3028,7 @@
 
             if (card.dataset.xpEnhanced === '1') {
                 cleanCardOverlays(card, mediaBox, coverEl);
+                applyCardFavUI(card);
                 if (card.dataset.xpOrientVerified !== '1') {
                     const realPoster = img ? getImgRealSrc(img, location.href) : '';
                     if (!card.dataset.xpOrient && img && img.complete && img.naturalWidth > 40 && !isPlaceholderImgUrl(img.currentSrc || img.src)) {
@@ -2723,6 +3082,7 @@
             }
 
             applyCardWatchedUI(card);
+            applyCardFavUI(card, info);
 
             const urlOrient = parseOrientFromUrl(info.source || info.url);
             if (urlOrient) {
@@ -2758,9 +3118,7 @@
             if (!canEnhancePlayback) return;
 
             const onCoverClick = (e) => {
-                // 點擊原本的收藏／愛心／刪除收藏按鈕時放行給原站
-                const clickedCtrl = e.target.closest('button, [role="button"], .fav, .favorite, .bookmark, .like, .heart, [class*="remove"], [class*="delete"]');
-                if (clickedCtrl && !clickedCtrl.closest('.xp-inline-preview')) return;
+                if (e.target.closest('.xp-fav-btn')) return;
 
                 if (e.target.closest('.xp-inline-status a')) {
                     e.stopPropagation();
@@ -3150,7 +3508,8 @@
             : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
-    function openFeedMode(startItem = null) {
+    // 原本：function openFeedMode(startItem = null) {
+    function openFeedMode(startItem = null, customList = null) {
         if (feedOpen) return;
         const targetStart = startItem && typeof startItem === 'object' && (startItem.url || startItem.source) ? startItem : null;
 
@@ -3176,6 +3535,8 @@
                 <button type="button" id="xp-feed-ai-btn" class="xp-fbtn ${cfg.aiFilter === 'only' ? 'ai-active' : (cfg.aiFilter === 'exclude' ? 'active' : '')}">${getAiFilterLabel()}</button>
                 <button type="button" id="xp-feed-orient-btn" class="xp-fbtn ${cfg.orientFilter !== 'all' ? 'active' : ''}">${getOrientLabel()}</button>
                 <button type="button" id="xp-feed-drawer-btn" class="xp-fbtn">☰ 選集</button>
+                <!-- 新增 (2) 收藏列表按鈕 -->
+                <button type="button" id="xp-feed-fav-list-btn" class="xp-fbtn">⭐ 收藏 (${Object.keys(favMap).length})</button>
                 <span id="xp-feed-counter" class="xp-fbtn">0 / 0</span>
                 <button type="button" id="xp-feed-clock" class="xp-fbtn">00:00</button>
             </div>
@@ -3195,6 +3556,8 @@
                     <button type="button" class="xp-fcbtn" data-fseek="-10">⏪ -10s</button>
                     <button type="button" class="xp-fcbtn accent" id="xp-fc-play">⏯ 播放</button>
                     <button type="button" class="xp-fcbtn" data-fseek="10">+10s ⏩</button>
+                    <!-- 新增 (3) 收藏切換按鈕 -->
+                    <button type="button" class="xp-fcbtn" id="xp-fc-fav">☆ 收藏</button>
                     <button type="button" class="xp-fcbtn" id="xp-fc-speed">${cfg.playbackRate}x</button>
                     <button type="button" class="xp-fcbtn" id="xp-fc-mute">${cfg.feedMuted ? '🔇 靜音' : '🔊 有聲'}</button>
                     <button type="button" class="xp-fcbtn" id="xp-fc-fs">⛶ 全螢幕</button>
@@ -3339,6 +3702,12 @@
             titleEl.textContent = item.title || '';
             rangeEl.value = '0';
             timeEl.textContent = '00:00 / 00:00';
+            const favBtn = overlay.querySelector('#xp-fc-fav');
+            if (favBtn) {
+                const faved = isFavUrl(item.url || item.source);
+                favBtn.classList.toggle('fav-on', faved);
+                favBtn.textContent = faved ? '★ 已收藏' : '☆ 收藏';
+            }
         };
 
         const bindProgress = (video) => {
@@ -3584,13 +3953,18 @@
             feedIndex = 0;
             feedVisitedUrls.clear();
 
-            const existing = new Set();
-            let raw = collectFeedItemsFromDoc(document, location.href, existing);
-            if (cfg.orientFilter !== 'all') {
-                await Promise.all(raw.map(async (it) => { if (!it.orient && it.poster) it.orient = await detectImageOrient(it.poster); }));
+            if (Array.isArray(customList) && customList.length > 0) {
+                feedItems = customList.map((it) => Object.assign({}, it));
+                feedNextUrl = '';
+            } else {
+                const existing = new Set();
+                let raw = collectFeedItemsFromDoc(document, location.href, existing);
+                if (cfg.orientFilter !== 'all') {
+                    await Promise.all(raw.map(async (it) => { if (!it.orient && it.poster) it.orient = await detectImageOrient(it.poster); }));
+                }
+                feedItems = raw.filter(passFeedFilters);
+                feedNextUrl = infNextUrl || findNextPageUrl(document, location.href);
             }
-            feedItems = raw.filter(passFeedFilters);
-            feedNextUrl = infNextUrl || findNextPageUrl(document, location.href);
             feedVisitedUrls.add(location.href);
 
             let startIdx = 0;
@@ -3863,6 +4237,17 @@
             if (item?.url) window.open(item.url, '_blank', 'noopener');
         });
 
+        overlay.querySelector('#xp-fc-fav').addEventListener('click', () => {
+            const item = feedItems[feedIndex];
+            if (item) toggleFavItem(item);
+        });
+
+        overlay.querySelector('#xp-feed-fav-list-btn').addEventListener('click', () => {
+            drawerEl.classList.remove('open');
+            recDrawerEl.classList.remove('open');
+            openFavDrawer();
+        });
+
         overlay.querySelector('#xp-feed-rec-btn').addEventListener('click', () => {
             drawerEl.classList.remove('open');
             recDrawerEl.classList.add('open');
@@ -3954,6 +4339,8 @@
         if (!feedOpen || ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
         const v = document.querySelectorAll('#xp-feed-track > .xp-feed-slide')[feedIndex]?.querySelector('video');
         if (e.key === 'Escape') {
+            const favOpen = document.getElementById('xp-fav-drawer')?.classList.contains('open');
+            if (favOpen) { document.getElementById('xp-fav-drawer').classList.remove('open'); return; }
             const recOpen = document.getElementById('xp-feed-rec-drawer')?.classList.contains('open');
             const drwOpen = document.getElementById('xp-feed-drawer')?.classList.contains('open');
             if (recOpen) document.getElementById('xp-feed-rec-drawer').classList.remove('open');
@@ -3965,35 +4352,6 @@
         else if (e.key === 'ArrowRight' && v && Number.isFinite(v.duration)) v.currentTime = Math.min(v.duration, v.currentTime + 5);
         else if (e.code === 'Space' && v) { e.preventDefault(); v.paused ? v.play().catch(() => {}) : v.pause(); }
     });
-
-    // ==================== 8. 一鍵診斷與懸浮控制面板 ====================
-    async function copyDiagnosticReport() {
-        const cards = document.querySelectorAll('.xp-card-wrap');
-        const firstCard = cards[0] || document.querySelector('main img, article img, .card img')?.closest('article, li, div');
-        const lsKeys = [];
-        try {
-            for (let i = 0; i < window.localStorage.length; i++) {
-                const k = window.localStorage.key(i);
-                if (k && !k.startsWith('xpink_plus_') && !/token|auth|session|pass|secret|jwt|cookie/i.test(k)) {
-                    lsKeys.push(k);
-                }
-            }
-        } catch {}
-
-        const report = [
-            `URL: ${location.pathname}${location.search}${location.hash}`,
-            `isFav: ${isFavoritesPage()} | xpCards: ${cards.length} | imgs: ${document.querySelectorAll('img').length} | videos: ${document.querySelectorAll('video').length} | lsMap: ${siteStorageMap.size}`,
-            `lsKeys: ${lsKeys.join(', ') || '(none)'}`,
-            `firstCardHTML:\n${(firstCard?.outerHTML || '(none)').slice(0, 1200)}`
-        ].join('\n');
-
-        try {
-            await navigator.clipboard.writeText(report);
-            showToast('🩺 已複製收藏頁診斷資訊，直接貼上即可');
-        } catch {
-            prompt('請長按全選複製以下診斷資訊：', report);
-        }
-    }
 
     function createFloatingPanel() {
         if (!document.body || document.getElementById('xp-float-panel')) return;
@@ -4021,7 +4379,7 @@
                     <button type="button" id="xp-btn-refresh-now" class="xp-btn">🎲 立即換批</button>
                     <button type="button" id="xp-btn-inf" class="xp-btn ${cfg.infiniteScroll ? 'on' : ''}">♾️ 無限滾動</button>
                     <button type="button" id="xp-btn-ads" class="xp-btn ${cfg.blockAds ? 'on' : ''}">🛡️ 去廣告</button>
-                    <button type="button" id="xp-btn-diag" class="xp-btn" style="grid-column: 1 / -1;">🩺 診斷複製（收藏頁異常時點此）</button>
+                    <button type="button" id="xp-btn-fav-list" class="xp-btn" style="grid-column: 1 / -1;">⭐ 腳本收藏列表 (${Object.keys(favMap).length})</button>
                 </div>
             </div>
         `;
@@ -4111,7 +4469,7 @@
             if (cfg.blockAds) cleanAdsOnPage();
         });
 
-        panel.querySelector('#xp-btn-diag').addEventListener('click', copyDiagnosticReport);
+        panel.querySelector('#xp-btn-fav-list').addEventListener('click', openFavDrawer);
     }
 
     // ==================== 9. 啟動與監聽 ====================
@@ -4165,6 +4523,17 @@
         document.addEventListener('touchstart', () => {
             lastTouchTs = Date.now();
         }, { passive: true, capture: true });
+
+        document.addEventListener('click', (e) => {
+            if (!cfg.blockAds) return;
+            const a = e.target.closest('a[href]');
+            if (!a || a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer')) return;
+            if (isExternalAdUrl(a.getAttribute('href'))) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                notifyAdBlocked('🛡️ 已攔截外站廣告跳轉');
+            }
+        }, true);
 
         document.addEventListener('click', (e) => {
             if (feedOpen) return;
