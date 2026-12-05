@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.4
+// @version      1.6.5
 // @description  為 xpink-video.com 打造收藏頁通用掃描與 localStorage 串流反查、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
@@ -53,8 +53,8 @@
     const DOWNLOAD_ATTR_RE = /(?:download|dl[-_]?btn|save[-_]?btn|btn[-_]?dl|下載|下载|ダウンロード|保存)/i;
     const NATIVE_FAV_RE = /(?:fav|favorite|bookmark|like|heart|star|collect|saved|收藏|喜歡|好き|お気に入り)/i;
     const KEEP_CTRL_RE = /(?:play)/i;
-    const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads|magsrv|pemsrv|wpadmngr|bidgear|clickadu|monetag|a-ads|adskeeper|mgid|outbrain|taboola|highperformanceformat|profitablegate|effectivegatecpm|topcreativeformat|betterbannerscloud|alwingulla|glizauvo|ptapjmp|aucdn|bet365|1xbet|bc\.game|livecam|camsoda|myfreecams)/i;
-    const AD_SCRIPT_PATH_RE = /(?:popunder|popads|ad-?provider|adserver|adsystem|invoke\.js|vast\.xml|\/ads\/|\/advert|\/banner\/|zoneid=|spot_id=)/i;
+    const AD_DOMAIN_RE = /(?:bance\.jp|toptoon\.jp|fam-ad\.com|ad-stir\.com|i-mobile\.co\.jp|im-apps\.net|shinobi\.jp|admage\.jp|geniee\.co\.jp|gsspcln\.jp|fluct\.jp|microad\.jp|nend\.net|zucks\.net|ad-nex\.com|j-a-net\.jp|a8\.net|dable\.io|logly\.co\.jp|popin\.cc|exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads|magsrv|pemsrv|wpadmngr|bidgear|clickadu|monetag|a-ads|adskeeper|mgid|outbrain|taboola|highperformanceformat|profitablegate|effectivegatecpm|topcreativeformat|betterbannerscloud|alwingulla|glizauvo|ptapjmp|aucdn|bet365|1xbet|bc\.game|livecam|camsoda|myfreecams)/i;
+    const AD_SCRIPT_PATH_RE = /(?:dsp-track|ssp-track|click-tag|infomark\.png|\/optout\/|popunder|popads|ad-?provider|adserver|adsystem|invoke\.js|vast\.xml|\/ads\/|\/advert|\/banner\/|zoneid=|spot_id=)/i;
     const AD_LINK_PATH_RE = /(?:^\/(?:go|out|jump|ad|ads|promo|redirect|aff|banner)(?:\/|\?|$)|[?&](?:ad_id|zoneid|aff_id)=)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入|真人視訊|真人视讯|裸聊|首存|註冊送|注册送|官方入口|永久地址)/i;
     const STOP_TOKEN_RE = /^(?:https?|www|com|net|org|zh|tw|cn|en|jp|video|videos|watch|page|index|html|php|mp4|m3u8|影片|視頻|视频|最新|熱門|热门|推薦|推荐)$/i;
@@ -772,6 +772,17 @@
         html[data-xp-ads="true"] [id*="banner" i]:not([id^="xp-"]),
         html[data-xp-ads="true"] [data-zone],
         html[data-xp-ads="true"] iframe:not([src*="xpink-video.com"]),
+        html[data-xp-ads="true"] iframe[src*="bance.jp"],
+        html[data-xp-ads="true"] iframe[src*="fam-ad"],
+        html[data-xp-ads="true"] iframe[src*="ad-stir"],
+        html[data-xp-ads="true"] iframe[src*="i-mobile"],
+        html[data-xp-ads="true"] iframe[src*="shinobi"],
+        html[data-xp-ads="true"] iframe[width="300"][height="250"],
+        html[data-xp-ads="true"] iframe[width="320"][height="50"],
+        html[data-xp-ads="true"] iframe[width="320"][height="100"],
+        html[data-xp-ads="true"] iframe[width="728"][height="90"],
+        html[data-xp-ads="true"] a[href*="bance.jp"],
+        html[data-xp-ads="true"] img[src*="bance.jp"],
         html[data-xp-ads="true"] .xp-ad-hidden {
             display: none !important;
             visibility: hidden !important;
@@ -1832,14 +1843,65 @@
             }
         });
 
-        // 3. 清除非本站 iframe
-        document.querySelectorAll('iframe').forEach((ifr) => {
-            if (ifr.closest('#xp-float-panel, #xp-feed-overlay')) return;
+        // 3. 清除廣告 iframe（含 bance.jp、about:blank 動態寫入、標準廣告尺寸與外層 300x250 空殼）
+        const removeAdIframe = (ifr) => {
+            if (!ifr || ifr.closest('#xp-float-panel, #xp-feed-overlay')) return;
             const src = ifr.getAttribute('src') || '';
-            if (!src || isExternalAdUrl(src) || AD_DOMAIN_RE.test(src)) {
-                ifr.classList.add('xp-ad-hidden');
-                ifr.remove();
+            const srcdoc = ifr.getAttribute('srcdoc') || '';
+            const r = ifr.getBoundingClientRect();
+            const w = parseInt(ifr.getAttribute('width'), 10) || Math.round(r.width);
+            const h = parseInt(ifr.getAttribute('height'), 10) || Math.round(r.height);
+
+            const isStdAdSize =
+                (w >= 290 && w <= 340 && h >= 240 && h <= 290) || // 300x250, 336x280
+                (w >= 290 && w <= 340 && h >= 45 && h <= 115) ||  // 320x50, 320x100, 300x100
+                (w >= 460 && h >= 50 && h <= 110) ||              // 468x60, 728x90
+                (w >= 150 && w <= 310 && h >= 580 && h <= 620);   // 160x600, 300x600
+
+            let innerHtml = '';
+            try {
+                innerHtml = ifr.contentDocument?.documentElement?.innerHTML || '';
+            } catch {}
+
+            const combined = `${src} ${srcdoc} ${innerHtml}`;
+            const isAdIframe =
+                !src ||
+                src === 'about:blank' ||
+                isExternalAdUrl(src) ||
+                AD_DOMAIN_RE.test(combined) ||
+                AD_SCRIPT_PATH_RE.test(combined) ||
+                isStdAdSize;
+
+            if (!isAdIframe) return;
+
+            // 連同只包著這塊廣告的外層空殼一起隱藏，避免留下 300x250 空白塊
+            let wrap = ifr.parentElement;
+            for (let depth = 0; depth < 2 && wrap && !wrap.matches('body, main, header, nav, #xp-float-panel'); depth++) {
+                if (wrap.querySelector('video, .xp-card-wrap, header, nav, main')) break;
+                const wr = wrap.getBoundingClientRect();
+                const onlyAdLike = wrap.querySelectorAll('a, img, iframe').length <= 3 && wr.width <= 360 && wr.height <= 320;
+                if (wrap.children.length === 1 || onlyAdLike) {
+                    wrap.classList.add('xp-ad-hidden');
+                    wrap = wrap.parentElement;
+                } else {
+                    break;
+                }
             }
+
+            ifr.classList.add('xp-ad-hidden');
+            ifr.remove();
+            removedOverlay = true;
+        };
+
+        document.querySelectorAll('iframe').forEach(removeAdIframe);
+        document.querySelectorAll('[data-xp-shadow-host="1"]').forEach((host) => {
+            try {
+                host.shadowRoot?.querySelectorAll('iframe').forEach(removeAdIframe);
+                const hr = host.getBoundingClientRect();
+                if (hr.width >= 280 && hr.width <= 360 && hr.height >= 230 && hr.height <= 300) {
+                    host.classList.add('xp-ad-hidden');
+                }
+            } catch {}
         });
 
         // 4. 清除 fixed / sticky / Shadow DOM / 透明劫持浮層（不再因內含廣告 <video> 而誤放行）
@@ -4450,7 +4512,7 @@
 
         panel.innerHTML = `
             <div class="xp-panel-head" id="xp-panel-head">
-                <span>⚡ Xpink 增強 v1.6.4</span>
+                <span>⚡ Xpink 增強</span>
                 <div style="display:flex;gap:5px;">
                     <button type="button" id="xp-btn-feed-mini" class="xp-btn accent" style="padding:3px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="xp-panel-toggle" class="xp-btn" style="padding:3px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
