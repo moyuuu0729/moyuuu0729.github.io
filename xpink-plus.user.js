@@ -53,7 +53,9 @@
     const DOWNLOAD_ATTR_RE = /(?:download|dl[-_]?btn|save[-_]?btn|btn[-_]?dl|下載|下载|ダウンロード|保存)/i;
     const NATIVE_FAV_RE = /(?:fav|favorite|bookmark|like|heart|star|collect|saved|收藏|喜歡|好き|お気に入り)/i;
     const KEEP_CTRL_RE = /(?:play)/i;
-    const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads|magsrv|pemsrv|wpadmngr|bidgear|clickadu|monetag|a-ads|adskeeper|mgid|outbrain|taboola|bet365|1xbet|bc\.game)/i;
+    const AD_DOMAIN_RE = /(?:exoclick|juicyads|trafficjunky|tsyndicate|realsrv|popads|adtng|adsco|onclickalgo|acscdn|twinrdsrv|stripchat|chaturbate|livejasmin|bongacams|doubleclick|googlesyndication|propellerads|adsterra|hilltopads|magsrv|pemsrv|wpadmngr|bidgear|clickadu|monetag|a-ads|adskeeper|mgid|outbrain|taboola|highperformanceformat|profitablegate|effectivegatecpm|topcreativeformat|betterbannerscloud|alwingulla|glizauvo|ptapjmp|aucdn|bet365|1xbet|bc\.game|livecam|camsoda|myfreecams)/i;
+    const AD_SCRIPT_PATH_RE = /(?:popunder|popads|ad-?provider|adserver|adsystem|invoke\.js|vast\.xml|\/ads\/|\/advert|\/banner\/|zoneid=|spot_id=)/i;
+    const AD_LINK_PATH_RE = /(?:^\/(?:go|out|jump|ad|ads|promo|redirect|aff|banner)(?:\/|\?|$)|[?&](?:ad_id|zoneid|aff_id)=)/i;
     const AD_MODAL_TEXT_RE = /(?:下载\s*app|下載\s*app|立即下载|立即下載|广告|廣告|赞助|贊助|博彩|澳门|澳門|彩票|同城|约炮|約炮|点击进入|點擊進入|真人視訊|真人视讯|裸聊|首存|註冊送|注册送|官方入口|永久地址)/i;
     const STOP_TOKEN_RE = /^(?:https?|www|com|net|org|zh|tw|cn|en|jp|video|videos|watch|page|index|html|php|mp4|m3u8|影片|視頻|视频|最新|熱門|热门|推薦|推荐)$/i;
 
@@ -1661,10 +1663,20 @@
         }
     }
 
+    function isAdScriptOrFrameUrl(rawUrl, isIframe = false) {
+        const s = String(rawUrl || '').trim();
+        if (!s) return false;
+        if (AD_DOMAIN_RE.test(s) || AD_SCRIPT_PATH_RE.test(s)) return true;
+        if (isIframe && isExternalAdUrl(s)) return true;
+        return false;
+    }
+
     function installAdHooks() {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         [window, pageWin].forEach((win) => {
             if (!win) return;
+
+            // 1. 攔截 window.open 彈窗
             if (typeof win.open === 'function' && !win.__xpOpenHooked) {
                 const origOpen = win.open.bind(win);
                 win.open = function (url, target, features) {
@@ -1676,6 +1688,51 @@
                 };
                 win.__xpOpenHooked = true;
             }
+
+            // 2. 攔截程式自動建立 <a> 並呼叫 .click() 的偷開分頁廣告
+            if (win.HTMLAnchorElement?.prototype && !win.HTMLAnchorElement.prototype.__xpClickHooked) {
+                const origAnchorClick = win.HTMLAnchorElement.prototype.click;
+                win.HTMLAnchorElement.prototype.click = function () {
+                    const href = this.getAttribute('href') || this.href || '';
+                    if (cfg.blockAds && href && (isExternalAdUrl(href) || AD_LINK_PATH_RE.test(href))) {
+                        notifyAdBlocked('🛡️ 已攔截自動跳轉廣告');
+                        return;
+                    }
+                    return origAnchorClick.apply(this, arguments);
+                };
+                win.HTMLAnchorElement.prototype.__xpClickHooked = true;
+            }
+
+            // 3. 攔截直接賦值 script.src = ... / iframe.src = ...
+            const hookSrcProp = (proto, isIframe) => {
+                if (!proto || proto.__xpSrcHooked) return;
+                const desc = Object.getOwnPropertyDescriptor(proto, 'src');
+                if (desc && desc.set) {
+                    Object.defineProperty(proto, 'src', {
+                        configurable: true,
+                        get() { return desc.get.call(this); },
+                        set(val) {
+                            if (cfg.blockAds && isAdScriptOrFrameUrl(val, isIframe)) return;
+                            return desc.set.call(this, val);
+                        }
+                    });
+                    proto.__xpSrcHooked = true;
+                }
+            };
+            hookSrcProp(win.HTMLScriptElement?.prototype, false);
+            hookSrcProp(win.HTMLIFrameElement?.prototype, true);
+
+            // 4. 標記 Shadow DOM 宿主，避免廣告藏在 closed shadowRoot 裡逃過掃描
+            if (win.Element?.prototype?.attachShadow && !win.Element.prototype.__xpShadowHooked) {
+                const origAttachShadow = win.Element.prototype.attachShadow;
+                win.Element.prototype.attachShadow = function (init) {
+                    try { this.dataset.xpShadowHost = '1'; } catch {}
+                    return origAttachShadow.call(this, init);
+                };
+                win.Element.prototype.__xpShadowHooked = true;
+            }
+
+            // 5. 攔截 setAttribute('src', ...)
             if (win.document && typeof win.document.createElement === 'function' && !win.document.__xpCreateHooked) {
                 const origCreate = win.document.createElement.bind(win.document);
                 win.document.createElement = function (tagName, options) {
@@ -1684,7 +1741,7 @@
                     if (tag === 'script' || tag === 'iframe') {
                         const origSetAttr = el.setAttribute.bind(el);
                         el.setAttribute = function (name, val) {
-                            if (cfg.blockAds && name.toLowerCase() === 'src' && AD_DOMAIN_RE.test(String(val))) return;
+                            if (cfg.blockAds && name.toLowerCase() === 'src' && isAdScriptOrFrameUrl(val, tag === 'iframe')) return;
                             return origSetAttr(name, val);
                         };
                     }
@@ -1721,32 +1778,61 @@
 
     function cleanAdsOnPage() {
         if (feedOpen || document.hidden) return;
-        hideNativeFavoritesUI();
+        if (typeof hideNativeFavoritesUI === 'function') hideNativeFavoritesUI();
         if (!cfg.blockAds) return;
 
         let removedOverlay = false;
 
-        // 1. 清除外部廣告網域的橫幅連結（含置頂／穿插在列表中的靜態廣告圖）
+        // 1. 清除外部廣告連結與同站跳轉連結（含穿插在列表中的橫幅或廣告卡片）
         document.querySelectorAll('a[href]').forEach((a) => {
-            if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, .xp-card-wrap')) return;
+            if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer')) return;
             if (a.classList.contains('xp-ad-hidden')) return;
+
             const rawHref = (a.getAttribute('href') || '').trim();
             if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
 
-            if (isExternalAdUrl(rawHref)) {
-                const hasBannerMedia = Boolean(a.querySelector('img, picture, canvas, gif, video'));
-                const hasAdWords = AD_MODAL_TEXT_RE.test(a.textContent || '');
-                if (hasBannerMedia || hasAdWords || AD_DOMAIN_RE.test(rawHref)) {
+            const isExt = isExternalAdUrl(rawHref);
+            const isAdPath = AD_LINK_PATH_RE.test(rawHref) || AD_DOMAIN_RE.test(rawHref);
+            if (!isExt && !isAdPath) return;
+
+            const hasBannerMedia = Boolean(a.querySelector('img, picture, canvas, video, svg'));
+            const hasAdWords = AD_MODAL_TEXT_RE.test(a.textContent || '');
+            const isBlankTarget = a.getAttribute('target') === '_blank';
+
+            if (hasBannerMedia || hasAdWords || isAdPath || isBlankTarget) {
+                const parentCard = a.closest('.xp-card-wrap');
+                if (parentCard && isExternalAdUrl(parentCard.dataset.xpUrl || rawHref)) {
+                    parentCard.classList.add('xp-ad-hidden');
+                } else {
                     const box = a.parentElement && a.parentElement.children.length === 1 && !a.parentElement.matches('body, main, header, nav')
                         ? a.parentElement
                         : a;
                     box.classList.add('xp-ad-hidden');
+                }
+                removedOverlay = true;
+            }
+        });
+
+        // 2. 清除穿插的扁長條橫幅圖片／GIF（常見 320x50、728x90、468x60 等比例）
+        document.querySelectorAll('img').forEach((img) => {
+            if (img.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, header, nav, .xp-card-wrap')) return;
+            if (img.classList.contains('xp-ad-hidden')) return;
+
+            const src = img.currentSrc || img.getAttribute('src') || '';
+            const rect = img.getBoundingClientRect();
+            const isWideBanner = rect.width >= 240 && rect.height >= 24 && rect.height <= 200 && (rect.width / rect.height) >= 2.6;
+            const isGifAd = /\.gif(?:\?|$)/i.test(src) && rect.width >= 120;
+
+            if (isWideBanner || isGifAd || AD_DOMAIN_RE.test(src)) {
+                const host = img.closest('a, div, section, aside') || img;
+                if (!host.querySelector('main, header, nav, .xp-card-wrap')) {
+                    host.classList.add('xp-ad-hidden');
                     removedOverlay = true;
                 }
             }
         });
 
-        // 2. 清除非本站的第三方廣告 iframe
+        // 3. 清除非本站 iframe
         document.querySelectorAll('iframe').forEach((ifr) => {
             if (ifr.closest('#xp-float-panel, #xp-feed-overlay')) return;
             const src = ifr.getAttribute('src') || '';
@@ -1756,11 +1842,11 @@
             }
         });
 
-        // 3. 清除 fixed / sticky / 透明劫持浮層廣告（不再跳過多圖並列廣告）
-        document.querySelectorAll('div, section, aside, a, dialog').forEach((el) => {
+        // 4. 清除 fixed / sticky / Shadow DOM / 透明劫持浮層（不再因內含廣告 <video> 而誤放行）
+        document.querySelectorAll('div, section, aside, a, dialog, [data-xp-shadow-host="1"]').forEach((el) => {
             if (el.id?.startsWith('xp-') || el.classList.contains('xp-ad-hidden')) return;
             if (el.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer')) return;
-            if (el.querySelector('video, header, nav, main, .xp-card-wrap')) return;
+            if (el.querySelector('header, nav, main, .xp-card-wrap')) return;
 
             const cs = getComputedStyle(el);
             const isFloating = cs.position === 'fixed' || cs.position === 'sticky';
@@ -1768,17 +1854,19 @@
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
 
+            const isShadowAd = el.dataset.xpShadowHost === '1' && (isFloating || z >= 10 || el.parentElement === document.body);
             const isFullscreen = rect.width >= window.innerWidth * 0.72 && rect.height >= window.innerHeight * 0.45;
             const isTransparentHijack = (isFloating || cs.position === 'absolute') && isFullscreen && z >= 50 && !(el.textContent || '').trim() && !el.querySelector('img, video, input, button');
             const sig = `${String(el.className || '')} ${String(el.id || '')}`;
-            const hasExtLink = Array.from(el.querySelectorAll('a[href]')).some((a) => isExternalAdUrl(a.href));
+            const hasExtLink = Array.from(el.querySelectorAll('a[href]')).some((a) => isExternalAdUrl(a.href) || AD_LINK_PATH_RE.test(a.getAttribute('href') || ''));
             const hasAdText = AD_MODAL_TEXT_RE.test(el.textContent || '');
-            const isBanner = isFloating && (z >= 10 || rect.width >= window.innerWidth * 0.55 || rect.height <= 180);
+            const isSmallFloatingBanner = isFloating && rect.height <= 220 && (z >= 10 || rect.width >= window.innerWidth * 0.5);
 
             if (
+                isShadowAd ||
                 isTransparentHijack ||
-                (isFloating && (hasExtLink || hasAdText || /ad|promo|banner|interstitial|float|notice/i.test(sig))) ||
-                (isBanner && hasExtLink && el.querySelector('img'))
+                (isFloating && (hasExtLink || hasAdText || /ad|promo|banner|interstitial|float|notice|popup|modal|sponsor/i.test(sig))) ||
+                (isSmallFloatingBanner && (hasExtLink || el.querySelector('img, video, iframe')))
             ) {
                 el.classList.add('xp-ad-hidden');
                 removedOverlay = true;
