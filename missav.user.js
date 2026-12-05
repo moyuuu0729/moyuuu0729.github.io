@@ -1,13 +1,17 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.10
-// @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結與列表自動載入下一頁
+// @version      8.13
+// @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結、列表自動載入下一頁與 GitHub 一鍵登入雲端備份
 // @match        https://missav.ws/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @connect      github.com
+// @connect      api.github.com
+// @connect      gist.githubusercontent.com
 // @run-at       document-start
 // @updateURL    https://moyuuu0729.github.io/missav.user.js
 // @downloadURL  https://moyuuu0729.github.io/missav.user.js
@@ -69,6 +73,8 @@
     const MAX_PAGES = 100;              // 單一片單最多抓取頁數上限
     const MAX_LOGS = 300;               // 最多保留操作紀錄筆數
     const MAX_DIFF_HISTORY = 120;       // 最多保留片單變動紀錄筆數
+    // GitHub 一鍵登入 OAuth App Client ID（公開識別碼，非密鑰；建立 OAuth App 並勾選 Enable Device Flow 後填入，所有使用者即可一鍵登入自己的 GitHub 備份）
+    const DEFAULT_GITHUB_OAUTH_CLIENT_ID = '';
     // ============================================
 
     const CONFIG_KEY = 'missav_playlists_config';
@@ -86,6 +92,11 @@
     const LAST_CHECK_KEY = 'missav_last_auto_check_ts';
     const UI_PREFS_KEY = 'missav_ui_prefs';
     const PANEL_POS_KEY = 'missav_panel_pos';
+    const GITHUB_SYNC_KEY = 'missav_github_gist_config';
+    const GIST_CUR_FILE = 'missav-playlist-backup.json';
+    const GIST_PREV_FILE = 'missav-playlist-backup-prev.json';
+    const GIST_META_FILE = 'missav-backup-meta.json';
+    const GIST_DESCRIPTION = '[missav-playlist-marker] MissAV 片單工具私人備份（自動管理，請勿手動刪除）';
 
     const MODES = [
         { id: 'custom', label: '🎛️ 依片單', dot: '#3b82f6', title: '目前：套用各片單與略過獨立規則（點擊切換為全標註｜快捷鍵 Alt+H）' },
@@ -1555,6 +1566,126 @@
         .missav-pl-backup-textarea:focus {
             border-color: #10b981 !important;
         }
+        .missav-pl-cloud-box {
+            margin-top: 8px !important;
+            padding: 10px 12px !important;
+            background: rgba(16, 185, 129, 0.08) !important;
+            border: 1px solid rgba(16, 185, 129, 0.35) !important;
+            border-radius: 8px !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 8px !important;
+            font-size: 12px !important;
+            color: #f4f4f5 !important;
+        }
+        .missav-pl-cloud-title {
+            font-weight: 700 !important;
+            color: #6ee7b7 !important;
+            display: flex !important;
+            justify-content: space-between !important;
+            align-items: center !important;
+            gap: 8px !important;
+            flex-wrap: wrap !important;
+        }
+        .missav-pl-cloud-row {
+            display: flex !important;
+            flex-wrap: wrap !important;
+            gap: 6px !important;
+            align-items: center !important;
+        }
+        .missav-pl-cloud-status {
+            font-size: 11px !important;
+            line-height: 1.5 !important;
+            color: #d4d4d8 !important;
+            background: rgba(9, 9, 11, 0.65) !important;
+            border: 1px solid #3f3f46 !important;
+            border-radius: 6px !important;
+            padding: 6px 9px !important;
+            word-break: break-word !important;
+        }
+        .missav-pl-cloud-status.is-error {
+            color: #fca5a5 !important;
+            border-color: rgba(239, 68, 68, 0.5) !important;
+        }
+        .missav-pl-cloud-status.is-ok {
+            color: #a7f3d0 !important;
+            border-color: rgba(16, 185, 129, 0.45) !important;
+        }
+        .missav-pl-gh-guide {
+            display: none;
+            padding: 8px 10px !important;
+            background: rgba(9, 9, 11, 0.78) !important;
+            border: 1px solid #3f3f46 !important;
+            border-radius: 6px !important;
+            font-size: 11px !important;
+            line-height: 1.65 !important;
+            color: #d4d4d8 !important;
+        }
+        .missav-pl-gh-guide.is-open {
+            display: block !important;
+        }
+        .missav-pl-gh-guide a {
+            color: #60a5fa !important;
+            text-decoration: underline !important;
+            font-weight: 600 !important;
+        }
+        .missav-pl-gh-guide code {
+            background: #27272a !important;
+            color: #6ee7b7 !important;
+            padding: 1px 4px !important;
+            border-radius: 3px !important;
+            font-family: monospace !important;
+        }
+        .missav-pl-gh-user-pill {
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            padding: 2px 9px !important;
+            border-radius: 999px !important;
+            background: rgba(16, 185, 129, 0.2) !important;
+            border: 1px solid rgba(16, 185, 129, 0.45) !important;
+            color: #a7f3d0 !important;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+        }
+        .missav-pl-gh-device-box {
+            display: none;
+            padding: 12px !important;
+            background: rgba(9, 9, 11, 0.9) !important;
+            border: 1px solid #3b82f6 !important;
+            border-radius: 8px !important;
+            text-align: center !important;
+            flex-direction: column !important;
+            align-items: center !important;
+            gap: 8px !important;
+        }
+        .missav-pl-gh-device-box.is-open {
+            display: flex !important;
+        }
+        .missav-pl-gh-device-code {
+            font-family: monospace !important;
+            font-size: 26px !important;
+            font-weight: 800 !important;
+            letter-spacing: 4px !important;
+            color: #ffffff !important;
+            background: #27272a !important;
+            border: 1px dashed #60a5fa !important;
+            border-radius: 8px !important;
+            padding: 6px 18px !important;
+            user-select: all !important;
+            -webkit-user-select: all !important;
+        }
+        .missav-pl-gh-adv {
+            display: none;
+            flex-direction: column !important;
+            gap: 7px !important;
+            padding-top: 8px !important;
+            margin-top: 2px !important;
+            border-top: 1px dashed rgba(255, 255, 255, 0.14) !important;
+        }
+        .missav-pl-gh-adv.is-open {
+            display: flex !important;
+        }
 
         /* 自動載入下一頁底部狀態列 */
         #missav-pl-autoload-bar {
@@ -1632,6 +1763,7 @@
     let diffHistory = loadDiffHistory();
     let activityLogs = loadLogs();
     let panelPos = loadPanelPos();
+    let githubSyncCfg = loadGithubSyncConfig();
 
     const playlistCodesMap = new Map();
     const codeToPlaylists = new Map();
@@ -1843,6 +1975,403 @@
     function savePanelPos(pos) {
         panelPos = pos;
         GM_setValue(PANEL_POS_KEY, pos);
+    }
+
+    function loadGithubSyncConfig() {
+        const stored = GM_getValue(GITHUB_SYNC_KEY, null);
+        return {
+            token: String(stored?.token || '').trim(),
+            gistId: String(stored?.gistId || '').trim(),
+            username: String(stored?.username || '').trim(),
+            clientId: String(stored?.clientId || '').trim(),
+            lastUploadAt: String(stored?.lastUploadAt || ''),
+            lastDownloadAt: String(stored?.lastDownloadAt || '')
+        };
+    }
+
+    function saveGithubSyncConfig(cfg) {
+        githubSyncCfg = {
+            token: String(cfg?.token ?? githubSyncCfg.token ?? '').trim(),
+            gistId: String(cfg?.gistId ?? githubSyncCfg.gistId ?? '').trim(),
+            username: String(cfg?.username ?? githubSyncCfg.username ?? '').trim(),
+            clientId: String(cfg?.clientId ?? githubSyncCfg.clientId ?? '').trim(),
+            lastUploadAt: String(cfg?.lastUploadAt ?? githubSyncCfg.lastUploadAt ?? ''),
+            lastDownloadAt: String(cfg?.lastDownloadAt ?? githubSyncCfg.lastDownloadAt ?? '')
+        };
+        GM_setValue(GITHUB_SYNC_KEY, githubSyncCfg);
+    }
+
+    function getEffectiveGithubClientId() {
+        return (githubSyncCfg.clientId || DEFAULT_GITHUB_OAUTH_CLIENT_ID || '').trim();
+    }
+
+    function githubOAuthPost(url, paramsObj) {
+        const gmXhr = typeof GM_xmlhttpRequest === 'function'
+            ? GM_xmlhttpRequest
+            : (typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function' ? GM.xmlHttpRequest : null);
+
+        if (!gmXhr) {
+            return Promise.reject(new Error('目前的腳本管理器不支援跨域 OAuth 登入（缺少 GM_xmlhttpRequest），請改用下方「進階 → 手動 Token」。'));
+        }
+
+        const formBody = Object.entries(paramsObj)
+            .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v ?? ''))}`)
+            .join('&');
+
+        return new Promise((resolve, reject) => {
+            gmXhr({
+                method: 'POST',
+                url,
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                data: formBody,
+                timeout: 20000,
+                onload: (res) => {
+                    if (res.status < 200 || res.status >= 400) {
+                        reject(new Error(`GitHub OAuth 請求失敗（HTTP ${res.status}）`));
+                        return;
+                    }
+                    try {
+                        resolve(JSON.parse(res.responseText || '{}'));
+                    } catch {
+                        reject(new Error('GitHub OAuth 回傳格式異常，請確認 Client ID 正確且已勾選 Enable Device Flow。'));
+                    }
+                },
+                onerror: () => reject(new Error('無法連線至 github.com（請確認油猴已允許存取 github.com）')),
+                ontimeout: () => reject(new Error('連線 GitHub 逾時，請稍後重試'))
+            });
+        });
+    }
+
+    async function githubStartDeviceFlow(clientId) {
+        const cid = String(clientId || '').trim();
+        if (!cid) {
+            throw new Error('尚未設定 GitHub OAuth Client ID（請先在下方進階設定填入，或由腳本作者填進 DEFAULT_GITHUB_OAUTH_CLIENT_ID）。');
+        }
+        const res = await githubOAuthPost('https://github.com/login/device/code', {
+            client_id: cid,
+            scope: 'gist'
+        });
+        if (res.error) {
+            if (res.error === 'incorrect_client_credentials' || res.error === 'Not Found') {
+                throw new Error('GitHub Client ID 不正確，請確認已完整複製 OAuth App 的 Client ID。');
+            }
+            if (res.error === 'device_flow_disabled' || res.error === 'unauthorized_client') {
+                throw new Error('此 GitHub OAuth App 尚未開啟 Device Flow，請到 OAuth App 設定頁勾選「Enable Device Flow」並儲存。');
+            }
+            throw new Error(res.error_description || res.error);
+        }
+        if (!res.device_code || !res.user_code) {
+            throw new Error('GitHub 未回傳裝置登入驗證碼，請確認 OAuth App 已勾選「Enable Device Flow」。');
+        }
+        return {
+            deviceCode: res.device_code,
+            userCode: res.user_code,
+            verificationUri: res.verification_uri || 'https://github.com/login/device',
+            expiresIn: Number(res.expires_in) || 900,
+            interval: Math.max(5, Number(res.interval) || 5)
+        };
+    }
+
+    async function githubPollDeviceToken(clientId, deviceCode) {
+        return await githubOAuthPost('https://github.com/login/oauth/access_token', {
+            client_id: clientId,
+            device_code: deviceCode,
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
+        });
+    }
+
+    function extractGistId(input) {
+        const trimmed = String(input || '').trim();
+        if (!trimmed) return '';
+        const urlMatch = trimmed.match(/gist\.github\.com\/(?:[^/]+\/)?([a-f0-9]{16,40})/i);
+        if (urlMatch) return urlMatch[1];
+        return trimmed.replace(/^\/+|\/+$/g, '');
+    }
+
+    function formatGithubHttpError(status, responseText) {
+        let apiMsg = '';
+        try {
+            const parsed = JSON.parse(responseText || '{}');
+            if (parsed && parsed.message) apiMsg = String(parsed.message);
+        } catch {}
+
+        if (status === 401) {
+            return 'GitHub Token 無效或已過期，請重新確認或建立新的 Token。';
+        }
+        if (status === 403) {
+            return `GitHub 拒絕存取（403${apiMsg ? `：${apiMsg}` : ''}），請確認 Token 已勾選「gist」權限。`;
+        }
+        if (status === 404) {
+            return '找不到指定的 Gist（404，可能已被刪除或無權存取）；可清空 Gist ID 讓腳本自動重新搜尋或建立。';
+        }
+        return `GitHub API 錯誤（HTTP ${status}${apiMsg ? `：${apiMsg}` : ''}）`;
+    }
+
+    function githubRequest({ method = 'GET', url, token = '', body = null, expectJson = true }) {
+        const headers = {};
+        if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+        }
+        if (expectJson) {
+            headers['Accept'] = 'application/vnd.github+json';
+            headers['X-GitHub-Api-Version'] = '2022-11-28';
+        }
+        const payloadStr = body !== null ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined;
+        if (payloadStr !== undefined) {
+            headers['Content-Type'] = 'application/json;charset=utf-8';
+        }
+
+        const gmXhr = typeof GM_xmlhttpRequest === 'function'
+            ? GM_xmlhttpRequest
+            : (typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function' ? GM.xmlHttpRequest : null);
+
+        const handleResult = (status, responseText) => {
+            if (status < 200 || status >= 300) {
+                throw new Error(formatGithubHttpError(status, responseText));
+            }
+            if (!expectJson) return responseText;
+            if (!responseText || !responseText.trim()) return {};
+            try {
+                return JSON.parse(responseText);
+            } catch {
+                throw new Error('無法解析 GitHub 回傳的 JSON 資料。');
+            }
+        };
+
+        if (gmXhr) {
+            return new Promise((resolve, reject) => {
+                gmXhr({
+                    method,
+                    url,
+                    headers,
+                    data: payloadStr,
+                    timeout: 25000,
+                    onload: (res) => {
+                        try {
+                            resolve(handleResult(res.status, res.responseText));
+                        } catch (err) {
+                            reject(err);
+                        }
+                    },
+                    onerror: () => reject(new Error('網路連線失敗（請確認油猴已允許連線至 api.github.com）')),
+                    ontimeout: () => reject(new Error('連線 GitHub 逾時（25 秒），請稍後重試'))
+                });
+            });
+        }
+
+        return fetch(url, {
+            method,
+            headers,
+            body: payloadStr
+        }).then(async (res) => handleResult(res.status, await res.text()));
+    }
+
+    async function githubVerifyUser(token) {
+        const user = await githubRequest({
+            method: 'GET',
+            url: 'https://api.github.com/user',
+            token
+        });
+        return user?.login || '';
+    }
+
+    async function findExistingBackupGist(token) {
+        const list = await githubRequest({
+            method: 'GET',
+            url: 'https://api.github.com/gists?per_page=100',
+            token
+        });
+        if (!Array.isArray(list)) return null;
+        const found = list.find(g =>
+            (g.files && Object.prototype.hasOwnProperty.call(g.files, GIST_CUR_FILE)) ||
+            String(g.description || '').includes('[missav-playlist-marker]')
+        );
+        return found || null;
+    }
+
+    async function readGistFileContent(fileObj, token) {
+        if (!fileObj) return null;
+        if (fileObj.truncated && fileObj.raw_url) {
+            return await githubRequest({
+                method: 'GET',
+                url: fileObj.raw_url,
+                token: '',
+                expectJson: false
+            });
+        }
+        return typeof fileObj.content === 'string' ? fileObj.content : null;
+    }
+
+    function parseGistMetaSummary(gistObj) {
+        let meta = { cur: null, prev: null };
+        const metaFile = gistObj?.files?.[GIST_META_FILE];
+        if (metaFile && typeof metaFile.content === 'string') {
+            try {
+                const parsed = JSON.parse(metaFile.content);
+                if (parsed && typeof parsed === 'object') {
+                    meta.cur = parsed.cur || null;
+                    meta.prev = parsed.prev || null;
+                }
+            } catch {}
+        }
+        const curFile = gistObj?.files?.[GIST_CUR_FILE];
+        if (!meta.cur && curFile) {
+            meta.cur = {
+                savedAt: gistObj.updated_at ? formatTimestamp(new Date(gistObj.updated_at)) : '未知',
+                rawBytes: curFile.size || 0
+            };
+        }
+        const prevFile = gistObj?.files?.[GIST_PREV_FILE];
+        if (!meta.prev && prevFile) {
+            meta.prev = {
+                savedAt: '前次備份',
+                rawBytes: prevFile.size || 0
+            };
+        }
+        return meta;
+    }
+
+    async function githubCheckStatus(token, rawGistId) {
+        const username = await githubVerifyUser(token);
+        let gistId = extractGistId(rawGistId);
+
+        if (!gistId) {
+            const found = await findExistingBackupGist(token);
+            if (!found) {
+                return { username, gistId: '', htmlUrl: '', cur: null, prev: null };
+            }
+            gistId = found.id;
+        }
+
+        const gist = await githubRequest({
+            method: 'GET',
+            url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+            token
+        });
+        const summary = parseGistMetaSummary(gist);
+        return {
+            username: username || gist?.owner?.login || '',
+            gistId: gist.id,
+            htmlUrl: gist.html_url || '',
+            cur: summary.cur,
+            prev: summary.prev
+        };
+    }
+
+    async function githubUploadBackup(token, rawGistId, compactJson, extraMeta) {
+        const username = await githubVerifyUser(token);
+        let gistId = extractGistId(rawGistId);
+        let existingGist = null;
+
+        if (!gistId) {
+            const found = await findExistingBackupGist(token);
+            if (found) gistId = found.id;
+        }
+
+        if (gistId) {
+            existingGist = await githubRequest({
+                method: 'GET',
+                url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+                token
+            });
+        }
+
+        const savedAt = formatTimestamp();
+        const newCurMeta = {
+            savedAt,
+            rawBytes: compactJson.length,
+            playlistsCount: Number(extraMeta?.playlistsCount) || 0,
+            skippedCount: Number(extraMeta?.skippedCount) || 0,
+            notesCount: Number(extraMeta?.notesCount) || 0,
+            includeCache: Boolean(extraMeta?.includeCache)
+        };
+
+        const files = {
+            [GIST_CUR_FILE]: { content: compactJson }
+        };
+
+        let prevMeta = null;
+        if (existingGist) {
+            const oldSummary = parseGistMetaSummary(existingGist);
+            const oldCurFile = existingGist.files?.[GIST_CUR_FILE];
+            const oldCurContent = await readGistFileContent(oldCurFile, token);
+            if (oldCurContent && oldCurContent.trim()) {
+                files[GIST_PREV_FILE] = { content: oldCurContent };
+                prevMeta = oldSummary.cur || {
+                    savedAt: existingGist.updated_at ? formatTimestamp(new Date(existingGist.updated_at)) : '上一版',
+                    rawBytes: oldCurContent.length
+                };
+            }
+        }
+
+        files[GIST_META_FILE] = {
+            content: JSON.stringify({ cur: newCurMeta, prev: prevMeta }, null, 2)
+        };
+
+        const resultGist = existingGist
+            ? await githubRequest({
+                method: 'PATCH',
+                url: `https://api.github.com/gists/${encodeURIComponent(existingGist.id)}`,
+                token,
+                body: { description: GIST_DESCRIPTION, files }
+            })
+            : await githubRequest({
+                method: 'POST',
+                url: 'https://api.github.com/gists',
+                token,
+                body: { description: GIST_DESCRIPTION, public: false, files }
+            });
+
+        return {
+            username: username || resultGist?.owner?.login || '',
+            gistId: resultGist.id,
+            htmlUrl: resultGist.html_url || '',
+            cur: newCurMeta,
+            prev: prevMeta,
+            createdNew: !existingGist
+        };
+    }
+
+    async function githubLoadBackup(token, rawGistId, slot = 'cur') {
+        const username = await githubVerifyUser(token);
+        let gistId = extractGistId(rawGistId);
+
+        if (!gistId) {
+            const found = await findExistingBackupGist(token);
+            if (!found) {
+                throw new Error('在此 GitHub 帳號找不到任何 MissAV 備份 Gist，請先點擊「上傳到 GitHub」。');
+            }
+            gistId = found.id;
+        }
+
+        const gist = await githubRequest({
+            method: 'GET',
+            url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+            token
+        });
+        const summary = parseGistMetaSummary(gist);
+        const targetFileName = slot === 'prev' ? GIST_PREV_FILE : GIST_CUR_FILE;
+        const targetFile = gist.files?.[targetFileName];
+
+        if (!targetFile) {
+            throw new Error(slot === 'prev' ? '此 Gist 內尚無「上一版」歷史備份。' : '此 Gist 內找不到備份檔（missav-playlist-backup.json）。');
+        }
+
+        const content = await readGistFileContent(targetFile, token);
+        if (!content || !content.trim()) {
+            throw new Error('讀取到的雲端備份檔案內容為空。');
+        }
+
+        return {
+            username: username || gist?.owner?.login || '',
+            gistId: gist.id,
+            htmlUrl: gist.html_url || '',
+            meta: slot === 'prev' ? summary.prev : summary.cur,
+            data: content
+        };
     }
 
     function getViewportMetrics() {
@@ -4011,9 +4540,13 @@
         return { playlistsCount: cleaned.length, skippedCount: skippedCodes.size, notesCount };
     }
 
-    // ================= 彈窗：備份匯出與匯入 =================
+    // ================= 彈窗：備份匯出與匯入（含 GitHub 一鍵登入私密 Gist） =================
     function showBackupModal(onImportedCallback) {
         if (document.getElementById('missav-pl-backup-modal')) return;
+
+        githubSyncCfg = loadGithubSyncConfig();
+        const oauthAppCreateUrl = 'https://github.com/settings/applications/new';
+        const tokenCreateUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=MissAV-Playlist-Backup';
 
         const modal = document.createElement('div');
         modal.id = 'missav-pl-backup-modal';
@@ -4022,23 +4555,92 @@
         modal.innerHTML = `
             <div class="missav-pl-modal-box">
                 <div class="missav-pl-modal-header">
-                    <div class="missav-pl-modal-title">💾 匯出／匯入完整備份</div>
+                    <div class="missav-pl-modal-title">💾 備份／還原（GitHub 一鍵雲端 ＋ 本機 JSON）</div>
                     <button type="button" id="missav-pl-bk-close" class="missav-pl-btn-close">關閉</button>
                 </div>
-                <div class="missav-pl-hint">
-                    <strong>匯出：</strong>包含片單設定、外觀與去重偏好、本機「已略過」與所有「時間書籤／筆記」。<br>
-                    <strong>匯入：</strong>貼上 JSON 或選擇備份檔後點擊「套用匯入」。
-                </div>
-                <div class="missav-pl-pref-box" style="margin-top:8px !important;">
-                    <div class="missav-pl-pref-line">
-                        <label>
-                            <input type="checkbox" id="missav-pl-bk-inc-cache" checked />
-                            <span>一併包含各片單番號快取、直達連結與變動歷史</span>
-                        </label>
+
+                <div class="missav-pl-settings-scroll">
+                    <div class="missav-pl-cloud-box">
+                        <div class="missav-pl-cloud-title">
+                            <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                <span>🐙 GitHub 個人帳號雲端備份（不公開 Secret Gist）</span>
+                                <span id="missav-pl-gh-user-pill" class="missav-pl-gh-user-pill" style="display:none !important;"></span>
+                            </span>
+                            <span style="display:inline-flex;gap:6px;align-items:center;">
+                                <button type="button" id="missav-pl-gh-logout" class="missav-pl-action-btn danger" style="height:26px !important;padding:0 9px !important;font-size:11px !important;display:none !important;">登出</button>
+                                <button type="button" id="missav-pl-gh-adv-toggle" class="missav-pl-action-btn" style="height:26px !important;padding:0 9px !important;font-size:11px !important;">⚙️ 進階設定</button>
+                            </span>
+                        </div>
+
+                        <!-- 未登入時：一鍵登入並備份／還原 -->
+                        <div id="missav-pl-gh-guest-actions" class="missav-pl-cloud-row">
+                            <button type="button" id="missav-pl-gh-login-backup" class="missav-pl-action-btn primary">🐙 登入 GitHub 並立即備份</button>
+                            <button type="button" id="missav-pl-gh-login-restore" class="missav-pl-action-btn accent">🐙 登入 GitHub 並還原</button>
+                        </div>
+
+                        <!-- 已登入時：直接上傳／還原 -->
+                        <div id="missav-pl-gh-authed-actions" class="missav-pl-cloud-row" style="display:none !important;">
+                            <button type="button" id="missav-pl-gh-upload" class="missav-pl-action-btn primary">☁️ 立即備份到 GitHub</button>
+                            <button type="button" id="missav-pl-gh-download" class="missav-pl-action-btn accent">☁️ 從 GitHub 還原</button>
+                            <button type="button" id="missav-pl-gh-prev" class="missav-pl-action-btn warn" title="若不小心覆蓋到錯誤資料，可還原前一次自動保留的歷史版本">⏪ 還原上一版</button>
+                            <button type="button" id="missav-pl-gh-check" class="missav-pl-action-btn">🔍 檢查狀態</button>
+                            <a id="missav-pl-gh-open-gist" class="missav-pl-action-btn" href="#" target="_blank" rel="noopener noreferrer" style="display:none !important;">↗ 檢視 Gist</a>
+                        </div>
+
+                        <!-- GitHub OAuth 裝置登入授權卡片 -->
+                        <div id="missav-pl-gh-device-box" class="missav-pl-gh-device-box">
+                            <div style="font-size:12px;color:#e4e4e7;font-weight:600;">
+                                請在開啟的 GitHub 頁面貼上這組 8 碼驗證碼並按授權（已自動複製）：
+                            </div>
+                            <div id="missav-pl-gh-device-code" class="missav-pl-gh-device-code">---- ----</div>
+                            <div class="missav-pl-cloud-row" style="justify-content:center !important;">
+                                <button type="button" id="missav-pl-gh-copy-code" class="missav-pl-action-btn">📋 複製驗證碼</button>
+                                <a id="missav-pl-gh-verify-link" class="missav-pl-action-btn accent" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">🔗 前往 GitHub 登入並授權 ↗</a>
+                                <button type="button" id="missav-pl-gh-cancel-login" class="missav-pl-action-btn danger">取消</button>
+                            </div>
+                            <div id="missav-pl-gh-device-timer" style="font-size:11px;color:#93c5fd;">⏳ 等待 GitHub 授權完成...</div>
+                        </div>
+
+                        <div id="missav-pl-cloud-status" class="missav-pl-cloud-status"></div>
+
+                        <!-- 進階設定抽屜（Client ID / 手動 Token / Gist ID） -->
+                        <div id="missav-pl-gh-adv" class="missav-pl-gh-adv">
+                            <div class="missav-pl-gh-guide is-open">
+                                <strong>一鍵登入設定（腳本作者只需設定一次 Client ID）：</strong><br>
+                                1. 前往 <a href="${oauthAppCreateUrl}" target="_blank" rel="noopener noreferrer">GitHub 建立 OAuth App ↗</a>（Application name 隨填、Homepage URL 與 Callback URL 可填 <code>https://missav.ws</code>）。<br>
+                                2. 建立後勾選 <strong>Enable Device Flow</strong> 並按 Update application，複製上方的 <strong>Client ID</strong>（公開碼，非密鑰）貼到下方或腳本開頭 <code>DEFAULT_GITHUB_OAUTH_CLIENT_ID</code>，所有使用者就能免設定直接一鍵登入！<br>
+                                <strong>或改用手動 Token：</strong><a href="${tokenCreateUrl}" target="_blank" rel="noopener noreferrer">點此建立 gist 專用 Token ↗</a> 貼入下方即可。
+                            </div>
+                            <div class="missav-pl-cloud-row">
+                                <input type="text" id="missav-pl-gh-client-id" class="missav-pl-text-input" style="flex:1 1 200px !important;" placeholder="GitHub OAuth App Client ID（供一鍵登入使用，如 Ov23li...）" value="${escapeHtml(githubSyncCfg.clientId)}" />
+                            </div>
+                            <div class="missav-pl-cloud-row">
+                                <input type="password" id="missav-pl-gh-token" class="missav-pl-text-input" style="flex:1 1 180px !important;" placeholder="手動 Token（選填；使用一鍵登入時會自動填入）" value="${escapeHtml(githubSyncCfg.token)}" />
+                                <button type="button" id="missav-pl-gh-toggle-pw" class="missav-pl-action-btn" title="顯示或隱藏 Token">👁️</button>
+                            </div>
+                            <div class="missav-pl-cloud-row">
+                                <input type="text" id="missav-pl-gh-gist-id" class="missav-pl-text-input" style="flex:1 1 180px !important;" placeholder="Gist ID（留空自動搜尋或建立）" value="${escapeHtml(githubSyncCfg.gistId)}" />
+                                <button type="button" id="missav-pl-gh-save-cfg" class="missav-pl-action-btn">💾 儲存進階設定</button>
+                            </div>
+                        </div>
                     </div>
+
+                    <div class="missav-pl-pref-box" style="margin-top:10px !important;">
+                        <div class="missav-pl-pref-line">
+                            <label>
+                                <input type="checkbox" id="missav-pl-bk-inc-cache" checked />
+                                <span>一併包含各片單番號快取、直達連結與變動歷史（GitHub 上傳與 JSON 匯出皆套用）</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="missav-pl-hint">
+                        <strong>手動 JSON 備份：</strong>下方為完整備份內容，也可複製、下載或讀取本機檔案後點擊「套用匯入」（不會包含 GitHub 登入憑證）。
+                    </div>
+                    <textarea id="missav-pl-bk-text" class="missav-pl-backup-textarea" spellcheck="false"></textarea>
+                    <input type="file" id="missav-pl-bk-file" accept=".json,application/json" style="display:none !important;" />
                 </div>
-                <textarea id="missav-pl-bk-text" class="missav-pl-backup-textarea" spellcheck="false"></textarea>
-                <input type="file" id="missav-pl-bk-file" accept=".json,application/json" style="display:none !important;" />
+
                 <div class="missav-pl-settings-footer">
                     <div class="missav-pl-footer-group">
                         <button type="button" id="missav-pl-bk-copy" class="missav-pl-action-btn accent">📋 複製 JSON</button>
@@ -4057,6 +4659,428 @@
         const incCacheEl = modal.querySelector('#missav-pl-bk-inc-cache');
         const fileInput = modal.querySelector('#missav-pl-bk-file');
         const copyBtn = modal.querySelector('#missav-pl-bk-copy');
+
+        const userPillEl = modal.querySelector('#missav-pl-gh-user-pill');
+        const logoutBtn = modal.querySelector('#missav-pl-gh-logout');
+        const advToggleBtn = modal.querySelector('#missav-pl-gh-adv-toggle');
+        const advBoxEl = modal.querySelector('#missav-pl-gh-adv');
+        const guestActionsEl = modal.querySelector('#missav-pl-gh-guest-actions');
+        const authedActionsEl = modal.querySelector('#missav-pl-gh-authed-actions');
+        const loginBackupBtn = modal.querySelector('#missav-pl-gh-login-backup');
+        const loginRestoreBtn = modal.querySelector('#missav-pl-gh-login-restore');
+
+        const deviceBoxEl = modal.querySelector('#missav-pl-gh-device-box');
+        const deviceCodeEl = modal.querySelector('#missav-pl-gh-device-code');
+        const copyCodeBtn = modal.querySelector('#missav-pl-gh-copy-code');
+        const verifyLinkEl = modal.querySelector('#missav-pl-gh-verify-link');
+        const cancelLoginBtn = modal.querySelector('#missav-pl-gh-cancel-login');
+        const deviceTimerEl = modal.querySelector('#missav-pl-gh-device-timer');
+
+        const ghClientIdEl = modal.querySelector('#missav-pl-gh-client-id');
+        const ghTokenEl = modal.querySelector('#missav-pl-gh-token');
+        const ghGistIdEl = modal.querySelector('#missav-pl-gh-gist-id');
+        const ghOpenLink = modal.querySelector('#missav-pl-gh-open-gist');
+        const cloudStatusEl = modal.querySelector('#missav-pl-cloud-status');
+        const ghUploadBtn = modal.querySelector('#missav-pl-gh-upload');
+        const ghDownloadBtn = modal.querySelector('#missav-pl-gh-download');
+        const ghPrevBtn = modal.querySelector('#missav-pl-gh-prev');
+        const ghCheckBtn = modal.querySelector('#missav-pl-gh-check');
+        const allCloudBtns = [loginBackupBtn, loginRestoreBtn, ghUploadBtn, ghDownloadBtn, ghPrevBtn, ghCheckBtn, logoutBtn];
+
+        // 裝置登入輪詢控制狀態
+        let loginSession = { active: false, pollTimer: null, tickTimer: null, cancelled: false };
+
+        function stopDeviceLogin(hideBox = true) {
+            loginSession.cancelled = true;
+            loginSession.active = false;
+            clearTimeout(loginSession.pollTimer);
+            clearInterval(loginSession.tickTimer);
+            loginSession.pollTimer = null;
+            loginSession.tickTimer = null;
+            if (hideBox) {
+                deviceBoxEl.classList.remove('is-open');
+            }
+        }
+
+        function closeBackupModal() {
+            stopDeviceLogin(true);
+            modal.remove();
+        }
+
+        function setCloudBusy(busy) {
+            allCloudBtns.forEach(b => { b.disabled = busy; });
+        }
+
+        function setCloudStatus(text, tone = '') {
+            cloudStatusEl.textContent = text;
+            cloudStatusEl.classList.remove('is-ok', 'is-error');
+            if (tone === 'ok') cloudStatusEl.classList.add('is-ok');
+            if (tone === 'error') cloudStatusEl.classList.add('is-error');
+        }
+
+        function formatGistSlotSummary(label, meta) {
+            if (!meta) return `${label}：尚無資料`;
+            const kb = ((Number(meta.rawBytes) || 0) / 1024).toFixed(1);
+            const parts = [`${label}：${meta.savedAt || '未知時間'}`];
+            if (meta.playlistsCount !== undefined) {
+                parts.push(`片單 ${meta.playlistsCount} 個 / 略過 ${meta.skippedCount ?? 0} / 筆記 ${meta.notesCount ?? 0}`);
+            }
+            parts.push(`${kb} KB`);
+            return parts.join('｜');
+        }
+
+        function syncAuthUi(keepStatusText = false) {
+            githubSyncCfg = loadGithubSyncConfig();
+            ghClientIdEl.value = githubSyncCfg.clientId;
+            ghTokenEl.value = githubSyncCfg.token;
+            ghGistIdEl.value = githubSyncCfg.gistId;
+
+            const isAuthed = Boolean(githubSyncCfg.token);
+            if (isAuthed) {
+                guestActionsEl.style.setProperty('display', 'none', 'important');
+                authedActionsEl.style.setProperty('display', 'flex', 'important');
+                logoutBtn.style.setProperty('display', 'inline-flex', 'important');
+                userPillEl.textContent = githubSyncCfg.username ? `✓ @${githubSyncCfg.username}` : '✓ 已登入 GitHub';
+                userPillEl.style.setProperty('display', 'inline-flex', 'important');
+                if (githubSyncCfg.gistId) {
+                    ghOpenLink.href = `https://gist.github.com/${encodeURIComponent(githubSyncCfg.gistId)}`;
+                    ghOpenLink.style.setProperty('display', 'inline-flex', 'important');
+                } else {
+                    ghOpenLink.style.setProperty('display', 'none', 'important');
+                }
+                if (!keepStatusText) {
+                    const info = [
+                        `已連線 GitHub${githubSyncCfg.username ? `（@${githubSyncCfg.username}）` : ''}`,
+                        githubSyncCfg.lastUploadAt ? `上次備份：${githubSyncCfg.lastUploadAt}` : '',
+                        githubSyncCfg.lastDownloadAt ? `上次還原：${githubSyncCfg.lastDownloadAt}` : ''
+                    ].filter(Boolean).join('｜');
+                    setCloudStatus(`${info}（點擊「立即備份到 GitHub」或「從 GitHub 還原」即可同步）`, 'ok');
+                }
+            } else {
+                guestActionsEl.style.setProperty('display', 'flex', 'important');
+                authedActionsEl.style.setProperty('display', 'none', 'important');
+                logoutBtn.style.setProperty('display', 'none', 'important');
+                userPillEl.style.setProperty('display', 'none', 'important');
+                ghOpenLink.style.setProperty('display', 'none', 'important');
+                if (!keepStatusText) {
+                    const hasCid = Boolean(getEffectiveGithubClientId());
+                    setCloudStatus(
+                        hasCid
+                            ? '點上方按鈕開啟 GitHub 登入授權，登入後會自動備份或還原至你自己的不公開 Gist。'
+                            : '請先點右上角「⚙️ 進階設定」填入 GitHub OAuth App 的 Client ID（只需設定一次），或改貼手動 Token。'
+                    );
+                }
+            }
+        }
+
+        async function runUploadWithCurrentToken() {
+            const token = githubSyncCfg.token;
+            const gistId = extractGistId(githubSyncCfg.gistId);
+            if (!token) throw new Error('尚未登入 GitHub。');
+
+            setCloudBusy(true);
+            setCloudStatus('☁️ 正在上傳備份至你的 GitHub 私密 Gist...');
+            try {
+                const payloadObj = buildBackupPayload(incCacheEl.checked);
+                const compactJson = JSON.stringify(payloadObj);
+                const res = await githubUploadBackup(token, gistId, compactJson, {
+                    playlistsCount: playlists.length,
+                    skippedCount: skippedCodes.size,
+                    notesCount: getNotedCodeCount(),
+                    includeCache: incCacheEl.checked
+                });
+                const nowStr = formatTimestamp();
+                saveGithubSyncConfig({
+                    token,
+                    gistId: res.gistId,
+                    username: res.username,
+                    lastUploadAt: nowStr
+                });
+                syncAuthUi(true);
+                const userTag = res.username ? `@${res.username}` : 'GitHub';
+                const curSummary = formatGistSlotSummary(res.createdNew ? '已建立私密 Gist 並備份' : '已更新最新備份', res.cur);
+                const prevNote = res.prev ? '（舊版已自動保留至「上一版」）' : '';
+                setCloudStatus(`✓ [${userTag}] ${curSummary}${prevNote}`, 'ok');
+                addLog('manual', '上傳備份至 GitHub 私密 Gist', `[${userTag}] ${curSummary}${prevNote}`);
+                showToast('☁️ 已成功備份到 GitHub 私密 Gist');
+            } finally {
+                setCloudBusy(false);
+            }
+        }
+
+        async function runRestoreWithCurrentToken(slot = 'cur') {
+            const token = githubSyncCfg.token;
+            const gistId = extractGistId(githubSyncCfg.gistId);
+            if (!token) throw new Error('尚未登入 GitHub。');
+
+            setCloudBusy(true);
+            const slotName = slot === 'prev' ? '上一版歷史備份' : '最新備份';
+            setCloudStatus(`☁️ 正在從 GitHub 私密 Gist 下載${slotName}...`);
+            try {
+                const res = await githubLoadBackup(token, gistId, slot);
+                saveGithubSyncConfig({ token, gistId: res.gistId, username: res.username });
+                syncAuthUi(true);
+
+                const metaDesc = res.meta
+                    ? `帳號：@${res.username || 'GitHub'}
+備份時間：${res.meta.savedAt || '未知'}
+內容：片單 ${res.meta.playlistsCount ?? '?'} 個、略過 ${res.meta.skippedCount ?? '?'} 部、筆記 ${res.meta.notesCount ?? '?'} 部`
+                    : `帳號：@${res.username || 'GitHub'}
+已取得雲端備份資料`;
+
+                if (!confirm(`確認要從 GitHub 私密 Gist 還原【${slotName}】嗎？
+
+${metaDesc}
+
+（將會覆蓋本機目前的片單設定、外觀偏好、略過清單與筆記）`)) {
+                    setCloudStatus('已取消還原（本機資料未變動）。');
+                    return;
+                }
+
+                const applied = applyImportedBackup(res.data);
+                const nowStr = formatTimestamp();
+                saveGithubSyncConfig({ token, gistId: res.gistId, username: res.username, lastDownloadAt: nowStr });
+                addLog('manual', `從 GitHub Gist 還原 (${slotName})`, `[@${res.username || 'GitHub'}] 還原 ${applied.playlistsCount} 個片單、${applied.skippedCount} 部略過、${applied.notesCount} 部筆記`);
+                alert(`☁️ GitHub 還原成功！
+已還原 ${applied.playlistsCount} 個片單、${applied.skippedCount} 部略過紀錄、${applied.notesCount} 部筆記。`);
+                closeBackupModal();
+                if (typeof onImportedCallback === 'function') onImportedCallback();
+            } finally {
+                setCloudBusy(false);
+            }
+        }
+
+        async function startGithubLoginAndRun(afterAction) {
+            const clientId = ghClientIdEl.value.trim() || getEffectiveGithubClientId();
+            if (!clientId) {
+                advBoxEl.classList.add('is-open');
+                setCloudStatus('⚠️ 尚未設定 GitHub OAuth Client ID：請依下方步驟建立免費 OAuth App（勾選 Enable Device Flow）並填入 Client ID，或改貼手動 Token。', 'error');
+                ghClientIdEl.focus();
+                return;
+            }
+            if (ghClientIdEl.value.trim() && ghClientIdEl.value.trim() !== githubSyncCfg.clientId) {
+                saveGithubSyncConfig({ clientId: ghClientIdEl.value.trim() });
+            }
+
+            stopDeviceLogin(true);
+            setCloudBusy(true);
+            setCloudStatus('🔐 正在向 GitHub 取得一次性登入驗證碼...');
+
+            let flow;
+            try {
+                flow = await githubStartDeviceFlow(clientId);
+            } catch (err) {
+                setCloudBusy(false);
+                setCloudStatus(`⚠️ 無法啟動 GitHub 登入：${err.message}`, 'error');
+                return;
+            }
+
+            // 自動複製 8 碼驗證碼並顯示授權卡片
+            const copied = await copyToClipboard(flow.userCode);
+            deviceCodeEl.textContent = flow.userCode;
+            verifyLinkEl.href = flow.verificationUri;
+            deviceBoxEl.classList.add('is-open');
+            copyCodeBtn.textContent = copied ? '✓ 已自動複製' : '📋 複製驗證碼';
+            setTimeout(() => { copyCodeBtn.textContent = '📋 複製驗證碼'; }, 2500);
+
+            // 嘗試直接開新分頁前往 GitHub 授權（若被瀏覽器阻擋，使用者可直接點卡片內的藍色按鈕）
+            try {
+                window.open(flow.verificationUri, '_blank', 'noopener,noreferrer');
+            } catch {}
+
+            const actionLabel = afterAction === 'backup' ? '登入後將自動上傳備份' : '登入後將自動讀取雲端備份';
+            setCloudStatus(`🔐 請在 GitHub 頁面輸入驗證碼 ${flow.userCode} 並同意授權（${actionLabel}）`);
+
+            const expiresAt = Date.now() + flow.expiresIn * 1000;
+            let pollIntervalSec = flow.interval;
+
+            loginSession = { active: true, pollTimer: null, tickTimer: null, cancelled: false };
+
+            const updateCountdown = () => {
+                const remain = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+                deviceTimerEl.textContent = `⏳ 等待你在 GitHub 完成授權...（剩餘 ${formatSeconds(remain)}）`;
+                if (remain <= 0 && loginSession.active) {
+                    stopDeviceLogin(true);
+                    setCloudBusy(false);
+                    setCloudStatus('⚠️ 驗證碼已過期，請重新點擊登入按鈕。', 'error');
+                }
+            };
+            updateCountdown();
+            loginSession.tickTimer = setInterval(updateCountdown, 1000);
+
+            const pollOnce = async () => {
+                if (loginSession.cancelled || !loginSession.active) return;
+                try {
+                    const tokenRes = await githubPollDeviceToken(clientId, flow.deviceCode);
+                    if (loginSession.cancelled || !loginSession.active) return;
+
+                    if (tokenRes.access_token) {
+                        stopDeviceLogin(true);
+                        const token = String(tokenRes.access_token).trim();
+                        let username = '';
+                        try {
+                            username = await githubVerifyUser(token);
+                        } catch {}
+                        saveGithubSyncConfig({ token, username });
+                        syncAuthUi(true);
+                        addLog('manual', 'GitHub OAuth 一鍵登入成功', `已登入帳號：${username ? `@${username}` : 'GitHub'}`);
+                        showToast(`✓ 已登入 GitHub${username ? `（@${username}）` : ''}`);
+
+                        if (afterAction === 'backup') {
+                            try {
+                                await runUploadWithCurrentToken();
+                            } catch (err) {
+                                setCloudStatus(`✓ 已登入 GitHub，但備份失敗：${err.message}`, 'error');
+                                addLog('error', 'GitHub 雲端備份上傳失敗', err.message);
+                            }
+                        } else if (afterAction === 'restore') {
+                            try {
+                                await runRestoreWithCurrentToken('cur');
+                            } catch (err) {
+                                setCloudStatus(`✓ 已登入 GitHub，但還原失敗：${err.message}`, 'error');
+                                addLog('error', 'GitHub 雲端還原失敗', err.message);
+                            }
+                        } else {
+                            setCloudBusy(false);
+                        }
+                        return;
+                    }
+
+                    if (tokenRes.error === 'authorization_pending') {
+                        loginSession.pollTimer = setTimeout(pollOnce, pollIntervalSec * 1000);
+                        return;
+                    }
+                    if (tokenRes.error === 'slow_down') {
+                        pollIntervalSec = Math.max(pollIntervalSec + 5, Number(tokenRes.interval) || (pollIntervalSec + 5));
+                        loginSession.pollTimer = setTimeout(pollOnce, pollIntervalSec * 1000);
+                        return;
+                    }
+                    if (tokenRes.error === 'expired_token') {
+                        stopDeviceLogin(true);
+                        setCloudBusy(false);
+                        setCloudStatus('⚠️ 驗證碼已過期，請重新點擊登入按鈕。', 'error');
+                        return;
+                    }
+                    if (tokenRes.error === 'access_denied') {
+                        stopDeviceLogin(true);
+                        setCloudBusy(false);
+                        setCloudStatus('已取消 GitHub 授權。', 'error');
+                        return;
+                    }
+                    throw new Error(tokenRes.error_description || tokenRes.error || '授權失敗');
+                } catch (err) {
+                    if (loginSession.cancelled || !loginSession.active) return;
+                    stopDeviceLogin(true);
+                    setCloudBusy(false);
+                    setCloudStatus(`⚠️ GitHub 登入失敗：${err.message}`, 'error');
+                }
+            };
+
+            loginSession.pollTimer = setTimeout(pollOnce, pollIntervalSec * 1000);
+        }
+
+        advToggleBtn.addEventListener('click', () => {
+            advBoxEl.classList.toggle('is-open');
+        });
+
+        modal.querySelector('#missav-pl-gh-toggle-pw').addEventListener('click', () => {
+            ghTokenEl.type = ghTokenEl.type === 'password' ? 'text' : 'password';
+        });
+
+        copyCodeBtn.addEventListener('click', async () => {
+            const ok = await copyToClipboard(deviceCodeEl.textContent.trim());
+            copyCodeBtn.textContent = ok ? '✓ 已複製' : '複製失敗';
+            setTimeout(() => { copyCodeBtn.textContent = '📋 複製驗證碼'; }, 1500);
+        });
+
+        cancelLoginBtn.addEventListener('click', () => {
+            stopDeviceLogin(true);
+            setCloudBusy(false);
+            setCloudStatus('已取消 GitHub 登入。');
+        });
+
+        modal.querySelector('#missav-pl-gh-save-cfg').addEventListener('click', () => {
+            const nextClientId = ghClientIdEl.value.trim();
+            const nextToken = ghTokenEl.value.trim();
+            const nextGistId = extractGistId(ghGistIdEl.value);
+            saveGithubSyncConfig({
+                clientId: nextClientId,
+                token: nextToken,
+                gistId: nextGistId,
+                username: nextToken ? githubSyncCfg.username : ''
+            });
+            syncAuthUi(true);
+            setCloudStatus('✓ 已儲存進階設定。', 'ok');
+            showToast('💾 已儲存 GitHub 進階設定');
+        });
+
+        logoutBtn.addEventListener('click', () => {
+            if (!confirm('確定要登出目前的 GitHub 帳號嗎？（雲端 Gist 備份檔案不會被刪除）')) return;
+            stopDeviceLogin(true);
+            saveGithubSyncConfig({ token: '', username: '', gistId: '' });
+            syncAuthUi(false);
+            showToast('已登出 GitHub 帳號');
+        });
+
+        loginBackupBtn.addEventListener('click', () => startGithubLoginAndRun('backup'));
+        loginRestoreBtn.addEventListener('click', () => startGithubLoginAndRun('restore'));
+
+        ghUploadBtn.addEventListener('click', async () => {
+            try {
+                await runUploadWithCurrentToken();
+            } catch (err) {
+                setCloudStatus(`⚠️ 上傳失敗：${err.message}`, 'error');
+                addLog('error', 'GitHub 雲端備份上傳失敗', err.message);
+            }
+        });
+
+        ghDownloadBtn.addEventListener('click', async () => {
+            try {
+                await runRestoreWithCurrentToken('cur');
+            } catch (err) {
+                setCloudStatus(`⚠️ 還原失敗：${err.message}`, 'error');
+                addLog('error', 'GitHub 雲端還原失敗', err.message);
+            }
+        });
+
+        ghPrevBtn.addEventListener('click', async () => {
+            try {
+                await runRestoreWithCurrentToken('prev');
+            } catch (err) {
+                setCloudStatus(`⚠️ 還原上一版失敗：${err.message}`, 'error');
+                addLog('error', 'GitHub 雲端還原失敗', err.message);
+            }
+        });
+
+        ghCheckBtn.addEventListener('click', async () => {
+            try {
+                const token = githubSyncCfg.token;
+                const gistId = extractGistId(githubSyncCfg.gistId);
+                if (!token) throw new Error('尚未登入 GitHub。');
+                setCloudBusy(true);
+                setCloudStatus('🔍 正在查詢你的 GitHub 私密 Gist 備份狀態...');
+                const res = await githubCheckStatus(token, gistId);
+                saveGithubSyncConfig({ token, gistId: res.gistId, username: res.username });
+                syncAuthUi(true);
+
+                const userTag = res.username ? `@${res.username}` : 'GitHub';
+                if (!res.gistId) {
+                    setCloudStatus(`✓ 已連線（${userTag}）！目前尚無備份，按「☁️ 立即備份到 GitHub」會自動建立私密 Gist。`, 'ok');
+                } else {
+                    const lines = [
+                        formatGistSlotSummary('最新備份', res.cur),
+                        res.prev ? formatGistSlotSummary('上一版', res.prev) : '上一版：尚無歷史備份'
+                    ];
+                    setCloudStatus(`✓ 已連線（${userTag}）｜${lines.join('　||　')}`, 'ok');
+                }
+            } catch (err) {
+                setCloudStatus(`⚠️ ${err.message}`, 'error');
+            } finally {
+                setCloudBusy(false);
+            }
+        });
+
+        syncAuthUi(false);
 
         function refreshExportText() {
             textarea.value = JSON.stringify(buildBackupPayload(incCacheEl.checked), null, 2);
@@ -4109,7 +5133,7 @@
             try {
                 const res = applyImportedBackup(raw);
                 alert(`匯入成功！已還原 ${res.playlistsCount} 個片單、${res.skippedCount} 部略過紀錄、${res.notesCount} 部筆記。`);
-                modal.remove();
+                closeBackupModal();
                 if (typeof onImportedCallback === 'function') onImportedCallback();
             } catch (err) {
                 addLog('error', '匯入備份失敗', err.message);
@@ -4118,7 +5142,7 @@
         });
 
         modal.addEventListener('click', (e) => {
-            if (e.target === modal || e.target.id === 'missav-pl-bk-close') modal.remove();
+            if (e.target === modal || e.target.id === 'missav-pl-bk-close') closeBackupModal();
         });
     }
 
