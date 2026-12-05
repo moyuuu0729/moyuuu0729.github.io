@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.7
+// @version      8.8
 // @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結與列表自動載入下一頁
 // @match        https://missav.ws/*
 // @grant        GM_setValue
@@ -128,35 +128,45 @@
             border-radius: 6px;
         }
 
-        /* 標籤群組：支援四個角落動態切換 */
+        /* 標籤群組：支援四個角落動態切換（明確重置寬高與對邊，避免被 Tailwind aspect-w-* 撐滿整個封面） */
         .missav-pl-badge-group {
             position: absolute !important;
             z-index: 40 !important;
+            width: auto !important;
+            height: auto !important;
             display: flex !important;
             flex-direction: column !important;
             gap: 4px !important;
             pointer-events: none !important;
-            max-width: calc(100% - 42px);
+            max-width: calc(100% - 42px) !important;
         }
         html[data-missav-badge-pos="top-left"] .missav-pl-badge-group,
         html:not([data-missav-badge-pos]) .missav-pl-badge-group {
             top: 6px !important;
             left: 6px !important;
+            right: auto !important;
+            bottom: auto !important;
             align-items: flex-start !important;
         }
         html[data-missav-badge-pos="top-right"] .missav-pl-badge-group {
             top: 6px !important;
             right: 6px !important;
+            left: auto !important;
+            bottom: auto !important;
             align-items: flex-end !important;
         }
         html[data-missav-badge-pos="bottom-left"] .missav-pl-badge-group {
             bottom: 6px !important;
             left: 6px !important;
+            top: auto !important;
+            right: auto !important;
             align-items: flex-start !important;
         }
         html[data-missav-badge-pos="bottom-right"] .missav-pl-badge-group {
             bottom: 6px !important;
             right: 6px !important;
+            top: auto !important;
+            left: auto !important;
             align-items: flex-end !important;
         }
 
@@ -251,6 +261,7 @@
             top: 6px !important;
             right: 6px !important;
             left: auto !important;
+            bottom: auto !important;
             z-index: 45 !important;
             width: 26px !important;
             height: 26px !important;
@@ -307,6 +318,7 @@
             top: 36px !important;
             right: 6px !important;
             left: auto !important;
+            bottom: auto !important;
             z-index: 45 !important;
             width: 26px !important;
             height: 26px !important;
@@ -2220,13 +2232,19 @@
         return 'orig';
     }
 
+    function isHomePage(pathname = location.pathname) {
+        const clean = pathname.replace(/\/+$/, '').replace(/^\/dm\d+(?=\/|$)/i, '');
+        return clean === '' || /^\/[a-z]{2}(?:-[a-z]{2})?$/i.test(clean);
+    }
+
     function isVideoUrl(href) {
         if (!href) return false;
         try {
             const url = new URL(href, location.origin);
             if (url.origin !== location.origin) return false;
             const path = url.pathname.toLowerCase();
-            if (/\/(playlists|actresses|genres|makers|tags|labels|series|search|login|register|saved|dmca|terms)\b/.test(path)) {
+            if (isHomePage(path)) return false;
+            if (/\/(playlists|actresses|genres|makers|tags|labels|series|search|login|register|saved|dmca|terms)(?=\/|$)/.test(path)) {
                 return false;
             }
             return path.length > 2;
@@ -2248,7 +2266,13 @@
         el.querySelectorAll('a[href]').forEach(link => {
             const href = link.getAttribute('href');
             if (!isVideoUrl(href)) return;
-            const c = extractCode(href);
+            const c = extractCode(href) || (() => {
+                try {
+                    return new URL(href, location.origin).pathname.split('/').filter(Boolean).pop()?.toUpperCase() || null;
+                } catch {
+                    return null;
+                }
+            })();
             if (c) codes.add(c);
         });
         return codes.size;
@@ -2256,6 +2280,8 @@
 
     function findVideoCard(a, img) {
         const STOP_TAGS = new Set(['BODY', 'MAIN', 'SECTION', 'ASIDE', 'HEADER', 'FOOTER', 'NAV']);
+        // 注意：不可排除卡片內的預覽 <video>，否則整張卡片找不到會退回只隱藏封面 <a>（導致沒封面只剩標題與沒按鈕）
+        const hasMainPlayerOrHeading = (node) => Boolean(node.querySelector('h1, iframe, .plyr, #player'));
 
         let el = a;
         for (let i = 0; i < 6 && el && el.parentElement; i++) {
@@ -2264,7 +2290,7 @@
 
             const display = getComputedStyle(parent).display;
             if (parent.classList.contains('grid') || display === 'grid' || display === 'inline-grid') {
-                if (!el.querySelector('h1, video, iframe') && countUniqueVideoCodes(el) <= 1) {
+                if (!hasMainPlayerOrHeading(el) && countUniqueVideoCodes(el) <= 1) {
                     return el;
                 }
                 break;
@@ -2274,8 +2300,8 @@
 
         let best = a;
         let curr = a.parentElement;
-        for (let i = 0; i < 4 && curr; i++) {
-            if (STOP_TAGS.has(curr.tagName) || curr.querySelector('h1, video, iframe')) break;
+        for (let i = 0; i < 6 && curr; i++) {
+            if (STOP_TAGS.has(curr.tagName) || hasMainPlayerOrHeading(curr)) break;
             if (countUniqueVideoCodes(curr) > 1) break;
             best = curr;
             curr = curr.parentElement;
@@ -2972,13 +2998,22 @@
         }
 
         const scannedEntries = [];
+        const processedContainers = new WeakSet();
         const links = document.querySelectorAll('a[href]');
 
         links.forEach(a => {
             if (a.closest('header, nav, footer, .plyr, #player, #missav-pl-note-widget, #missav-pl-panel, .missav-pl-overlay')) return;
-            const imgs = Array.from(a.querySelectorAll('img'));
-            if (imgs.length === 0) return;
             if (!isVideoUrl(a.href)) return;
+
+            let imgs = Array.from(a.querySelectorAll('img'));
+            // 備援：若某些卡片的封面 <img> 與 <a> 是同層兄弟（例如覆蓋式連結），也納入辨識
+            if (imgs.length === 0 && a.parentElement && countUniqueVideoCodes(a.parentElement) <= 1) {
+                const directImgs = Array.from(a.parentElement.querySelectorAll(':scope > img, :scope > picture > img'));
+                if (directImgs.length > 0) {
+                    imgs = directImgs;
+                }
+            }
+            if (imgs.length === 0) return;
 
             // 若連結內有多張圖（例如角標小圖），優先取面積最大的封面圖
             const img = imgs.sort((x, y) => {
@@ -2987,9 +3022,23 @@
                 return (ry.width * ry.height) - (rx.width * rx.height);
             })[0];
 
-            // 只在圖片「已載入完成」且確認是小圖示時才略過，避免尚未載完的前幾部被誤殺
+            // 避免把尚未替換 data-src 的 1x1 佔位圖（lazyload）誤判成小圖示而漏掉前幾部
+            const imgSrcAttr = img.getAttribute('src') || '';
+            const isLazyOrPlaceholder = Boolean(
+                img.getAttribute('data-src') ||
+                img.classList.contains('lazyload') ||
+                imgSrcAttr.startsWith('data:')
+            );
             const imgRect = img.getBoundingClientRect();
-            if (img.complete && img.naturalWidth > 0 && imgRect.width > 0 && (imgRect.width < 110 || imgRect.height < 65)) return;
+            if (
+                !isLazyOrPlaceholder &&
+                img.complete &&
+                img.naturalWidth > 16 &&
+                imgRect.width > 0 &&
+                (imgRect.width < 110 || imgRect.height < 65)
+            ) {
+                return;
+            }
 
             const pathname = new URL(a.href).pathname;
             // 若沒有標準番號，改用網址尾段當識別鍵，確保「已略過」與「複製連結」按鈕一樣正常顯示
@@ -3007,7 +3056,7 @@
                 card.classList.add('missav-pl-card-scanned');
             }
 
-            // 優先掛在獨立包住縮圖與預覽影片的 .relative 外框上，避免被預覽層擋住按鈕
+            // 優先錨定在包住縮圖與預覽 <video> 的 .relative 外框（同一部片的字幕角標 <a> 不影響），確保按鈕永遠不被預覽層遮住
             let container = img.parentElement || a;
             if (container && container.tagName === 'PICTURE') {
                 container = container.parentElement || a;
@@ -3016,10 +3065,13 @@
                 container === a &&
                 a.parentElement &&
                 getComputedStyle(a.parentElement).position === 'relative' &&
-                a.parentElement.querySelectorAll('a[href]').length === 1
+                countUniqueVideoCodes(a.parentElement) <= 1
             ) {
                 container = a.parentElement;
             }
+
+            if (processedContainers.has(container)) return;
+            processedContainers.add(container);
 
             const cs = getComputedStyle(container);
             if (cs.position === 'static') {
@@ -4012,7 +4064,7 @@
                         <div class="missav-pl-pref-line">
                             <label title="在搜尋結果、分類、女優等列表頁滑到底部時自動載入下一頁（首頁除外）">
                                 <input type="checkbox" id="missav-pl-autoload-next" ${uiPrefs.autoLoadNextPage ? 'checked' : ''} />
-                                <span>📜 列表與搜尋結果滑到底部自動載入下一頁（首頁除外）</span>
+                                <span>📜 列表與搜尋結果滑到出現頁數時自動載入下一頁（首頁除外）</span>
                             </label>
                         </div>
 
@@ -5511,7 +5563,7 @@
         });
     }
 
-    // ================= 非首頁列表滑到底部自動載入下一頁 =================
+    // ================= 非首頁列表：滑到出現頁數列時自動載入下一頁 =================
     let autoLoadState = {
         initialized: false,
         loading: false,
@@ -5520,16 +5572,38 @@
         consecutiveHidden: 0,
         seenPaths: new Set(),
         gridEl: null,
+        paginationEl: null,
         barEl: null,
         io: null
     };
 
-    function isHomePage(pathname = location.pathname) {
-        const clean = pathname.replace(/\/+$/, '').replace(/^\/dm\d+(?=\/|$)/i, '');
-        return clean === '' || /^\/[a-z]{2}(?:-[a-z]{2})?$/i.test(clean);
+    function findPaginationElement(doc = document) {
+        const root = doc.querySelector('main') || doc.body;
+        if (!root) return null;
+
+        const nextLink =
+            root.querySelector('a[rel="next"]') ||
+            Array.from(root.querySelectorAll('a[href*="page="]')).find(a =>
+                !a.closest('header, footer, aside') && /[?&]page=\d+/.test(a.getAttribute('href') || '')
+            );
+        if (!nextLink) return null;
+
+        const nav = nextLink.closest('nav, [role="navigation"], .pagination');
+        if (nav && !nav.closest('header, aside')) return nav;
+
+        let el = nextLink.parentElement;
+        for (let i = 0; i < 4 && el && el !== root; i++) {
+            const pageLinks = el.querySelectorAll('a[href*="page="]').length;
+            const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { height: 0 };
+            if (pageLinks >= 2 && (rect.height === 0 || rect.height <= 220)) {
+                return el;
+            }
+            el = el.parentElement;
+        }
+        return nextLink.parentElement || nextLink;
     }
 
-    function findMainVideoGrid(doc) {
+    function findMainVideoGrid(doc, paginationEl = null) {
         const root = doc.querySelector('main') || doc.body;
         if (!root) return null;
         const grids = Array.from(root.querySelectorAll('.grid')).filter(g => {
@@ -5537,8 +5611,20 @@
             return g.querySelectorAll('a[href] img').length >= 2;
         });
         if (grids.length === 0) return null;
-        grids.sort((a, b) => b.querySelectorAll('a[href] img').length - a.querySelectorAll('a[href] img').length);
-        return grids[0];
+
+        // 若有頁數列，優先選位於頁數列之前的影片列表，避免誤抓頁尾推薦區塊
+        let candidates = grids;
+        if (paginationEl) {
+            const beforePagination = grids.filter(g =>
+                Boolean(g.compareDocumentPosition(paginationEl) & Node.DOCUMENT_POSITION_FOLLOWING)
+            );
+            if (beforePagination.length > 0) {
+                candidates = beforePagination;
+            }
+        }
+
+        candidates.sort((a, b) => b.querySelectorAll('a[href] img').length - a.querySelectorAll('a[href] img').length);
+        return candidates[0];
     }
 
     function getNextPageUrlFromDoc(doc, currentPageNum) {
@@ -5586,6 +5672,24 @@
         }
     }
 
+    function isPaginationVisibleOrNear() {
+        const margin = 220;
+        const targets = [autoLoadState.paginationEl, autoLoadState.barEl].filter(Boolean);
+        return targets.some(el => {
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) return false;
+            return rect.top <= window.innerHeight + margin && rect.bottom >= -120;
+        });
+    }
+
+    function maybeTriggerAutoLoad() {
+        if (!uiPrefs.autoLoadNextPage || autoLoadState.loading || !autoLoadState.nextUrl) return;
+        if (autoLoadState.consecutiveHidden >= 3) return;
+        if (isPaginationVisibleOrNear()) {
+            loadNextListingPage();
+        }
+    }
+
     async function loadNextListingPage() {
         if (!uiPrefs.autoLoadNextPage || autoLoadState.loading || !autoLoadState.nextUrl || !autoLoadState.gridEl) return;
 
@@ -5599,7 +5703,8 @@
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const html = await res.text();
             const doc = new DOMParser().parseFromString(html, 'text/html');
-            const nextGrid = findMainVideoGrid(doc);
+            const nextPagination = findPaginationElement(doc);
+            const nextGrid = findMainVideoGrid(doc, nextPagination);
 
             if (!nextGrid) {
                 autoLoadState.nextUrl = null;
@@ -5615,11 +5720,19 @@
                 if (path) autoLoadState.seenPaths.add(path);
 
                 const imported = document.importNode(child, true);
-                // 補上 data-src，避免動態載入的圖片封面空白
+                // 補上 data-src / data-srcset 並切換 lazyloaded，避免動態載入的封面空白或透明
                 imported.querySelectorAll('img').forEach(img => {
                     const realSrc = img.getAttribute('data-src') || img.dataset?.src;
                     if (realSrc && (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:'))) {
                         img.setAttribute('src', realSrc);
+                    }
+                    const realSrcset = img.getAttribute('data-srcset') || img.dataset?.srcset;
+                    if (realSrcset && !img.getAttribute('srcset')) {
+                        img.setAttribute('srcset', realSrcset);
+                    }
+                    if (img.classList.contains('lazyload')) {
+                        img.classList.remove('lazyload');
+                        img.classList.add('lazyloaded');
                     }
                     img.loading = 'lazy';
                 });
@@ -5653,7 +5766,7 @@
                 if (autoLoadState.consecutiveHidden >= 3) {
                     renderAutoLoadBar(`⏸ 已連續載入至第 ${autoLoadState.loadedPages} 頁（為避免限流已暫停）`, true, '繼續載入下一頁');
                 } else {
-                    renderAutoLoadBar(`📜 已載入至第 ${autoLoadState.loadedPages} 頁｜繼續往下滑自動載入下一頁`, true, '立即載入');
+                    renderAutoLoadBar(`📜 已載入至第 ${autoLoadState.loadedPages} 頁｜出現頁數列時將自動載入第 ${autoLoadState.loadedPages + 1} 頁`, true, '立即載入');
                 }
             }
         } catch (err) {
@@ -5662,6 +5775,8 @@
         } finally {
             setTimeout(() => {
                 autoLoadState.loading = false;
+                // 若載完後頁數列仍在畫面內（例如前幾部都被隱藏），自動繼續接載
+                maybeTriggerAutoLoad();
             }, Math.max(REQUEST_DELAY_MS, 800));
         }
     }
@@ -5673,7 +5788,8 @@
         if (isVideoUrl(location.href) && extractCode(location.pathname)) return;
         if (document.querySelector('.plyr, #player')) return;
 
-        const mainGrid = findMainVideoGrid(document);
+        const paginationEl = findPaginationElement(document);
+        const mainGrid = findMainVideoGrid(document, paginationEl);
         if (!mainGrid) return;
 
         const curPageNum = Number(new URLSearchParams(location.search).get('page')) || 1;
@@ -5682,6 +5798,7 @@
 
         autoLoadState.initialized = true;
         autoLoadState.gridEl = mainGrid;
+        autoLoadState.paginationEl = paginationEl;
         autoLoadState.nextUrl = firstNextUrl;
         autoLoadState.loadedPages = curPageNum;
 
@@ -5694,17 +5811,34 @@
         bar.id = 'missav-pl-autoload-bar';
         mainGrid.insertAdjacentElement('afterend', bar);
         autoLoadState.barEl = bar;
-        renderAutoLoadBar(`📜 滑到底部自動載入第 ${curPageNum + 1} 頁`, true, '立即載入');
+        renderAutoLoadBar(`📜 滑到頁數列將自動載入第 ${curPageNum + 1} 頁`, true, '立即載入');
 
+        // 同時監看「頁數列」與「狀態列」，只要頁數一出現就立刻觸發載入
         autoLoadState.io = new IntersectionObserver((entries) => {
             if (!uiPrefs.autoLoadNextPage) return;
             if (autoLoadState.consecutiveHidden >= 3) return;
             if (entries.some(e => e.isIntersecting)) {
                 loadNextListingPage();
             }
-        }, { rootMargin: '450px 0px' });
+        }, { rootMargin: '220px 0px' });
 
         autoLoadState.io.observe(bar);
+        if (paginationEl) {
+            autoLoadState.io.observe(paginationEl);
+        }
+
+        // 搭配捲動監聽備援，確保快速滑動或載入後頁數仍在畫面時不會漏觸發
+        let scrollCheckTimer = null;
+        window.addEventListener('scroll', () => {
+            if (scrollCheckTimer) return;
+            scrollCheckTimer = setTimeout(() => {
+                scrollCheckTimer = null;
+                maybeTriggerAutoLoad();
+            }, 150);
+        }, { passive: true });
+
+        // 若開啟頁面時頁數列已經在畫面內，直接載入下一頁
+        setTimeout(maybeTriggerAutoLoad, 400);
     }
 
     // ================= 初始化（分階段：document-start 掛鉤 + DOM 就緒掛載 UI） =================
@@ -5722,6 +5856,10 @@
 
         observer.observe(document.body, { childList: true, subtree: true });
         setInterval(cleanPlayerAds, 1200);
+
+        // 圖片與前端框架完全載入後再補掃一次，避免首頁前幾部延遲渲染漏標
+        window.addEventListener('load', () => markPageVideos(false), { once: true });
+        setTimeout(() => markPageVideos(false), 1000);
 
         setTimeout(() => {
             autoCheckAndUpdatePlaylists({ forceCheck: false, reason: 'interval' });
