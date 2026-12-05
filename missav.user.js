@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.13
-// @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結、列表自動載入下一頁與 GitHub 一鍵登入雲端備份
+// @version      8.14
+// @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結、列表自動載入下一頁與 GitHub 一鍵登入背景自動備份
 // @match        https://missav.ws/*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -70,6 +70,8 @@
     };
     const REQUEST_DELAY_MS = 700;       // 換頁與切換片單間隔(毫秒)，避免觸發 Cloudflare 限流
     const NATIVE_SYNC_DELAY_MS = 2500;  // 偵測到站內收藏動作後的自動同步延遲(毫秒)
+    const GITHUB_AUTO_BACKUP_DELAY_MS = 12000;   // 資料變動後延遲多久執行 GitHub 自動備份(毫秒)
+    const GITHUB_AUTO_BACKUP_MIN_GAP_MS = 45000; // 兩次背景自動備份的最短間隔(毫秒)
     const MAX_PAGES = 100;              // 單一片單最多抓取頁數上限
     const MAX_LOGS = 300;               // 最多保留操作紀錄筆數
     const MAX_DIFF_HISTORY = 120;       // 最多保留片單變動紀錄筆數
@@ -1686,6 +1688,19 @@
         .missav-pl-gh-adv.is-open {
             display: flex !important;
         }
+        .missav-pl-gh-conflict-box {
+            display: none;
+            padding: 8px 10px !important;
+            background: rgba(245, 158, 11, 0.16) !important;
+            border: 1px solid rgba(245, 158, 11, 0.65) !important;
+            border-radius: 6px !important;
+            color: #fde68a !important;
+            font-size: 11px !important;
+            line-height: 1.55 !important;
+        }
+        .missav-pl-gh-conflict-box.is-open {
+            display: block !important;
+        }
 
         /* 自動載入下一頁底部狀態列 */
         #missav-pl-autoload-bar {
@@ -1771,6 +1786,10 @@
     let lastLoggedDedupSig = '';
     let isSyncBusy = false;
     let isPanelDragging = false;
+    let isApplyingBackup = false;
+    let isGithubAutoBackupBusy = false;
+    let githubAutoBackupTimer = null;
+    let githubAutoBackupReason = '';
 
     // 站內原生片單動作監聽排程狀態
     let nativeSyncTimer = null;
@@ -1977,28 +1996,88 @@
         GM_setValue(PANEL_POS_KEY, pos);
     }
 
+    function generateDeviceId() {
+        return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+
     function loadGithubSyncConfig() {
-        const stored = GM_getValue(GITHUB_SYNC_KEY, null);
+        const stored = GM_getValue(GITHUB_SYNC_KEY, null) || {};
+        let deviceId = String(stored.deviceId || '').trim();
+        if (!deviceId) {
+            deviceId = generateDeviceId();
+            GM_setValue(GITHUB_SYNC_KEY, { ...stored, deviceId });
+        }
         return {
-            token: String(stored?.token || '').trim(),
-            gistId: String(stored?.gistId || '').trim(),
-            username: String(stored?.username || '').trim(),
-            clientId: String(stored?.clientId || '').trim(),
-            lastUploadAt: String(stored?.lastUploadAt || ''),
-            lastDownloadAt: String(stored?.lastDownloadAt || '')
+            token: String(stored.token || '').trim(),
+            gistId: String(stored.gistId || '').trim(),
+            username: String(stored.username || '').trim(),
+            clientId: String(stored.clientId || '').trim(),
+            deviceId,
+            autoBackupEnabled: typeof stored.autoBackupEnabled === 'boolean' ? stored.autoBackupEnabled : true,
+            autoBackupIncludeCache: typeof stored.autoBackupIncludeCache === 'boolean' ? stored.autoBackupIncludeCache : true,
+            lastUploadAt: String(stored.lastUploadAt || ''),
+            lastDownloadAt: String(stored.lastDownloadAt || ''),
+            lastRemoteUpdatedAt: String(stored.lastRemoteUpdatedAt || ''),
+            lastBackupHash: String(stored.lastBackupHash || ''),
+            lastAutoUploadTs: Number(stored.lastAutoUploadTs) || 0,
+            conflictPaused: Boolean(stored.conflictPaused),
+            conflictDetail: String(stored.conflictDetail || '')
         };
     }
 
     function saveGithubSyncConfig(cfg) {
+        const latest = loadGithubSyncConfig();
         githubSyncCfg = {
-            token: String(cfg?.token ?? githubSyncCfg.token ?? '').trim(),
-            gistId: String(cfg?.gistId ?? githubSyncCfg.gistId ?? '').trim(),
-            username: String(cfg?.username ?? githubSyncCfg.username ?? '').trim(),
-            clientId: String(cfg?.clientId ?? githubSyncCfg.clientId ?? '').trim(),
-            lastUploadAt: String(cfg?.lastUploadAt ?? githubSyncCfg.lastUploadAt ?? ''),
-            lastDownloadAt: String(cfg?.lastDownloadAt ?? githubSyncCfg.lastDownloadAt ?? '')
+            token: String(cfg?.token ?? latest.token ?? '').trim(),
+            gistId: String(cfg?.gistId ?? latest.gistId ?? '').trim(),
+            username: String(cfg?.username ?? latest.username ?? '').trim(),
+            clientId: String(cfg?.clientId ?? latest.clientId ?? '').trim(),
+            deviceId: String(cfg?.deviceId ?? latest.deviceId ?? generateDeviceId()).trim(),
+            autoBackupEnabled: typeof cfg?.autoBackupEnabled === 'boolean' ? cfg.autoBackupEnabled : latest.autoBackupEnabled,
+            autoBackupIncludeCache: typeof cfg?.autoBackupIncludeCache === 'boolean' ? cfg.autoBackupIncludeCache : latest.autoBackupIncludeCache,
+            lastUploadAt: String(cfg?.lastUploadAt ?? latest.lastUploadAt ?? ''),
+            lastDownloadAt: String(cfg?.lastDownloadAt ?? latest.lastDownloadAt ?? ''),
+            lastRemoteUpdatedAt: String(cfg?.lastRemoteUpdatedAt ?? latest.lastRemoteUpdatedAt ?? ''),
+            lastBackupHash: String(cfg?.lastBackupHash ?? latest.lastBackupHash ?? ''),
+            lastAutoUploadTs: cfg?.lastAutoUploadTs !== undefined ? (Number(cfg.lastAutoUploadTs) || 0) : latest.lastAutoUploadTs,
+            conflictPaused: typeof cfg?.conflictPaused === 'boolean' ? cfg.conflictPaused : latest.conflictPaused,
+            conflictDetail: cfg?.conflictDetail !== undefined ? String(cfg.conflictDetail || '') : latest.conflictDetail
         };
         GM_setValue(GITHUB_SYNC_KEY, githubSyncCfg);
+    }
+
+    function computeFastStringHash(str) {
+        let h1 = 0x811c9dc5;
+        let h2 = 0x01000193;
+        for (let i = 0; i < str.length; i++) {
+            const c = str.charCodeAt(i);
+            h1 ^= c;
+            h1 = Math.imul(h1, 0x01000193);
+            h2 ^= (c + i);
+            h2 = Math.imul(h2, 0x85ebca6b);
+        }
+        return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}_${str.length}`;
+    }
+
+    function computeBackupContentHash(payloadObj) {
+        if (!payloadObj || typeof payloadObj !== 'object') return '';
+        const normalizedCaches = {};
+        if (payloadObj.caches && typeof payloadObj.caches === 'object') {
+            Object.keys(payloadObj.caches).sort().forEach(id => {
+                const codes = Array.isArray(payloadObj.caches[id]?.codes) ? [...payloadObj.caches[id].codes].sort() : [];
+                normalizedCaches[id] = codes;
+            });
+        }
+        const canonical = {
+            playlists: payloadObj.playlists || [],
+            skippedCodes: Array.isArray(payloadObj.skippedCodes) ? [...payloadObj.skippedCodes].sort() : [],
+            notesMap: payloadObj.notesMap || {},
+            autoSyncCfg: payloadObj.autoSyncCfg || {},
+            uiPrefs: payloadObj.uiPrefs || {},
+            currentMode: payloadObj.currentMode || 'custom',
+            caches: normalizedCaches
+        };
+        return computeFastStringHash(JSON.stringify(canonical));
     }
 
     function getEffectiveGithubClientId() {
@@ -2256,12 +2335,20 @@
             username: username || gist?.owner?.login || '',
             gistId: gist.id,
             htmlUrl: gist.html_url || '',
+            updatedAt: gist.updated_at || '',
             cur: summary.cur,
             prev: summary.prev
         };
     }
 
-    async function githubUploadBackup(token, rawGistId, compactJson, extraMeta) {
+    async function githubUploadBackup(token, rawGistId, compactJson, extraMeta, options = {}) {
+        const {
+            checkConflict = false,
+            expectedRemoteUpdatedAt = '',
+            contentHash = '',
+            deviceId = ''
+        } = options || {};
+
         const username = await githubVerifyUser(token);
         let gistId = extractGistId(rawGistId);
         let existingGist = null;
@@ -2279,6 +2366,40 @@
             });
         }
 
+        const oldSummary = existingGist ? parseGistMetaSummary(existingGist) : { cur: null, prev: null };
+        const remoteUpdatedAt = existingGist?.updated_at || '';
+
+        if (checkConflict && existingGist) {
+            // 若雲端內容雜湊與本機完全一致，直接略過避免重複寫入洗掉「上一版」
+            if (contentHash && oldSummary.cur?.contentHash && oldSummary.cur.contentHash === contentHash) {
+                return {
+                    skippedSameContent: true,
+                    username: username || existingGist?.owner?.login || '',
+                    gistId: existingGist.id,
+                    htmlUrl: existingGist.html_url || '',
+                    updatedAt: remoteUpdatedAt,
+                    cur: oldSummary.cur,
+                    prev: oldSummary.prev
+                };
+            }
+
+            // 跨裝置防誤蓋保護：雲端已被其他裝置更新（或本機尚未與既有雲端同步過）時暫停自動覆蓋
+            const remoteHasDifferentDevice = Boolean(oldSummary.cur?.deviceId && deviceId && oldSummary.cur.deviceId !== deviceId);
+            const remoteChangedSinceLastSync = Boolean(expectedRemoteUpdatedAt && remoteUpdatedAt && remoteUpdatedAt !== expectedRemoteUpdatedAt);
+            const localNeverSyncedWithExisting = Boolean(!expectedRemoteUpdatedAt && existingGist.files?.[GIST_CUR_FILE]);
+
+            if (localNeverSyncedWithExisting || (remoteChangedSinceLastSync && (remoteHasDifferentDevice || !oldSummary.cur?.deviceId))) {
+                return {
+                    conflict: true,
+                    username: username || existingGist?.owner?.login || '',
+                    gistId: existingGist.id,
+                    htmlUrl: existingGist.html_url || '',
+                    remoteUpdatedAt,
+                    remoteMeta: oldSummary.cur
+                };
+            }
+        }
+
         const savedAt = formatTimestamp();
         const newCurMeta = {
             savedAt,
@@ -2286,7 +2407,10 @@
             playlistsCount: Number(extraMeta?.playlistsCount) || 0,
             skippedCount: Number(extraMeta?.skippedCount) || 0,
             notesCount: Number(extraMeta?.notesCount) || 0,
-            includeCache: Boolean(extraMeta?.includeCache)
+            includeCache: Boolean(extraMeta?.includeCache),
+            contentHash: contentHash || '',
+            deviceId: deviceId || '',
+            trigger: extraMeta?.trigger || 'manual'
         };
 
         const files = {
@@ -2295,13 +2419,12 @@
 
         let prevMeta = null;
         if (existingGist) {
-            const oldSummary = parseGistMetaSummary(existingGist);
             const oldCurFile = existingGist.files?.[GIST_CUR_FILE];
             const oldCurContent = await readGistFileContent(oldCurFile, token);
             if (oldCurContent && oldCurContent.trim()) {
                 files[GIST_PREV_FILE] = { content: oldCurContent };
                 prevMeta = oldSummary.cur || {
-                    savedAt: existingGist.updated_at ? formatTimestamp(new Date(existingGist.updated_at)) : '上一版',
+                    savedAt: remoteUpdatedAt ? formatTimestamp(new Date(remoteUpdatedAt)) : '上一版',
                     rawBytes: oldCurContent.length
                 };
             }
@@ -2329,6 +2452,7 @@
             username: username || resultGist?.owner?.login || '',
             gistId: resultGist.id,
             htmlUrl: resultGist.html_url || '',
+            updatedAt: resultGist.updated_at || '',
             cur: newCurMeta,
             prev: prevMeta,
             createdNew: !existingGist
@@ -2369,9 +2493,131 @@
             username: username || gist?.owner?.login || '',
             gistId: gist.id,
             htmlUrl: gist.html_url || '',
+            updatedAt: gist.updated_at || '',
             meta: slot === 'prev' ? summary.prev : summary.cur,
             data: content
         };
+    }
+
+    // ================= GitHub 背景自動備份排程（防抖合併＋內容比對＋跨裝置防誤蓋） =================
+    function scheduleGithubAutoBackup(reason = '資料變動', options = {}) {
+        if (isApplyingBackup) return;
+        githubSyncCfg = loadGithubSyncConfig();
+        if (!githubSyncCfg.token || !githubSyncCfg.autoBackupEnabled) return;
+        if (options.isCacheOnly && !githubSyncCfg.autoBackupIncludeCache) return;
+        if (githubSyncCfg.conflictPaused) return;
+
+        githubAutoBackupReason = reason || githubAutoBackupReason || '資料變動';
+        clearTimeout(githubAutoBackupTimer);
+
+        const elapsed = Date.now() - (githubSyncCfg.lastAutoUploadTs || 0);
+        const waitForGap = elapsed < GITHUB_AUTO_BACKUP_MIN_GAP_MS
+            ? (GITHUB_AUTO_BACKUP_MIN_GAP_MS - elapsed)
+            : 0;
+        const delayMs = Math.max(GITHUB_AUTO_BACKUP_DELAY_MS, waitForGap);
+
+        githubAutoBackupTimer = setTimeout(() => {
+            githubAutoBackupTimer = null;
+            runGithubAutoBackup();
+        }, delayMs);
+    }
+
+    async function runGithubAutoBackup() {
+        if (isApplyingBackup || isGithubAutoBackupBusy) return;
+        githubSyncCfg = loadGithubSyncConfig();
+        if (!githubSyncCfg.token || !githubSyncCfg.autoBackupEnabled || githubSyncCfg.conflictPaused) return;
+
+        if (isSyncBusy) {
+            // 若正在同步站內片單，等 6 秒後再自動備份
+            clearTimeout(githubAutoBackupTimer);
+            githubAutoBackupTimer = setTimeout(() => {
+                githubAutoBackupTimer = null;
+                runGithubAutoBackup();
+            }, 6000);
+            return;
+        }
+
+        const reasonLabel = githubAutoBackupReason || '資料變動';
+        githubAutoBackupReason = '';
+
+        const includeCache = Boolean(githubSyncCfg.autoBackupIncludeCache);
+        const payloadObj = buildBackupPayload(includeCache);
+        const contentHash = computeBackupContentHash(payloadObj);
+
+        // 本機內容與上次已上傳完全相同時直接略過，不浪費 API 也不洗掉上一版
+        if (githubSyncCfg.gistId && githubSyncCfg.lastBackupHash && contentHash === githubSyncCfg.lastBackupHash) {
+            return;
+        }
+
+        isGithubAutoBackupBusy = true;
+        try {
+            const compactJson = JSON.stringify(payloadObj);
+            const res = await githubUploadBackup(
+                githubSyncCfg.token,
+                githubSyncCfg.gistId,
+                compactJson,
+                {
+                    playlistsCount: playlists.length,
+                    skippedCount: skippedCodes.size,
+                    notesCount: getNotedCodeCount(),
+                    includeCache,
+                    trigger: 'auto'
+                },
+                {
+                    checkConflict: true,
+                    expectedRemoteUpdatedAt: githubSyncCfg.lastRemoteUpdatedAt,
+                    contentHash,
+                    deviceId: githubSyncCfg.deviceId
+                }
+            );
+
+            if (res.skippedSameContent) {
+                saveGithubSyncConfig({
+                    gistId: res.gistId,
+                    username: res.username,
+                    lastRemoteUpdatedAt: res.updatedAt || githubSyncCfg.lastRemoteUpdatedAt,
+                    lastBackupHash: contentHash,
+                    lastAutoUploadTs: Date.now(),
+                    conflictPaused: false,
+                    conflictDetail: ''
+                });
+                return;
+            }
+
+            if (res.conflict) {
+                const remoteTime = res.remoteMeta?.savedAt || (res.remoteUpdatedAt ? formatTimestamp(new Date(res.remoteUpdatedAt)) : '未知時間');
+                const detail = `偵測到 GitHub 雲端有其他裝置較新的備份（${remoteTime}），已暫停自動上傳以避免誤蓋；請開啟「⚙️ 設定 → 💾 備份／還原」決定要「從 GitHub 還原」或「立即備份到 GitHub」覆蓋。`;
+                saveGithubSyncConfig({
+                    gistId: res.gistId,
+                    username: res.username,
+                    conflictPaused: true,
+                    conflictDetail: detail
+                });
+                addLog('error', 'GitHub 自動備份暫停（跨裝置衝突保護）', detail);
+                showToast('⚠️ GitHub 雲端有其他裝置的新備份，已暫停自動覆蓋');
+                return;
+            }
+
+            const nowStr = formatTimestamp();
+            saveGithubSyncConfig({
+                gistId: res.gistId,
+                username: res.username,
+                lastUploadAt: nowStr,
+                lastRemoteUpdatedAt: res.updatedAt || '',
+                lastBackupHash: contentHash,
+                lastAutoUploadTs: Date.now(),
+                conflictPaused: false,
+                conflictDetail: ''
+            });
+            const kb = ((Number(res.cur?.rawBytes) || compactJson.length) / 1024).toFixed(1);
+            addLog('auto', 'GitHub 背景自動備份', `觸發原因：${reasonLabel}｜帳號：@${res.username || 'GitHub'}｜${kb} KB${res.prev ? '（已保留上一版）' : ''}`);
+            showToast('☁️ 已自動備份至 GitHub');
+        } catch (err) {
+            console.warn('[MissAV GitHub 自動備份失敗]', err);
+            addLog('error', 'GitHub 背景自動備份失敗', `${reasonLabel}：${err.message}`);
+        } finally {
+            isGithubAutoBackupBusy = false;
+        }
     }
 
     function getViewportMetrics() {
@@ -3066,6 +3312,7 @@
         panelSyncBtn.disabled = true;
         const errors = [];
         const summaries = [];
+        let hasPlaylistDiff = false;
 
         try {
             for (let i = 0; i < playlists.length; i++) {
@@ -3075,6 +3322,9 @@
                         panelSyncBtn.textContent = `同步 [${pl.name}] P${page}`;
                     }, null, 'manual');
                     summaries.push(`${pl.name}:${res.count}部`);
+                    if (res.isFirstSync || res.added.length > 0 || res.removed.length > 0) {
+                        hasPlaylistDiff = true;
+                    }
                 } catch (err) {
                     console.error(`[MissAV 片單同步失敗: ${pl.name}(${pl.id})]`, err);
                     errors.push(`• ${pl.name} (${pl.id})：${err.message}`);
@@ -3092,6 +3342,9 @@
             markPageVideos(true);
 
             addLog('manual', '手動同步全部片單', `完成同步 ${playlists.length - errors.length}/${playlists.length} 個片單（${summaries.join('、') || '無成功項目'}）`);
+            if (hasPlaylistDiff) {
+                scheduleGithubAutoBackup('同步片單內容更新', { isCacheOnly: true });
+            }
 
             if (errors.length > 0) {
                 alert(`部分片單同步失敗：\n${errors.join('\n')}\n\n其餘片單已更新完成。`);
@@ -3220,6 +3473,7 @@
                 const actionTitle = reason === 'native' ? '站內收藏即時自動同步' : '背景自動偵測並更新';
                 const extraHint = sourceHint ? `（來源：${sourceHint}）` : '';
                 addLog('auto', actionTitle, `偵測 ${targets.length} 個片單，已自動更新：${updatedNames.join('、')}${extraHint}`);
+                scheduleGithubAutoBackup(`片單自動更新 (${updatedNames.join('、')})`, { isCacheOnly: true });
                 if (reason === 'native') {
                     showToast(`⚡ 已即時同步更新：${updatedNames.join('、')}`);
                 }
@@ -3435,6 +3689,7 @@
             saveSkippedCodes();
             addLog('manual', '還原略過影片', `已將 ${code} 移出本機「已略過」清單`);
             showToast(`↩ 已還原：${code}`);
+            scheduleGithubAutoBackup(`還原略過 (${code})`);
         } else {
             if (uiPrefs.skipConfirm) {
                 const actionDesc = ACTION_LABELS[uiPrefs.skipAction] || '隱藏';
@@ -3446,6 +3701,7 @@
             saveSkippedCodes();
             addLog('manual', '加入略過影片', `已將 ${code} 加入本機「已略過」清單（規則：${ACTION_LABELS[uiPrefs.skipAction]}）`);
             showToast(`🚫 已略過：${code}`);
+            scheduleGithubAutoBackup(`加入略過 (${code})`);
         }
 
         updateStatusDisplay();
@@ -3981,6 +4237,7 @@
             }
             saveNotesMap();
             updateStatusDisplay();
+            scheduleGithubAutoBackup(`更新書籤／筆記 (${pageCode})`);
         }
 
         function renderWidgetState() {
@@ -4490,9 +4747,11 @@
             });
         });
 
-        savePlaylistsConfig(cleaned);
+        isApplyingBackup = true;
+        try {
+            savePlaylistsConfig(cleaned);
 
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             if (Array.isArray(parsed.skippedCodes)) {
                 skippedCodes = new Set(parsed.skippedCodes.filter(Boolean));
                 saveSkippedCodes();
@@ -4530,6 +4789,10 @@
                     }
                 });
             }
+        }
+
+        } finally {
+            isApplyingBackup = false;
         }
 
         loadAllSavedCodes();
@@ -4586,6 +4849,15 @@
                             <button type="button" id="missav-pl-gh-check" class="missav-pl-action-btn">🔍 檢查狀態</button>
                             <a id="missav-pl-gh-open-gist" class="missav-pl-action-btn" href="#" target="_blank" rel="noopener noreferrer" style="display:none !important;">↗ 檢視 Gist</a>
                         </div>
+
+                        <div id="missav-pl-gh-auto-row" class="missav-pl-cloud-row" style="font-size:12px;color:#d4d4d8;">
+                            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
+                                <input type="checkbox" id="missav-pl-bk-gh-auto" ${githubSyncCfg.autoBackupEnabled ? 'checked' : ''} style="width:15px !important;height:15px !important;accent-color:#10b981 !important;margin:0 !important;" />
+                                <span>🔄 資料變動後自動背景備份到 GitHub（約 12 秒合併上傳，含跨裝置防誤蓋保護）</span>
+                            </label>
+                        </div>
+
+                        <div id="missav-pl-gh-conflict-box" class="missav-pl-gh-conflict-box"></div>
 
                         <!-- GitHub OAuth 裝置登入授權卡片 -->
                         <div id="missav-pl-gh-device-box" class="missav-pl-gh-device-box">
@@ -4676,6 +4948,8 @@
         const cancelLoginBtn = modal.querySelector('#missav-pl-gh-cancel-login');
         const deviceTimerEl = modal.querySelector('#missav-pl-gh-device-timer');
 
+        const ghAutoToggleEl = modal.querySelector('#missav-pl-bk-gh-auto');
+        const ghConflictBoxEl = modal.querySelector('#missav-pl-gh-conflict-box');
         const ghClientIdEl = modal.querySelector('#missav-pl-gh-client-id');
         const ghTokenEl = modal.querySelector('#missav-pl-gh-token');
         const ghGistIdEl = modal.querySelector('#missav-pl-gh-gist-id');
@@ -4729,11 +5003,38 @@
             return parts.join('｜');
         }
 
+        function syncSettingsGithubStatus() {
+            const setModal = document.getElementById('missav-pl-settings-modal');
+            if (!setModal) return;
+            const cfg = loadGithubSyncConfig();
+            const chk = setModal.querySelector('#missav-pl-gh-auto-enable');
+            const cacheChk = setModal.querySelector('#missav-pl-gh-auto-cache');
+            const badge = setModal.querySelector('#missav-pl-gh-auto-badge');
+            if (chk) chk.checked = cfg.autoBackupEnabled;
+            if (cacheChk) cacheChk.checked = cfg.autoBackupIncludeCache;
+            if (badge) {
+                badge.style.color = cfg.conflictPaused ? '#fbbf24' : (cfg.token ? '#6ee7b7' : '#a1a1aa');
+                badge.textContent = cfg.conflictPaused
+                    ? '⚠️ 偵測到跨裝置衝突已暫停（點左下備份確認）'
+                    : (cfg.token ? `✓ 已登入 @${cfg.username || 'GitHub'}` : '（尚未登入 GitHub，點左下備份登入）');
+            }
+        }
+
         function syncAuthUi(keepStatusText = false) {
             githubSyncCfg = loadGithubSyncConfig();
             ghClientIdEl.value = githubSyncCfg.clientId;
             ghTokenEl.value = githubSyncCfg.token;
             ghGistIdEl.value = githubSyncCfg.gistId;
+            ghAutoToggleEl.checked = githubSyncCfg.autoBackupEnabled;
+
+            if (githubSyncCfg.conflictPaused) {
+                ghConflictBoxEl.textContent = `⚠️ ${githubSyncCfg.conflictDetail || '偵測到其他裝置更新了雲端備份，已暫停自動上傳。請點「☁️ 從 GitHub 還原」採用雲端新版，或點「☁️ 立即備份到 GitHub」以本機資料覆蓋並恢復自動備份。'}`;
+                ghConflictBoxEl.classList.add('is-open');
+            } else {
+                ghConflictBoxEl.textContent = '';
+                ghConflictBoxEl.classList.remove('is-open');
+            }
+            syncSettingsGithubStatus();
 
             const isAuthed = Boolean(githubSyncCfg.token);
             if (isAuthed) {
@@ -4783,18 +5084,35 @@
             try {
                 const payloadObj = buildBackupPayload(incCacheEl.checked);
                 const compactJson = JSON.stringify(payloadObj);
-                const res = await githubUploadBackup(token, gistId, compactJson, {
-                    playlistsCount: playlists.length,
-                    skippedCount: skippedCodes.size,
-                    notesCount: getNotedCodeCount(),
-                    includeCache: incCacheEl.checked
-                });
+                const contentHash = computeBackupContentHash(payloadObj);
+                const res = await githubUploadBackup(
+                    token,
+                    gistId,
+                    compactJson,
+                    {
+                        playlistsCount: playlists.length,
+                        skippedCount: skippedCodes.size,
+                        notesCount: getNotedCodeCount(),
+                        includeCache: incCacheEl.checked,
+                        trigger: 'manual'
+                    },
+                    {
+                        checkConflict: false,
+                        contentHash,
+                        deviceId: githubSyncCfg.deviceId
+                    }
+                );
                 const nowStr = formatTimestamp();
                 saveGithubSyncConfig({
                     token,
                     gistId: res.gistId,
                     username: res.username,
-                    lastUploadAt: nowStr
+                    lastUploadAt: nowStr,
+                    lastRemoteUpdatedAt: res.updatedAt || '',
+                    lastBackupHash: contentHash,
+                    lastAutoUploadTs: Date.now(),
+                    conflictPaused: false,
+                    conflictDetail: ''
                 });
                 syncAuthUi(true);
                 const userTag = res.username ? `@${res.username}` : 'GitHub';
@@ -4839,7 +5157,17 @@ ${metaDesc}
 
                 const applied = applyImportedBackup(res.data);
                 const nowStr = formatTimestamp();
-                saveGithubSyncConfig({ token, gistId: res.gistId, username: res.username, lastDownloadAt: nowStr });
+                const restoredHash = computeBackupContentHash(buildBackupPayload(githubSyncCfg.autoBackupIncludeCache));
+                saveGithubSyncConfig({
+                    token,
+                    gistId: res.gistId,
+                    username: res.username,
+                    lastDownloadAt: nowStr,
+                    lastRemoteUpdatedAt: res.updatedAt || '',
+                    lastBackupHash: restoredHash,
+                    conflictPaused: false,
+                    conflictDetail: ''
+                });
                 addLog('manual', `從 GitHub Gist 還原 (${slotName})`, `[@${res.username || 'GitHub'}] 還原 ${applied.playlistsCount} 個片單、${applied.skippedCount} 部略過、${applied.notesCount} 部筆記`);
                 alert(`☁️ GitHub 還原成功！
 已還原 ${applied.playlistsCount} 個片單、${applied.skippedCount} 部略過紀錄、${applied.notesCount} 部筆記。`);
@@ -4979,6 +5307,13 @@ ${metaDesc}
             loginSession.pollTimer = setTimeout(pollOnce, pollIntervalSec * 1000);
         }
 
+        ghAutoToggleEl.addEventListener('change', () => {
+            saveGithubSyncConfig({ autoBackupEnabled: ghAutoToggleEl.checked });
+            showToast(ghAutoToggleEl.checked ? '☁️ 已開啟 GitHub 背景自動備份' : '已關閉 GitHub 背景自動備份');
+            addLog('manual', '切換 GitHub 自動備份', ghAutoToggleEl.checked ? '已開啟背景自動備份' : '已關閉背景自動備份');
+            syncSettingsGithubStatus();
+        });
+
         advToggleBtn.addEventListener('click', () => {
             advBoxEl.classList.toggle('is-open');
         });
@@ -5017,7 +5352,8 @@ ${metaDesc}
         logoutBtn.addEventListener('click', () => {
             if (!confirm('確定要登出目前的 GitHub 帳號嗎？（雲端 Gist 備份檔案不會被刪除）')) return;
             stopDeviceLogin(true);
-            saveGithubSyncConfig({ token: '', username: '', gistId: '' });
+            clearTimeout(githubAutoBackupTimer);
+            saveGithubSyncConfig({ token: '', username: '', gistId: '', lastRemoteUpdatedAt: '', lastBackupHash: '', conflictPaused: false, conflictDetail: '' });
             syncAuthUi(false);
             showToast('已登出 GitHub 帳號');
         });
@@ -5201,6 +5537,22 @@ ${metaDesc}
                         </div>
 
                         <div class="missav-pl-pref-line">
+                            <label title="登入 GitHub 後，每當設定、片單、略過或筆記變動時延遲約 12 秒自動背景上傳（含跨裝置防誤蓋保護）">
+                                <input type="checkbox" id="missav-pl-gh-auto-enable" ${githubSyncCfg.autoBackupEnabled ? 'checked' : ''} />
+                                <span>☁️ GitHub 背景自動備份（防誤蓋保護）</span>
+                            </label>
+                            <label title="開啟後，同步站內片單有增減時也會一併自動備份番號快取">
+                                <input type="checkbox" id="missav-pl-gh-auto-cache" ${githubSyncCfg.autoBackupIncludeCache ? 'checked' : ''} />
+                                <span>含片單快取</span>
+                            </label>
+                            <span id="missav-pl-gh-auto-badge" style="font-size:11px;color:${githubSyncCfg.conflictPaused ? '#fbbf24' : (githubSyncCfg.token ? '#6ee7b7' : '#a1a1aa')};">
+                                ${githubSyncCfg.conflictPaused
+                                    ? '⚠️ 偵測到跨裝置衝突已暫停（點左下備份確認）'
+                                    : (githubSyncCfg.token ? `✓ 已登入 @${escapeHtml(githubSyncCfg.username || 'GitHub')}` : '（尚未登入 GitHub，點左下備份登入）')}
+                            </span>
+                        </div>
+
+                        <div class="missav-pl-pref-line">
                             <label>
                                 <input type="checkbox" id="missav-pl-dedup-enable" ${uiPrefs.dedupEnabled ? 'checked' : ''} />
                                 <span>同頁多版本自動去重</span>
@@ -5280,6 +5632,9 @@ ${metaDesc}
         const watchNativeEl = modal.querySelector('#missav-pl-watch-native');
         const blockAdsEl = modal.querySelector('#missav-pl-block-ads');
         const autoLoadNextEl = modal.querySelector('#missav-pl-autoload-next');
+        const ghAutoEnableEl = modal.querySelector('#missav-pl-gh-auto-enable');
+        const ghAutoCacheEl = modal.querySelector('#missav-pl-gh-auto-cache');
+        const ghAutoBadgeEl = modal.querySelector('#missav-pl-gh-auto-badge');
         const dedupEnableEl = modal.querySelector('#missav-pl-dedup-enable');
         const dedupPresetEl = modal.querySelector('#missav-pl-dedup-preset');
         const badgePosEl = modal.querySelector('#missav-pl-badge-pos');
@@ -5515,6 +5870,10 @@ ${metaDesc}
                 intervalMin: autoIntervalEl.value
             });
             saveUiPrefs(nextPrefs);
+            saveGithubSyncConfig({
+                autoBackupEnabled: ghAutoEnableEl.checked,
+                autoBackupIncludeCache: ghAutoCacheEl.checked
+            });
 
             expandedDedupGroups.clear();
             lastLoggedDedupSig = '';
@@ -5530,7 +5889,8 @@ ${metaDesc}
                 autoLoadState.barEl.style.setProperty('display', 'none', 'important');
             }
 
-            addLog('manual', '儲存腳本設定', `片單 ${cleaned.length} 個｜定時偵測：${autoSyncCfg.enabled ? `每 ${autoSyncCfg.intervalMin} 分` : '關閉'}｜站內收藏秒同步：${uiPrefs.watchNativePlaylist ? '開啟' : '關閉'}｜同頁去重：${uiPrefs.dedupEnabled ? '開啟' : '關閉'}｜自動翻頁：${uiPrefs.autoLoadNextPage ? '開啟' : '關閉'}`);
+            addLog('manual', '儲存腳本設定', `片單 ${cleaned.length} 個｜定時偵測：${autoSyncCfg.enabled ? `每 ${autoSyncCfg.intervalMin} 分` : '關閉'}｜站內收藏秒同步：${uiPrefs.watchNativePlaylist ? '開啟' : '關閉'}｜同頁去重：${uiPrefs.dedupEnabled ? '開啟' : '關閉'}｜自動翻頁：${uiPrefs.autoLoadNextPage ? '開啟' : '關閉'}｜GitHub自動備份：${githubSyncCfg.autoBackupEnabled ? '開啟' : '關閉'}`);
+            scheduleGithubAutoBackup('儲存腳本設定');
             return true;
         }
 
@@ -5554,6 +5914,13 @@ ${metaDesc}
                 skipEnableEl.checked = uiPrefs.skipEnabled;
                 skipActionEl.value = uiPrefs.skipAction;
                 skipConfirmEl.checked = uiPrefs.skipConfirm;
+                githubSyncCfg = loadGithubSyncConfig();
+                ghAutoEnableEl.checked = githubSyncCfg.autoBackupEnabled;
+                ghAutoCacheEl.checked = githubSyncCfg.autoBackupIncludeCache;
+                ghAutoBadgeEl.style.color = githubSyncCfg.conflictPaused ? '#fbbf24' : (githubSyncCfg.token ? '#6ee7b7' : '#a1a1aa');
+                ghAutoBadgeEl.textContent = githubSyncCfg.conflictPaused
+                    ? '⚠️ 偵測到跨裝置衝突已暫停（點左下備份確認）'
+                    : (githubSyncCfg.token ? `✓ 已登入 @${githubSyncCfg.username || 'GitHub'}` : '（尚未登入 GitHub，點左下備份登入）');
                 renderRows();
             });
         });
@@ -5696,6 +6063,7 @@ ${metaDesc}
                         updateStatusDisplay();
                         markPageVideos(true);
                         renderView();
+                        scheduleGithubAutoBackup(`清單還原略過 (${code})`);
                     });
                     right.appendChild(unskipBtn);
                 }
@@ -5713,6 +6081,7 @@ ${metaDesc}
                         updateStatusDisplay();
                         markPageVideos(true);
                         renderView();
+                        scheduleGithubAutoBackup(`刪除筆記 (${code})`);
                     });
                     right.appendChild(delNoteBtn);
                 }
@@ -6108,6 +6477,7 @@ ${metaDesc}
                         updateStatusDisplay();
                         markPageVideos(true);
                         renderView();
+                        scheduleGithubAutoBackup('清空略過清單');
                     });
                 }
 
@@ -6178,6 +6548,9 @@ ${metaDesc}
                     updateStatusDisplay();
                     markPageVideos(true);
                     renderView();
+                    if (res.isFirstSync || res.added.length > 0 || res.removed.length > 0) {
+                        scheduleGithubAutoBackup(`同步單一片單 (${pl.name})`, { isCacheOnly: true });
+                    }
                 } catch (err) {
                     addLog('error', `手動同步失敗 [${pl.name}]`, err.message);
                     alert(`同步 [${pl.name}] 失敗：${err.message}`);
@@ -7022,6 +7395,7 @@ ${metaDesc}
 
         // 配合 Alpine.js 非同步載入首頁推薦區塊，在載入初期補掃多次確保第一時間顯示片單標記與按鈕
         const refreshFromStorageAndMark = () => {
+            githubSyncCfg = loadGithubSyncConfig();
             loadAllSavedCodes();
             updateStatusDisplay();
             markPageVideos(false);
