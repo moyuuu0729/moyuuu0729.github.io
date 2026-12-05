@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         91Porn 全能增強：去廣告 / 極簡列表 / 無限滾動 / 抖音模式 / 播放器強化
 // @namespace    https://91porn.com/
-// @version      1.8.1
-// @description  徹底去除 91Porn 播放器與頁面廣告、4:3 封面零變形（單擊有聲預覽＋跑馬燈、雙擊進抖音模式）、滑到底部自動載入下一頁、抖音模式（拖動進度條即時預覽、橫豎屏篩選、11 大分類直選、過濾已看過）、GM_xmlhttpRequest 剔除 PHPSESSID 搜尋測試與播放器強化。
+// @version      1.8.2
+// @description  徹底去除 91Porn 播放器與頁面廣告、4:3 封面零變形（單擊有聲預覽＋跑馬燈、雙擊進抖音模式）、滑到底部自動載入下一頁、抖音模式（拖動進度條即時預覽、橫豎屏篩選、11 大分類直選、過濾已看過）、假 IP 標頭＋背景自動倒數重送搜尋與播放器強化。
 // @match        *://*.91porn.com/*
 // @match        *://91porn.com/*
 // @grant        GM_addStyle
@@ -93,6 +93,9 @@
 
     let activePreview = null;
     let searchSubmitting = false;
+    let searchRetryTimer = null;
+    let searchRetryToken = 0;
+    const searchResultCache = new Map();
 
     function detectImageOrient(url) {
         if (!url) return Promise.resolve('');
@@ -456,6 +459,36 @@
         html[data-p91-watched="hide"] .p91-grid-col:has(.p91-card-watched),
         html[data-p91-watched="hide"] .p91-card-watched {
             display: none !important;
+        }
+
+        /* 搜尋背景自動倒數重送懸浮條 */
+        #p91-search-retry-bar {
+            position: fixed;
+            top: calc(12px + env(safe-area-inset-top, 0px));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 2147483647;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
+            max-width: min(560px, calc(100vw - 20px));
+            padding: 9px 14px;
+            border-radius: 14px;
+            background: rgba(18, 21, 30, 0.96);
+            border: 1px solid rgba(236, 72, 153, 0.65);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            color: #f3f4f6;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font-size: 12.5px;
+            font-weight: 700;
+        }
+        #p91-search-retry-text {
+            font-variant-numeric: tabular-nums;
+            line-height: 1.35;
         }
 
         #p91-infinite-bar {
@@ -1266,7 +1299,7 @@
         }
     }
 
-    // ==================== 2. 早期彈窗、廣告腳本、播放器劫持與無 PHPSESSID 搜尋攔截 ====================
+    // ==================== 2. 早期彈窗、廣告腳本、假 IP 搜尋與背景自動倒數重送 ====================
     function isExternalAdUrl(rawUrl) {
         const str = String(rawUrl || '').trim();
         if (!str || str === 'about:blank' || str.startsWith('javascript:')) return true;
@@ -1335,7 +1368,7 @@
             if (!cfg.blockAds || feedOpen) return;
             const target = e.target;
             if (!target || target.nodeType !== 1) return;
-            if (target.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
+            if (target.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-search-retry-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
 
             const playerBox = target.closest('#player_one, .video-js');
             if (playerBox) {
@@ -1389,6 +1422,15 @@
         });
     }
 
+    function genRandomIp() {
+        const firstPool = [1, 14, 23, 27, 36, 42, 45, 58, 59, 60, 61, 101, 103, 110, 111, 114, 116, 118, 120, 122, 125, 139, 150, 175, 180, 182, 183, 202, 203, 210, 211, 218, 220, 222];
+        const a = firstPool[Math.floor(Math.random() * firstPool.length)];
+        const b = Math.floor(Math.random() * 254) + 1;
+        const c = Math.floor(Math.random() * 254) + 1;
+        const d = Math.floor(Math.random() * 254) + 1;
+        return `${a}.${b}.${c}.${d}`;
+    }
+
     function getNonSessionCookieHeader() {
         return (document.cookie || '')
             .split(';')
@@ -1397,15 +1439,19 @@
             .join('; ');
     }
 
-    function gmRequestNoSession(url, method = 'GET', body = null) {
+    function gmRequestFakeIp(url, method = 'GET', body = null) {
         return new Promise((resolve, reject) => {
             if (typeof GM_xmlhttpRequest !== 'function') {
                 reject(new Error('GM_xmlhttpRequest unavailable'));
                 return;
             }
+            const fakeIp = genRandomIp();
             const headers = {
                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Referer': location.href
+                'Referer': location.href,
+                'X-Forwarded-For': fakeIp,
+                'X-Real-IP': fakeIp,
+                'Client-IP': fakeIp
             };
             const filteredCookie = getNonSessionCookieHeader();
             if (filteredCookie) {
@@ -1426,13 +1472,32 @@
                     resolve({
                         status: res.status || 0,
                         finalUrl: res.finalUrl || url,
-                        text: res.responseText || ''
+                        text: res.responseText || '',
+                        fakeIp
                     });
                 },
                 onerror: () => reject(new Error('network_error')),
                 ontimeout: () => reject(new Error('timeout'))
             });
         });
+    }
+
+    async function nativeFetchSearch(url, method = 'GET', body = null) {
+        const init = {
+            method,
+            credentials: 'include'
+        };
+        if (method === 'POST') {
+            init.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+            init.body = body || '';
+        }
+        const res = await fetch(url, init);
+        const text = await res.text();
+        return {
+            status: res.status || 0,
+            finalUrl: res.url || url,
+            text
+        };
     }
 
     function analyzeSearchHtml(html, status) {
@@ -1443,10 +1508,41 @@
         const hasVideos = Boolean(doc.querySelector('a[href*="view_video.php"] img'));
         const hitWait = /等待|秒[後后]再|too\s*fast|wait\s*\d+|十秒|10秒/i.test(bodyText);
         const needLogin = /(?:请登录|請登錄|请先登录|請先登錄|please\s*login|login\s*required)/i.test(bodyText) && !hasVideos;
-        return { doc, isCfChallenge, hasVideos, hitWait, needLogin };
+        const secMatch = bodyText.match(/(\d{1,2})\s*秒/) || bodyText.match(/wait\s*(\d{1,2})/i);
+        const waitSec = secMatch ? Math.max(2, Math.min(30, parseInt(secMatch[1], 10) + 1)) : 11;
+        return { doc, isCfChallenge, hasVideos, hitWait, needLogin, waitSec };
+    }
+
+    function getCachedSearch(cacheKey) {
+        const hit = searchResultCache.get(cacheKey);
+        if (!hit) return null;
+        if (Date.now() - hit.ts > 5 * 60 * 1000) {
+            searchResultCache.delete(cacheKey);
+            return null;
+        }
+        return hit;
+    }
+
+    function setCachedSearch(cacheKey, html, finalUrl) {
+        if (!cacheKey || !html) return;
+        searchResultCache.set(cacheKey, { html, finalUrl, ts: Date.now() });
+        if (searchResultCache.size > 30) {
+            const firstKey = searchResultCache.keys().next().value;
+            if (firstKey) searchResultCache.delete(firstKey);
+        }
+    }
+
+    function cancelSearchRetry() {
+        searchRetryToken++;
+        if (searchRetryTimer) {
+            clearInterval(searchRetryTimer);
+            searchRetryTimer = null;
+        }
+        document.getElementById('p91-search-retry-bar')?.remove();
     }
 
     function applySearchResultDocument(doc, targetUrl, pushHistory = true) {
+        cancelSearchRetry();
         stopActivePreview();
 
         if (pushHistory && targetUrl) {
@@ -1484,6 +1580,127 @@
         window.scrollTo({ top: 0, behavior: 'instant' });
     }
 
+    function scheduleSearchRetry(opts) {
+        const {
+            reqUrl,
+            method = 'GET',
+            postBody = null,
+            queryLabel = '搜尋',
+            waitSec = 11,
+            pushHistory = true,
+            cacheKey = '',
+            attempt = 1,
+            useNativeOnly = false
+        } = opts;
+
+        cancelSearchRetry();
+        const myToken = searchRetryToken;
+        let remain = Math.max(2, Number(waitSec) || 11);
+
+        const bar = document.createElement('div');
+        bar.id = 'p91-search-retry-bar';
+        bar.innerHTML = `
+            <span id="p91-search-retry-text"></span>
+            <button type="button" id="p91-sr-now" class="p91-pbtn accent" style="padding:4px 9px;font-size:11.5px;">立即重試</button>
+            <button type="button" id="p91-sr-cancel" class="p91-pbtn" style="padding:4px 9px;font-size:11.5px;">✕ 取消</button>
+        `;
+        document.body.appendChild(bar);
+
+        const textEl = bar.querySelector('#p91-search-retry-text');
+        const nowBtn = bar.querySelector('#p91-sr-now');
+        const cancelBtn = bar.querySelector('#p91-sr-cancel');
+        const shortLabel = queryLabel.length > 14 ? `${queryLabel.slice(0, 14)}…` : queryLabel;
+
+        const updateLabel = () => {
+            if (!textEl) return;
+            textEl.textContent = `⏳ 搜尋「${shortLabel}」冷卻中，${remain} 秒後背景自動重送...`;
+        };
+        updateLabel();
+
+        const runRetry = async () => {
+            if (myToken !== searchRetryToken) return;
+            if (searchRetryTimer) {
+                clearInterval(searchRetryTimer);
+                searchRetryTimer = null;
+            }
+            if (nowBtn) nowBtn.disabled = true;
+            if (textEl) textEl.textContent = `🔄 正在背景重送搜尋「${shortLabel}」...`;
+
+            try {
+                let res = null;
+                let parsed = null;
+
+                if (!useNativeOnly && typeof GM_xmlhttpRequest === 'function') {
+                    try {
+                        res = await gmRequestFakeIp(reqUrl, method, postBody);
+                        parsed = analyzeSearchHtml(res.text, res.status);
+                    } catch {}
+                }
+
+                // 若假 IP 仍被擋、觸發防爬或需要登入，改以原站登入狀態 fetch 重送
+                if (!parsed || parsed.isCfChallenge || parsed.needLogin || (parsed.hitWait && !parsed.hasVideos)) {
+                    res = await nativeFetchSearch(reqUrl, method, postBody);
+                    parsed = analyzeSearchHtml(res.text, res.status);
+                }
+
+                if (myToken !== searchRetryToken) return;
+
+                if (parsed.hitWait && !parsed.hasVideos) {
+                    if (attempt < 2) {
+                        scheduleSearchRetry({
+                            ...opts,
+                            waitSec: parsed.waitSec,
+                            attempt: attempt + 1,
+                            useNativeOnly: true
+                        });
+                    } else {
+                        cancelSearchRetry();
+                        showToast('⚠️ 搜尋仍處於冷卻限制，請稍後再試', 3000);
+                    }
+                    return;
+                }
+
+                if (parsed.isCfChallenge || res.status < 200 || res.status >= 400) {
+                    cancelSearchRetry();
+                    showToast(`⚠️ 背景重送失敗 (HTTP ${res.status})`, 2800);
+                    return;
+                }
+
+                if (cacheKey) setCachedSearch(cacheKey, res.text, res.finalUrl || reqUrl);
+                applySearchResultDocument(parsed.doc, method === 'GET' ? (res.finalUrl || reqUrl) : '', pushHistory && method === 'GET');
+                showToast(parsed.hasVideos ? `✅ 已自動載入「${shortLabel}」搜尋結果` : `✅ 搜尋「${shortLabel}」完成（無符合影片）`, 2800);
+            } catch {
+                if (myToken !== searchRetryToken) return;
+                cancelSearchRetry();
+                showToast('⚠️ 背景自動重送失敗，請手動再試', 2800);
+            }
+        };
+
+        nowBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            runRetry();
+        });
+        cancelBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cancelSearchRetry();
+            showToast('已取消背景自動搜尋', 1800);
+        });
+
+        searchRetryTimer = setInterval(() => {
+            if (myToken !== searchRetryToken) {
+                clearInterval(searchRetryTimer);
+                searchRetryTimer = null;
+                return;
+            }
+            remain--;
+            if (remain <= 0) {
+                runRetry();
+            } else {
+                updateLabel();
+            }
+        }, 1000);
+    }
+
     function installSearchInterceptor() {
         if (window.__p91SearchHooked) return;
         window.__p91SearchHooked = true;
@@ -1501,12 +1718,12 @@
             const isSearchForm = /search_result\.php|search\.php/i.test(rawAction) ||
                 Boolean(form.querySelector('input[name="search_id"], input[name="search_key"]'));
             if (!isSearchForm) return;
-            if (typeof GM_xmlhttpRequest !== 'function') return;
 
             e.preventDefault();
             e.stopPropagation();
             if (searchSubmitting) return;
             searchSubmitting = true;
+            cancelSearchRetry();
 
             const fallbackNativeSubmit = () => {
                 form.dataset.p91NativeSubmit = '1';
@@ -1525,6 +1742,8 @@
                     if (typeof v === 'string') params.append(k, v);
                 }
 
+                const queryLabel = (params.get('search_id') || params.get('search_key') || '搜尋').trim() || '搜尋';
+
                 let reqUrl = actionUrl.href;
                 let postBody = null;
                 if (method === 'GET') {
@@ -1534,35 +1753,67 @@
                     postBody = params.toString();
                 }
 
-                showToast('🔍 正在以剔除 PHPSESSID 模式搜尋...', 3000);
-                const res = await gmRequestNoSession(reqUrl, method, postBody);
-                const parsed = analyzeSearchHtml(res.text, res.status);
-
-                if (parsed.isCfChallenge || res.status < 200 || res.status >= 400) {
-                    console.warn('[91Porn+ SearchTest] Cloudflare/HTTP error:', res.status);
-                    showToast(`⚠️ 匿名請求觸發防爬驗證 (HTTP ${res.status})，改用原站送出`, 3200);
-                    fallbackNativeSubmit();
+                const cacheKey = `${method}:${reqUrl}:${postBody || ''}`;
+                const cached = getCachedSearch(cacheKey);
+                if (cached) {
+                    const cachedParsed = analyzeSearchHtml(cached.html, 200);
+                    applySearchResultDocument(cachedParsed.doc, method === 'GET' ? cached.finalUrl : '', method === 'GET');
+                    showToast(`⚡ 已從快取秒開「${queryLabel}」（免等待）`, 2200);
                     return;
                 }
 
-                if (parsed.needLogin) {
-                    console.warn('[91Porn+ SearchTest] Site requires login to search.');
-                    showToast('⚠️ 此站搜尋需保持登入狀態，改用原站送出', 3200);
+                showToast('🔍 嘗試以隨機假 IP 搜尋...', 2600);
+                let res = null;
+                let parsed = null;
+                let usedFakeIp = false;
+
+                if (typeof GM_xmlhttpRequest === 'function') {
+                    try {
+                        res = await gmRequestFakeIp(reqUrl, method, postBody);
+                        parsed = analyzeSearchHtml(res.text, res.status);
+                        usedFakeIp = true;
+                    } catch {}
+                }
+
+                // 若假 IP 觸發防爬驗證或需要登入，改用原站 fetch 測試（才能抓到等待頁並啟用背景倒數）
+                if (!parsed || parsed.isCfChallenge || parsed.needLogin || res.status < 200 || res.status >= 400) {
+                    usedFakeIp = false;
+                    res = await nativeFetchSearch(reqUrl, method, postBody);
+                    parsed = analyzeSearchHtml(res.text, res.status);
+                }
+
+                if (parsed.isCfChallenge || res.status < 200 || res.status >= 400) {
+                    showToast(`⚠️ 搜尋觸發驗證 (HTTP ${res.status})，改用原站送出`, 2800);
                     fallbackNativeSubmit();
                     return;
                 }
 
                 if (parsed.hitWait && !parsed.hasVideos) {
-                    console.warn('[91Porn+ SearchTest] Still rate-limited after stripping PHPSESSID.');
-                    showToast('⚠️ 剔除 PHPSESSID 仍需等待 10 秒（網站已鎖 IP）', 3600);
+                    scheduleSearchRetry({
+                        reqUrl,
+                        method,
+                        postBody,
+                        queryLabel,
+                        waitSec: parsed.waitSec,
+                        pushHistory: true,
+                        cacheKey,
+                        attempt: 1,
+                        useNativeOnly: !usedFakeIp
+                    });
                     return;
                 }
 
+                setCachedSearch(cacheKey, res.text, res.finalUrl || reqUrl);
                 applySearchResultDocument(parsed.doc, method === 'GET' ? (res.finalUrl || reqUrl) : '', method === 'GET');
-                showToast(parsed.hasVideos ? '✅ 已跳過 Session 載入搜尋結果' : '✅ 搜尋完成（無符合影片）', 2600);
+                showToast(
+                    parsed.hasVideos
+                        ? (usedFakeIp ? '✅ 假 IP 繞過成功，已載入搜尋結果' : '✅ 已載入搜尋結果')
+                        : '✅ 搜尋完成（無符合影片）',
+                    2600
+                );
             } catch (err) {
-                console.warn('[91Porn+ SearchTest] GM_xmlhttpRequest failed:', err);
-                showToast('⚠️ 匿名搜尋失敗，改用原站送出', 2600);
+                console.warn('[91Porn+ Search] Request failed:', err);
+                showToast('⚠️ 背景搜尋失敗，改用原站送出', 2400);
                 fallbackNativeSubmit();
             } finally {
                 searchSubmitting = false;
@@ -1577,29 +1828,58 @@
             btn.removeAttribute('disabled');
         });
 
-        // 2. 若直接進入搜尋結果頁並撞到 10 秒等待頁，嘗試用剔除 PHPSESSID 重抓一次
+        // 2. 若直接進入搜尋結果頁並撞到 10 秒等待頁，先試假 IP；仍受限則自動啟動背景倒數重送
         if (location.pathname.includes('search_result.php')) {
             const retryKey = `p91_search_retried:${location.href}`;
             const bodyText = document.body?.innerText || '';
             const hitWait = /等待|秒[後后]再|too\s*fast|wait\s*\d+|十秒|10秒/i.test(bodyText);
             const hasVideos = Boolean(document.querySelector('a[href*="view_video.php"] img'));
 
-            if (hitWait && !hasVideos && !window.__p91SearchBypassRunning && sessionStorage.getItem(retryKey) !== '1') {
+            if (hitWait && !hasVideos && !window.__p91SearchBypassRunning && !document.getElementById('p91-search-retry-bar') && sessionStorage.getItem(retryKey) !== '1') {
                 window.__p91SearchBypassRunning = true;
                 sessionStorage.setItem(retryKey, '1');
-                gmRequestNoSession(location.href, 'GET')
+                const curParams = new URLSearchParams(location.search);
+                const queryLabel = (curParams.get('search_id') || curParams.get('search_key') || '目前搜尋').trim() || '目前搜尋';
+                const cacheKey = `GET:${location.href}:`;
+
+                gmRequestFakeIp(location.href, 'GET')
                     .then((res) => {
                         const parsed = analyzeSearchHtml(res.text, res.status);
                         if (!parsed.isCfChallenge && parsed.hasVideos) {
+                            setCachedSearch(cacheKey, res.text, res.finalUrl || location.href);
                             applySearchResultDocument(parsed.doc, location.href, false);
-                            showToast('✅ 已跳過 Session 重載搜尋結果', 2600);
-                        } else if (parsed.hitWait) {
-                            showToast('⚠️ 剔除 PHPSESSID 仍需等待 10 秒（網站已鎖 IP）', 3600);
-                        } else if (parsed.isCfChallenge) {
-                            showToast(`⚠️ 匿名請求觸發防爬驗證 (HTTP ${res.status})`, 3200);
+                            showToast('✅ 假 IP 繞過成功，已重載搜尋結果', 2600);
+                        } else {
+                            const secMatch = bodyText.match(/(\d{1,2})\s*秒/) || bodyText.match(/wait\s*(\d{1,2})/i);
+                            const waitSec = secMatch ? Math.max(2, Math.min(30, parseInt(secMatch[1], 10) + 1)) : parsed.waitSec;
+                            scheduleSearchRetry({
+                                reqUrl: location.href,
+                                method: 'GET',
+                                postBody: null,
+                                queryLabel,
+                                waitSec,
+                                pushHistory: false,
+                                cacheKey,
+                                attempt: 1,
+                                useNativeOnly: parsed.isCfChallenge || parsed.needLogin
+                            });
                         }
                     })
-                    .catch(() => {})
+                    .catch(() => {
+                        const secMatch = bodyText.match(/(\d{1,2})\s*秒/) || bodyText.match(/wait\s*(\d{1,2})/i);
+                        const waitSec = secMatch ? Math.max(2, Math.min(30, parseInt(secMatch[1], 10) + 1)) : 11;
+                        scheduleSearchRetry({
+                            reqUrl: location.href,
+                            method: 'GET',
+                            postBody: null,
+                            queryLabel,
+                            waitSec,
+                            pushHistory: false,
+                            cacheKey,
+                            attempt: 1,
+                            useNativeOnly: true
+                        });
+                    })
                     .finally(() => {
                         window.__p91SearchBypassRunning = false;
                     });
@@ -1630,7 +1910,7 @@
         cfg.customHiddenSelectors.forEach((sel) => {
             try {
                 document.querySelectorAll(sel).forEach((el) => {
-                    if (!el.classList.contains('p91-user-hidden') && !el.closest('#p91-float-panel, #p91-picker-bar, #p91-feed-overlay, #p91-feed-drawer')) {
+                    if (!el.classList.contains('p91-user-hidden') && !el.closest('#p91-float-panel, #p91-picker-bar, #p91-search-retry-bar, #p91-feed-overlay, #p91-feed-drawer')) {
                         el.classList.add('p91-user-hidden');
                     }
                 });
@@ -1668,7 +1948,7 @@
 
             document.querySelectorAll('.well, .row > div, center, [align="center"]').forEach((box) => {
                 if (box.classList.contains('p91-ad-hidden')) return;
-                if (box.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
+                if (box.closest('#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-infinite-bar, #p91-search-retry-bar, #p91-feed-overlay, #p91-feed-drawer')) return;
                 if (box.querySelector('video, #player_one, a[href*="view_video.php"], a[href*="uprofile.php"], .pagination, .paging, .pagingnav')) return;
 
                 const links = Array.from(box.querySelectorAll('a[href]'));
@@ -2188,10 +2468,10 @@
     }
 
     async function fetchPageHtmlForInfinite(targetUrl) {
-        // 搜尋結果翻頁同步嘗試無 PHPSESSID 請求，失敗再退回原站 fetch
+        // 搜尋結果翻頁同步嘗試假 IP 請求，失敗再退回原站 fetch
         if (targetUrl.includes('search_result.php') && typeof GM_xmlhttpRequest === 'function') {
             try {
-                const res = await gmRequestNoSession(targetUrl, 'GET');
+                const res = await gmRequestFakeIp(targetUrl, 'GET');
                 if (res.status >= 200 && res.status < 400 && /view_video\.php/.test(res.text)) {
                     return res.text;
                 }
@@ -3927,7 +4207,7 @@
 
         window.__p91PickHandler = (e) => {
             if (!pickerActive) return;
-            if (e.target.closest('#p91-picker-bar, #p91-float-panel')) return;
+            if (e.target.closest('#p91-picker-bar, #p91-float-panel, #p91-search-retry-bar')) return;
             e.preventDefault();
             e.stopPropagation();
             pickerLockedEl = e.target;
@@ -3963,7 +4243,7 @@
 
         panel.innerHTML = `
             <div class="p91-panel-head" id="p91-panel-head">
-                <span>⚡ 91Porn 增強 v1.8.1</span>
+                <span>⚡ 91Porn 增強 v1.8.2</span>
                 <div style="display:flex;align-items:center;gap:5px;">
                     <button type="button" id="p91-btn-feed-mini" class="p91-pbtn accent" style="padding:2px 8px;font-size:11px;">🎬 抖音</button>
                     <button type="button" id="p91-panel-toggle" class="p91-pbtn" style="padding:2px 8px;font-size:11px;">${cfg.panelCollapsed ? '展開' : '收合'}</button>
@@ -4137,7 +4417,7 @@
         window.addEventListener('touchmove', onScrollOrTouch, { passive: true });
 
         let timer = null;
-        const ignoredMutSelector = '#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-player-clock, #p91-seek-hud, #p91-toast, #p91-feed-overlay, #p91-feed-drawer, .p91-thumb-box, .p91-preview-video, .vjs-control-bar, .vjs-loading-spinner, .vjs-text-track-display';
+        const ignoredMutSelector = '#p91-float-panel, #p91-picker-bar, #p91-player-bar, #p91-player-clock, #p91-seek-hud, #p91-toast, #p91-search-retry-bar, #p91-feed-overlay, #p91-feed-drawer, .p91-thumb-box, .p91-preview-video, .vjs-control-bar, .vjs-loading-spinner, .vjs-text-track-display';
         const obs = new MutationObserver((mutations) => {
             if (feedOpen) return;
             const relevant = mutations.some((m) => {
