@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Xpink-video 全能增強：已看過標記 / 潔淨封面 / 橫豎屏與AI篩選 / 重載洗牌換片 / 抖音猜你喜歡
 // @namespace    https://xpink-video.com/
-// @version      1.6.5
+// @version      1.6.6
 // @description  為 xpink-video.com 打造收藏頁通用掃描與 localStorage 串流反查、無限滾動持續橫豎屏/AI過濾、重載洗牌、抖音猜你喜歡、已看過記錄（僅抖音播放計入）與潔淨封面。
 // @match        *://*.xpink-video.com/*
 // @match        *://xpink-video.com/*
@@ -631,17 +631,25 @@
         ['touchstart', 'touchmove', 'touchend', 'wheel'].forEach((evt) => {
             el.addEventListener(evt, (e) => e.stopPropagation(), { passive: true });
         });
-        el.querySelector('#xp-fav-close').addEventListener('click', () => el.classList.remove('open'));
+        el.querySelector('#xp-fav-close').addEventListener('click', () => {
+            closeAllInlinePreviews();
+            el.classList.remove('open');
+        });
         el.querySelector('#xp-fav-play-all').addEventListener('click', () => {
             const list = getFavList();
             if (!list.length) {
                 showToast('目前還沒有收藏影片');
                 return;
             }
+            closeAllInlinePreviews();
             el.classList.remove('open');
             if (feedOpen) closeFeedMode();
             openFeedMode(list[0], list);
         });
+        el.addEventListener('click', (e) => {
+            if (!e.target.closest('.xp-drawer-item')) closeAllInlinePreviews();
+        });
+
         document.body.appendChild(el);
         return el;
     }
@@ -682,10 +690,21 @@
                 e.stopPropagation();
                 toggleFavItem(item);
             });
-            cell.addEventListener('click', () => {
-                el.classList.remove('open');
-                if (feedOpen) closeFeedMode();
-                openFeedMode(item, list);
+            const thumbBox = cell.querySelector('.xp-drawer-thumb');
+            cell.addEventListener('click', (e) => {
+                if (e.target.closest('.xp-fav-del, .xp-inline-bar, .xp-inline-status a') || Date.now() - lastInlineScrubTs < 260) {
+                    return;
+                }
+                const activeWrap = thumbBox.querySelector('.xp-inline-preview');
+                if (!activeWrap) {
+                    document.querySelectorAll('#xp-feed-overlay video').forEach((v) => { try { v.pause(); } catch {} });
+                    openInlineCardPreview(cell, thumbBox, item, 'click');
+                } else {
+                    closeAllInlinePreviews();
+                    el.classList.remove('open');
+                    if (feedOpen) closeFeedMode();
+                    openFeedMode(item, list);
+                }
             });
             frag.appendChild(cell);
         });
@@ -880,6 +899,10 @@
             font-weight: 800 !important;
             cursor: pointer !important;
             padding: 0 !important;
+        }
+        .xp-drawer-item.xp-previewing .xp-fav-del {
+            bottom: 36px !important;
+            z-index: 28 !important;
         }
         .xp-card-wrap {
             position: relative !important;
@@ -2603,7 +2626,7 @@
 
         // 1. 標準結構：a[href] 內含 img 或 video
         rootDoc.querySelectorAll('a[href]').forEach((a) => {
-            if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, header, nav, footer')) return;
+            if (a.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, header, nav, footer')) return;
             const img = a.querySelector('img');
             const video = a.querySelector('video');
             if (!img && !video) return;
@@ -2622,7 +2645,7 @@
 
         // 2. 直接內嵌 <video> 卡片（常見於收藏清單）
         rootDoc.querySelectorAll('video').forEach((v) => {
-            if (v.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview, header, nav, footer')) return;
+            if (v.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, .xp-inline-preview, header, nav, footer')) return;
             const card = findGridItemContainer(v);
             if (!card || seenCards.has(card)) return;
             const siblingA = Array.from(card.querySelectorAll('a[href]')).find((a) => isValidNonAdLink(a, baseUrl)) || null;
@@ -2631,7 +2654,7 @@
 
         // 3. 非 <a><img></a> 結構（例如收藏頁用 <div><img></div> 搭配並列 <a>、data-* 或 localStorage）
         rootDoc.querySelectorAll('img').forEach((img) => {
-            if (img.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, .xp-inline-preview, header, nav, footer')) return;
+            if (img.closest('#xp-float-panel, #xp-feed-overlay, #xp-feed-drawer, #xp-feed-rec-drawer, #xp-fav-drawer, .xp-inline-preview, header, nav, footer')) return;
             const card = findGridItemContainer(img);
             if (!card || seenCards.has(card)) return;
 
@@ -3046,7 +3069,7 @@
     function closeAllInlinePreviews(exceptContainer = null) {
         document.querySelectorAll('.xp-inline-preview').forEach((box) => {
             if (exceptContainer && box.parentElement === exceptContainer) return;
-            const parentCard = box.closest('.xp-card-wrap');
+            const parentCard = box.closest('.xp-card-wrap, .xp-drawer-item');
             if (parentCard) parentCard.classList.remove('xp-previewing');
             const v = box.querySelector('video');
             if (v) {
@@ -3117,7 +3140,7 @@
             if (video.videoWidth > 0 && video.videoHeight > 0) {
                 const orient = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait';
                 item.orient = orient;
-                if (card) applyCardMeta(card, { orient, verified: true });
+                if (card && card.classList.contains('xp-card-wrap')) applyCardMeta(card, { orient, verified: true });
             }
         });
 
@@ -4490,7 +4513,7 @@
         const v = document.querySelectorAll('#xp-feed-track > .xp-feed-slide')[feedIndex]?.querySelector('video');
         if (e.key === 'Escape') {
             const favOpen = document.getElementById('xp-fav-drawer')?.classList.contains('open');
-            if (favOpen) { document.getElementById('xp-fav-drawer').classList.remove('open'); return; }
+            if (favOpen) { closeAllInlinePreviews(); document.getElementById('xp-fav-drawer').classList.remove('open'); return; }
             const recOpen = document.getElementById('xp-feed-rec-drawer')?.classList.contains('open');
             const drwOpen = document.getElementById('xp-feed-drawer')?.classList.contains('open');
             if (recOpen) document.getElementById('xp-feed-rec-drawer').classList.remove('open');
@@ -4687,7 +4710,7 @@
 
         document.addEventListener('click', (e) => {
             if (feedOpen) return;
-            if (!e.target.closest('.xp-card-wrap')) {
+            if (!e.target.closest('.xp-card-wrap, .xp-drawer-item')) {
                 closeAllInlinePreviews();
             }
         });
