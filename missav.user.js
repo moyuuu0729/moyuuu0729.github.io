@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.6.1
+// @version      8.6.2
 // @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記與分類紀錄
 // @match        https://missav.ws/*
 // @grant        GM_setValue
@@ -61,7 +61,8 @@
         dedupEnabled: true,
         dedupPreset: 'zh_leak_orig',
         watchNativePlaylist: true,
-        blockPlayerAds: true
+        blockPlayerAds: true,
+        autoLoadNextPage: true
     };
     const REQUEST_DELAY_MS = 700;       // 換頁與切換片單間隔(毫秒)，避免觸發 Cloudflare 限流
     const NATIVE_SYNC_DELAY_MS = 2500;  // 偵測到站內收藏動作後的自動同步延遲(毫秒)
@@ -1522,6 +1523,39 @@
         .missav-pl-backup-textarea:focus {
             border-color: #10b981 !important;
         }
+        
+        /* 自動載入下一頁底部狀態列 */
+        #missav-pl-autoload-bar {
+            grid-column: 1 / -1 !important;
+            width: 100% !important;
+            margin: 18px 0 10px !important;
+            padding: 11px 14px !important;
+            background: rgba(24, 24, 27, 0.9) !important;
+            border: 1px solid #3f3f46 !important;
+            border-radius: 10px !important;
+            color: #d4d4d8 !important;
+            font-size: 13px !important;
+            font-weight: 600 !important;
+            text-align: center !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 10px !important;
+            font-family: system-ui, -apple-system, sans-serif !important;
+        }
+        #missav-pl-autoload-bar button {
+            background: #2563eb !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 6px !important;
+            padding: 5px 12px !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+            cursor: pointer !important;
+        }
+        #missav-pl-autoload-bar button:hover {
+            background: #3b82f6 !important;
+        }
     `);
 
     // ================= 時間與格式化工具 =================
@@ -1652,7 +1686,8 @@
             dedupEnabled: typeof stored.dedupEnabled === 'boolean' ? stored.dedupEnabled : DEFAULT_UI_PREFS.dedupEnabled,
             dedupPreset: DEDUP_PRESETS[stored.dedupPreset] ? stored.dedupPreset : DEFAULT_UI_PREFS.dedupPreset,
             watchNativePlaylist: typeof stored.watchNativePlaylist === 'boolean' ? stored.watchNativePlaylist : DEFAULT_UI_PREFS.watchNativePlaylist,
-            blockPlayerAds: typeof stored.blockPlayerAds === 'boolean' ? stored.blockPlayerAds : DEFAULT_UI_PREFS.blockPlayerAds
+            blockPlayerAds: typeof stored.blockPlayerAds === 'boolean' ? stored.blockPlayerAds : DEFAULT_UI_PREFS.blockPlayerAds,
+            autoLoadNextPage: typeof stored.autoLoadNextPage === 'boolean' ? stored.autoLoadNextPage : DEFAULT_UI_PREFS.autoLoadNextPage
         };
     }
 
@@ -1669,7 +1704,8 @@
             dedupEnabled: Boolean(prefs.dedupEnabled),
             dedupPreset: DEDUP_PRESETS[prefs.dedupPreset] ? prefs.dedupPreset : DEFAULT_UI_PREFS.dedupPreset,
             watchNativePlaylist: Boolean(prefs.watchNativePlaylist),
-            blockPlayerAds: Boolean(prefs.blockPlayerAds)
+            blockPlayerAds: Boolean(prefs.blockPlayerAds),
+            autoLoadNextPage: Boolean(prefs.autoLoadNextPage)
         };
         GM_setValue(UI_PREFS_KEY, uiPrefs);
         applyUiPrefs();
@@ -2158,9 +2194,15 @@
             return `FC2-${fc2Match[1]}`;
         }
 
-        const stdMatch = text.match(/\b(\d{2,3}[A-Z]{2,6}|[A-Z]{2,6}|[A-Z]\d{2})-(\d{2,5})\b/i);
+        const stdMatch = text.match(/\b(\d{1,3}[A-Z]{2,6}|[A-Z]{2,6}|[A-Z]\d[A-Z]{1,4}|[A-Z]\d{2})-(\d{2,5})\b/i);
         if (stdMatch) {
             return `${stdMatch[1].toUpperCase()}-${stdMatch[2]}`;
+        }
+
+        // 支援 1Pondo / Caribbeancom 等 6 碼數字無碼番號（如 012345-678 / 012345_678）
+        const uncensoredMatch = text.match(/\b(\d{6})[-_](\d{2,4})\b/);
+        if (uncensoredMatch) {
+            return `${uncensoredMatch[1]}-${uncensoredMatch[2]}`;
         }
 
         return null;
@@ -2934,17 +2976,29 @@
 
         links.forEach(a => {
             if (a.closest('header, nav, footer, .plyr, #player, #missav-pl-note-widget, #missav-pl-panel, .missav-pl-overlay')) return;
-            const img = a.querySelector('img');
-            if (!img) return;
+            const imgs = Array.from(a.querySelectorAll('img'));
+            if (imgs.length === 0) return;
             if (!isVideoUrl(a.href)) return;
 
-            const imgRect = img.getBoundingClientRect();
-            if (imgRect.width > 0 && (imgRect.width < 110 || imgRect.height < 65)) return;
+            // 若連結內有多張圖（例如角標小圖），優先取面積最大的封面圖
+            const img = imgs.sort((x, y) => {
+                const rx = x.getBoundingClientRect();
+                const ry = y.getBoundingClientRect();
+                return (ry.width * ry.height) - (rx.width * rx.height);
+            })[0];
 
+            // 只在圖片「已載入完成」且確認是小圖示時才略過，避免尚未載完的前幾部被誤殺
+            const imgRect = img.getBoundingClientRect();
+            if (img.complete && img.naturalWidth > 0 && imgRect.width > 0 && (imgRect.width < 110 || imgRect.height < 65)) return;
+
+            const pathname = new URL(a.href).pathname;
+            // 若沒有標準番號，改用網址尾段當識別鍵，確保「已略過」與「複製連結」按鈕一樣正常顯示
+            const fallbackSlug = pathname.split('/').filter(Boolean).pop()?.toUpperCase() || null;
             const code =
-                extractCode(new URL(a.href).pathname) ||
+                extractCode(pathname) ||
                 extractCode(img.alt || '') ||
-                extractCode(a.textContent || '');
+                extractCode(a.textContent || '') ||
+                fallbackSlug;
 
             if (!code) return;
 
@@ -2953,11 +3007,20 @@
                 card.classList.add('missav-pl-card-scanned');
             }
 
-            // 避開 <picture> 等無尺寸內聯包裝元素，確保按鈕準確錨定在縮圖外框右上角
+            // 優先掛在獨立包住縮圖與預覽影片的 .relative 外框上，避免被預覽層擋住按鈕
             let container = img.parentElement || a;
             if (container && container.tagName === 'PICTURE') {
                 container = container.parentElement || a;
             }
+            if (
+                container === a &&
+                a.parentElement &&
+                getComputedStyle(a.parentElement).position === 'relative' &&
+                a.parentElement.querySelectorAll('a[href]').length === 1
+            ) {
+                container = a.parentElement;
+            }
+
             const cs = getComputedStyle(container);
             if (cs.position === 'static') {
                 container.style.position = 'relative';
@@ -3948,6 +4011,13 @@
                         </div>
 
                         <div class="missav-pl-pref-line">
+                            <label title="在搜尋結果、分類、女優等列表頁滑到底部時自動載入下一頁（首頁除外）">
+                                <input type="checkbox" id="missav-pl-autoload-next" ${uiPrefs.autoLoadNextPage ? 'checked' : ''} />
+                                <span>📜 列表與搜尋結果滑到底部自動載入下一頁（首頁除外）</span>
+                            </label>
+                        </div>
+
+                        <div class="missav-pl-pref-line">
                             <label>
                                 <input type="checkbox" id="missav-pl-dedup-enable" ${uiPrefs.dedupEnabled ? 'checked' : ''} />
                                 <span>同頁多版本自動去重</span>
@@ -4026,6 +4096,7 @@
         const autoIntervalEl = modal.querySelector('#missav-pl-auto-interval');
         const watchNativeEl = modal.querySelector('#missav-pl-watch-native');
         const blockAdsEl = modal.querySelector('#missav-pl-block-ads');
+        const autoLoadNextEl = modal.querySelector('#missav-pl-autoload-next');
         const dedupEnableEl = modal.querySelector('#missav-pl-dedup-enable');
         const dedupPresetEl = modal.querySelector('#missav-pl-dedup-preset');
         const badgePosEl = modal.querySelector('#missav-pl-badge-pos');
@@ -4245,7 +4316,8 @@
                 dedupEnabled: dedupEnableEl.checked,
                 dedupPreset: dedupPresetEl.value,
                 watchNativePlaylist: watchNativeEl.checked,
-                blockPlayerAds: blockAdsEl.checked
+                blockPlayerAds: blockAdsEl.checked,
+                autoLoadNextPage: autoLoadNextEl.checked
          };
 
             const hasCustomRule = cleaned.some(pl => pl.action !== 'normal') || (skippedCodes.size > 0 && nextPrefs.skipAction !== 'normal');
@@ -4281,6 +4353,7 @@
                 autoIntervalEl.value = autoSyncCfg.intervalMin;
                 watchNativeEl.checked = uiPrefs.watchNativePlaylist;
                 blockAdsEl.checked = uiPrefs.blockPlayerAds;
+                autoLoadNextEl.checked = uiPrefs.autoLoadNextPage;
                 dedupEnableEl.checked = uiPrefs.dedupEnabled;
                 dedupPresetEl.value = uiPrefs.dedupPreset;
                 badgePosEl.value = uiPrefs.badgePos;
@@ -5199,7 +5272,8 @@
                 !node.classList?.contains('missav-pl-title-copy-btn') &&
                 node.id !== 'missav-pl-toast' &&
                 node.id !== 'missav-pl-note-widget' &&
-                !(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget'))
+                node.id !== 'missav-pl-autoload-bar' &&
+              !(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget'))
             )
         );
         if (!hasExternalChange) return;
@@ -5431,6 +5505,202 @@
         });
     }
 
+    // ================= 非首頁列表滑到底部自動載入下一頁 =================
+    let autoLoadState = {
+        initialized: false,
+        loading: false,
+        nextUrl: null,
+        loadedPages: 1,
+        consecutiveHidden: 0,
+        seenPaths: new Set(),
+        gridEl: null,
+        barEl: null,
+        io: null
+    };
+
+    function isHomePage(pathname = location.pathname) {
+        const clean = pathname.replace(/\/+$/, '').replace(/^\/dm\d+(?=\/|$)/i, '');
+        return clean === '' || /^\/[a-z]{2}(?:-[a-z]{2})?$/i.test(clean);
+    }
+
+    function findMainVideoGrid(doc) {
+        const root = doc.querySelector('main') || doc.body;
+        if (!root) return null;
+        const grids = Array.from(root.querySelectorAll('.grid')).filter(g => {
+            if (g.closest('header, nav, footer, aside')) return false;
+            return g.querySelectorAll('a[href] img').length >= 2;
+        });
+        if (grids.length === 0) return null;
+        grids.sort((a, b) => b.querySelectorAll('a[href] img').length - a.querySelectorAll('a[href] img').length);
+        return grids[0];
+    }
+
+    function getNextPageUrlFromDoc(doc, currentPageNum) {
+        const relNext = doc.querySelector('a[rel="next"]');
+        if (relNext && relNext.getAttribute('href')) {
+            try {
+                return new URL(relNext.getAttribute('href'), location.origin).href;
+            } catch {}
+        }
+        const nextNum = currentPageNum + 1;
+        const nextPattern = new RegExp(`[?&]page=${nextNum}(?:&|$)`);
+        const candidate = Array.from(doc.querySelectorAll('a[href]')).find(a =>
+            nextPattern.test(a.getAttribute('href') || '')
+        );
+        if (candidate) {
+            try {
+                return new URL(candidate.getAttribute('href'), location.origin).href;
+            } catch {}
+        }
+        return null;
+    }
+
+    function getCardPrimaryPath(card) {
+        const link = Array.from(card.querySelectorAll('a[href]')).find(a => isVideoUrl(a.getAttribute('href')));
+        if (!link) return null;
+        try {
+            return new URL(link.getAttribute('href'), location.origin).pathname;
+        } catch {
+            return null;
+        }
+    }
+
+    function renderAutoLoadBar(text, showManualBtn = false, btnText = '手動載入下一頁') {
+        if (!autoLoadState.barEl) return;
+        autoLoadState.barEl.innerHTML = `<span>${escapeHtml(text)}</span>`;
+        if (showManualBtn && autoLoadState.nextUrl) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = btnText;
+            btn.addEventListener('click', () => {
+                autoLoadState.consecutiveHidden = 0;
+                loadNextListingPage();
+            });
+            autoLoadState.barEl.appendChild(btn);
+        }
+    }
+
+    async function loadNextListingPage() {
+        if (!uiPrefs.autoLoadNextPage || autoLoadState.loading || !autoLoadState.nextUrl || !autoLoadState.gridEl) return;
+
+        autoLoadState.loading = true;
+        const targetUrl = autoLoadState.nextUrl;
+        const nextPageNum = autoLoadState.loadedPages + 1;
+        renderAutoLoadBar(`⏳ 正在載入第 ${nextPageNum} 頁...`);
+
+        try {
+            const res = await fetch(targetUrl, { credentials: 'include' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const nextGrid = findMainVideoGrid(doc);
+
+            if (!nextGrid) {
+                autoLoadState.nextUrl = null;
+                renderAutoLoadBar(`✓ 已載入全部頁面（共 ${autoLoadState.loadedPages} 頁）`);
+                return;
+            }
+
+            let addedCount = 0;
+            const frag = document.createDocumentFragment();
+            Array.from(nextGrid.children).forEach(child => {
+                const path = getCardPrimaryPath(child);
+                if (path && autoLoadState.seenPaths.has(path)) return;
+                if (path) autoLoadState.seenPaths.add(path);
+
+                const imported = document.importNode(child, true);
+                // 補上 data-src，避免動態載入的圖片封面空白
+                imported.querySelectorAll('img').forEach(img => {
+                    const realSrc = img.getAttribute('data-src') || img.dataset?.src;
+                    if (realSrc && (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:'))) {
+                        img.setAttribute('src', realSrc);
+                    }
+                    img.loading = 'lazy';
+                });
+                frag.appendChild(imported);
+                addedCount++;
+            });
+
+            if (addedCount > 0) {
+                autoLoadState.gridEl.appendChild(frag);
+            }
+
+            autoLoadState.loadedPages++;
+            const nextPageFromUrl = Number(new URL(targetUrl).searchParams.get('page')) || autoLoadState.loadedPages;
+            autoLoadState.nextUrl = getNextPageUrlFromDoc(doc, nextPageFromUrl);
+
+            // 立刻對新載入的卡片套用標註、去重、略過與複製按鈕
+            markPageVideos(false);
+
+            if (!autoLoadState.nextUrl) {
+                renderAutoLoadBar(`✓ 已載入最後一頁（共 ${autoLoadState.loadedPages} 頁）`);
+                autoLoadState.io?.disconnect();
+            } else {
+                // 若因隱藏規則導致連續多頁都被藏光，最多自動連翻 3 頁就暫停，避免觸發限流
+                const visibleCards = Array.from(autoLoadState.gridEl.children).filter(c => getComputedStyle(c).display !== 'none');
+                if (addedCount === 0 || visibleCards.length === 0) {
+                    autoLoadState.consecutiveHidden++;
+                } else {
+                    autoLoadState.consecutiveHidden = 0;
+                }
+
+                if (autoLoadState.consecutiveHidden >= 3) {
+                    renderAutoLoadBar(`⏸ 已連續載入至第 ${autoLoadState.loadedPages} 頁（為避免限流已暫停）`, true, '繼續載入下一頁');
+                } else {
+                    renderAutoLoadBar(`📜 已載入至第 ${autoLoadState.loadedPages} 頁｜繼續往下滑自動載入下一頁`, true, '立即載入');
+                }
+            }
+        } catch (err) {
+            console.warn('[MissAV 自動載入下一頁失敗]', err);
+            renderAutoLoadBar(`⚠️ 第 ${nextPageNum} 頁載入失敗（${err.message}）`, true, '重試');
+        } finally {
+            setTimeout(() => {
+                autoLoadState.loading = false;
+            }, Math.max(REQUEST_DELAY_MS, 800));
+        }
+    }
+
+    function initAutoLoadNextPage() {
+        if (autoLoadState.initialized || !uiPrefs.autoLoadNextPage) return;
+        // 排除首頁與單片播放頁
+        if (isHomePage()) return;
+        if (isVideoUrl(location.href) && extractCode(location.pathname)) return;
+        if (document.querySelector('.plyr, #player')) return;
+
+        const mainGrid = findMainVideoGrid(document);
+        if (!mainGrid) return;
+
+        const curPageNum = Number(new URLSearchParams(location.search).get('page')) || 1;
+        const firstNextUrl = getNextPageUrlFromDoc(document, curPageNum);
+        if (!firstNextUrl) return;
+
+        autoLoadState.initialized = true;
+        autoLoadState.gridEl = mainGrid;
+        autoLoadState.nextUrl = firstNextUrl;
+        autoLoadState.loadedPages = curPageNum;
+
+        Array.from(mainGrid.children).forEach(child => {
+            const path = getCardPrimaryPath(child);
+            if (path) autoLoadState.seenPaths.add(path);
+        });
+
+        const bar = document.createElement('div');
+        bar.id = 'missav-pl-autoload-bar';
+        mainGrid.insertAdjacentElement('afterend', bar);
+        autoLoadState.barEl = bar;
+        renderAutoLoadBar(`📜 滑到底部自動載入第 ${curPageNum + 1} 頁`, true, '立即載入');
+
+        autoLoadState.io = new IntersectionObserver((entries) => {
+            if (!uiPrefs.autoLoadNextPage) return;
+            if (autoLoadState.consecutiveHidden >= 3) return;
+            if (entries.some(e => e.isIntersecting)) {
+                loadNextListingPage();
+            }
+        }, { rootMargin: '450px 0px' });
+
+        autoLoadState.io.observe(bar);
+    }
+
     // ================= 初始化（分階段：document-start 掛鉤 + DOM 就緒掛載 UI） =================
     applyUiPrefs();
     installEarlyAdHooks();
@@ -5442,6 +5712,7 @@
         injectVideoNoteWidget();
         cleanPlayerAds();
         installNativePlaylistWatcher();
+        initAutoLoadNextPage();
 
         observer.observe(document.body, { childList: true, subtree: true });
         setInterval(cleanPlayerAds, 1200);
