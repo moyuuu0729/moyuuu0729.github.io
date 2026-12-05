@@ -300,6 +300,79 @@
             background: #10b981 !important;
         }
 
+        /* 封面快速「複製連結」按鈕（排在略過按鈕正下方，不擋標籤） */
+        .missav-pl-copy-btn {
+            position: absolute !important;
+            top: 36px !important;
+            right: 6px !important;
+            left: auto !important;
+            z-index: 45 !important;
+            width: 26px !important;
+            height: 26px !important;
+            min-width: 26px !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            border: 1px solid rgba(255, 255, 255, 0.28) !important;
+            border-radius: 6px !important;
+            background: rgba(24, 24, 27, 0.82) !important;
+            color: #e4e4e7 !important;
+            font-size: 13px !important;
+            line-height: 1 !important;
+            cursor: pointer !important;
+            pointer-events: auto !important;
+            opacity: 0;
+            transition: opacity 0.15s ease, background 0.15s ease, transform 0.12s ease;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45) !important;
+        }
+        .missav-pl-copy-btn.is-top {
+            top: 6px !important;
+        }
+        html[data-missav-badge-pos="top-right"] .missav-pl-copy-btn {
+            left: 6px !important;
+            right: auto !important;
+        }
+        .missav-pl-card-scanned:hover .missav-pl-copy-btn,
+        .missav-pl-copy-btn:focus-visible {
+            opacity: 0.92;
+        }
+        @media (hover: none) {
+            .missav-pl-copy-btn {
+                opacity: 0.55;
+            }
+        }
+        .missav-pl-copy-btn:hover {
+            opacity: 1 !important;
+            background: #2563eb !important;
+            color: #ffffff !important;
+            transform: scale(1.06);
+        }
+
+        /* 單片播放頁標題「複製連結」按鈕 */
+        .missav-pl-title-copy-btn {
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 4px !important;
+            margin-left: 8px !important;
+            padding: 2px 9px !important;
+            font-size: 12px !important;
+            font-weight: 700 !important;
+            line-height: 1.4 !important;
+            color: #e4e4e7 !important;
+            background: rgba(37, 99, 235, 0.88) !important;
+            border: 1px solid rgba(147, 197, 253, 0.35) !important;
+            border-radius: 4px !important;
+            vertical-align: middle !important;
+            cursor: pointer !important;
+            transition: background 0.15s ease !important;
+        }
+        .missav-pl-title-copy-btn:hover {
+            background: #1d4ed8 !important;
+            color: #ffffff !important;
+        }
+
         /* 半透明淡化規則 */
         html[data-missav-pl-mode="dim"]:not([data-missav-pl-self="true"]) .missav-pl-matched-card,
         html[data-missav-pl-mode="custom"]:not([data-missav-pl-self="true"]) .missav-pl-matched-card[data-missav-card-action="dim"] {
@@ -2671,7 +2744,7 @@
             const target = e.target;
             if (!target || target.nodeType !== 1) return;
             // 排除腳本自身 UI 元件
-            if (target.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget, .missav-pl-skip-btn, .missav-pl-badge-dedup')) {
+            if (target.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget, .missav-pl-skip-btn, .missav-pl-copy-btn, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-badge-dedup')) {
                 return;
             }
 
@@ -2842,7 +2915,7 @@
 
     function markPageVideos(forceRefresh = false) {
         if (forceRefresh) {
-            document.querySelectorAll('.missav-pl-badge-group, .missav-pl-title-badge, .missav-pl-title-skip-btn, .missav-pl-skip-btn').forEach(el => el.remove());
+            document.querySelectorAll('.missav-pl-badge-group, .missav-pl-title-badge, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-skip-btn, .missav-pl-copy-btn').forEach(el => el.remove());
             document.querySelectorAll('.missav-pl-matched-box').forEach(el => {
                 el.classList.remove('missav-pl-matched-box');
                 el.style.removeProperty('--missav-pl-color');
@@ -2920,6 +2993,28 @@
                     handleToggleSkip(code);
                 });
                 container.appendChild(skipBtn);
+            }
+
+            if (!container.querySelector('.missav-pl-copy-btn')) {
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.className = `missav-pl-copy-btn${uiPrefs.skipEnabled ? '' : ' is-top'}`;
+                copyBtn.textContent = '🔗';
+                copyBtn.title = `複製 ${code} 影片連結`;
+                copyBtn.addEventListener('click', async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.stopImmediatePropagation();
+                    const ok = await copyToClipboard(a.href);
+                    if (ok) {
+                        copyBtn.textContent = '✓';
+                        showToast(`🔗 已複製連結：${code}`);
+                        setTimeout(() => { copyBtn.textContent = '🔗'; }, 1200);
+                    } else {
+                        showToast('⚠️ 複製連結失敗');
+                    }
+                });
+                container.appendChild(copyBtn);
             }
 
             const hasPlaylistOrSkip = matchedPlaylists.length > 0 || isSkipped;
@@ -3007,6 +3102,29 @@
                     ? `目前已加入「已略過」，點擊將 ${pageCode} 移出還原`
                     : `點擊將 ${pageCode} 加入本機「已略過」清單`;
                 h1.appendChild(titleSkipBtn);
+                
+                let titleCopyBtn = h1.querySelector('.missav-pl-title-copy-btn');
+                if (!titleCopyBtn) {
+                    titleCopyBtn = document.createElement('button');
+                    titleCopyBtn.type = 'button';
+                    titleCopyBtn.className = 'missav-pl-title-copy-btn';
+                    titleCopyBtn.textContent = '🔗 複製連結';
+                    titleCopyBtn.title = `複製目前影片網址（${pageCode}）`;
+                    titleCopyBtn.addEventListener('click', async (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const ok = await copyToClipboard(location.href);
+                        if (ok) {
+                            titleCopyBtn.textContent = '✓ 已複製連結';
+                            showToast(`🔗 已複製連結：${pageCode}`);
+                            setTimeout(() => { titleCopyBtn.textContent = '🔗 複製連結'; }, 1500);
+                        } else {
+                            showToast('⚠️ 複製連結失敗');
+                        }
+                    });
+                }
+                h1.appendChild(titleCopyBtn);
+
             }
         }
 
@@ -5076,6 +5194,9 @@
                 !node.classList?.contains('missav-pl-badge') &&
                 !node.classList?.contains('missav-pl-title-badge') &&
                 !node.classList?.contains('missav-pl-skip-btn') &&
+                !node.classList?.contains('missav-pl-copy-btn') &&
+                !node.classList?.contains('missav-pl-title-skip-btn') &&
+                !node.classList?.contains('missav-pl-title-copy-btn') &&
                 node.id !== 'missav-pl-toast' &&
                 node.id !== 'missav-pl-note-widget' &&
                 !(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget'))
@@ -5236,11 +5357,13 @@
             }
         });
 
-        if (!isVideoUrl(location.href)) return;
+        // 必須確認網址含番號，避免首頁（如 /cn、/tw、/dm.../cn）誤判成單片播放頁
+        if (!isVideoUrl(location.href) || !extractCode(location.pathname)) return;
 
+        // 僅針對真正的播放器容器清理，不回退抓頁面上的預覽 <video>
         const plyrRoot = document.querySelector('.plyr') || document.querySelector('#player');
-        const mainVideo = plyrRoot?.querySelector('video') || document.querySelector('video');
-        if (!plyrRoot && !mainVideo) return;
+        if (!plyrRoot) return;
+        const mainVideo = plyrRoot.querySelector('video');
 
         let wrapper = plyrRoot || mainVideo.parentElement;
         if (wrapper && wrapper.parentElement && !wrapper.parentElement.querySelector('h1, #missav-pl-note-widget')) {
