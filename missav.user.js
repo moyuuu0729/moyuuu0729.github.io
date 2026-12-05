@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.6.2
-// @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記與分類紀錄
+// @version      8.7
+// @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結與列表自動載入下一頁
 // @match        https://missav.ws/*
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -1523,7 +1523,7 @@
         .missav-pl-backup-textarea:focus {
             border-color: #10b981 !important;
         }
-        
+
         /* 自動載入下一頁底部狀態列 */
         #missav-pl-autoload-bar {
             grid-column: 1 / -1 !important;
@@ -2786,7 +2786,7 @@
             const target = e.target;
             if (!target || target.nodeType !== 1) return;
             // 排除腳本自身 UI 元件
-            if (target.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget, .missav-pl-skip-btn, .missav-pl-copy-btn, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-badge-dedup')) {
+            if (target.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget, .missav-pl-skip-btn, .missav-pl-copy-btn, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-badge-dedup, #missav-pl-autoload-bar')) {
                 return;
             }
 
@@ -3165,7 +3165,7 @@
                     ? `目前已加入「已略過」，點擊將 ${pageCode} 移出還原`
                     : `點擊將 ${pageCode} 加入本機「已略過」清單`;
                 h1.appendChild(titleSkipBtn);
-                
+
                 let titleCopyBtn = h1.querySelector('.missav-pl-title-copy-btn');
                 if (!titleCopyBtn) {
                     titleCopyBtn = document.createElement('button');
@@ -3187,7 +3187,6 @@
                     });
                 }
                 h1.appendChild(titleCopyBtn);
-
             }
         }
 
@@ -4318,7 +4317,7 @@
                 watchNativePlaylist: watchNativeEl.checked,
                 blockPlayerAds: blockAdsEl.checked,
                 autoLoadNextPage: autoLoadNextEl.checked
-         };
+            };
 
             const hasCustomRule = cleaned.some(pl => pl.action !== 'normal') || (skippedCodes.size > 0 && nextPrefs.skipAction !== 'normal');
             if (hasCustomRule && currentMode === 'normal') {
@@ -4340,7 +4339,14 @@
             markPageVideos(true);
             clampPanelToViewport();
 
-            addLog('manual', '儲存腳本設定', `片單 ${cleaned.length} 個｜定時偵測：${autoSyncCfg.enabled ? `每 ${autoSyncCfg.intervalMin} 分` : '關閉'}｜站內收藏秒同步：${uiPrefs.watchNativePlaylist ? '開啟' : '關閉'}｜同頁去重：${uiPrefs.dedupEnabled ? '開啟' : '關閉'}`);
+            if (uiPrefs.autoLoadNextPage) {
+                initAutoLoadNextPage();
+                if (autoLoadState.barEl) autoLoadState.barEl.style.removeProperty('display');
+            } else if (autoLoadState.barEl) {
+                autoLoadState.barEl.style.setProperty('display', 'none', 'important');
+            }
+
+            addLog('manual', '儲存腳本設定', `片單 ${cleaned.length} 個｜定時偵測：${autoSyncCfg.enabled ? `每 ${autoSyncCfg.intervalMin} 分` : '關閉'}｜站內收藏秒同步：${uiPrefs.watchNativePlaylist ? '開啟' : '關閉'}｜同頁去重：${uiPrefs.dedupEnabled ? '開啟' : '關閉'}｜自動翻頁：${uiPrefs.autoLoadNextPage ? '開啟' : '關閉'}`);
             return true;
         }
 
@@ -5273,7 +5279,7 @@
                 node.id !== 'missav-pl-toast' &&
                 node.id !== 'missav-pl-note-widget' &&
                 node.id !== 'missav-pl-autoload-bar' &&
-              !(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget'))
+                !(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget'))
             )
         );
         if (!hasExternalChange) return;
