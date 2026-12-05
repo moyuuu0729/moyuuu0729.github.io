@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV 多片單番號比對標註工具
 // @namespace    http://tampermonkey.net/
-// @version      8.8
+// @version      8.9
 // @description  多片單獨立規則、即時監聽站內收藏自動同步、番號前綴統計排行、多版本去重、變動追蹤、隨機抽片、書籤筆記、快速複製連結與列表自動載入下一頁
 // @match        https://missav.ws/*
 // @grant        GM_setValue
@@ -293,10 +293,13 @@
         .missav-pl-skip-btn.is-skipped {
             opacity: 0.92;
         }
-        @media (hover: none) {
+        @media (hover: none), (pointer: coarse) {
             .missav-pl-skip-btn {
-                opacity: 0.55;
+                opacity: 0.78;
             }
+        }
+        html.missav-is-touch .missav-pl-skip-btn {
+            opacity: 0.78;
         }
         .missav-pl-skip-btn:hover {
             opacity: 1 !important;
@@ -351,10 +354,13 @@
         .missav-pl-copy-btn:focus-visible {
             opacity: 0.92;
         }
-        @media (hover: none) {
+        @media (hover: none), (pointer: coarse) {
             .missav-pl-copy-btn {
-                opacity: 0.55;
+                opacity: 0.78;
             }
+        }
+        html.missav-is-touch .missav-pl-copy-btn {
+            opacity: 0.78;
         }
         .missav-pl-copy-btn:hover {
             opacity: 1 !important;
@@ -1727,6 +1733,9 @@
         document.documentElement.dataset.missavBadgePos = uiPrefs.badgePos;
         document.documentElement.dataset.missavBlockAds = uiPrefs.blockPlayerAds ? 'true' : 'false';
         document.documentElement.style.setProperty('--missav-pl-dim-opacity', String(uiPrefs.dimOpacity));
+        const isMobileTouch = window.matchMedia?.('(hover: none), (pointer: coarse)')?.matches ||
+            /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+        document.documentElement.classList.toggle('missav-is-touch', Boolean(isMobileTouch));
     }
 
     function loadSkippedCodes() {
@@ -2239,17 +2248,29 @@
 
     function isVideoUrl(href) {
         if (!href) return false;
+        const raw = String(href).trim();
+        if (!raw || raw === '#' || raw.startsWith('javascript:')) return false;
         try {
-            const url = new URL(href, location.origin);
+            const url = new URL(raw, location.origin);
             if (url.origin !== location.origin) return false;
             const path = url.pathname.toLowerCase();
             if (isHomePage(path)) return false;
-            if (/\/(playlists|actresses|genres|makers|tags|labels|series|search|login|register|saved|dmca|terms)(?=\/|$)/.test(path)) {
+            if (/\/(playlists|actresses|genres|makers|tags|labels|series|search|login|register|saved|dmca|terms|chinese-subtitle|english-subtitle|uncensored-leak|today-hot|weekly-hot|monthly-hot|new|release|recent-update|undefined|null)(?=\/|$)/.test(path)) {
                 return false;
             }
             return path.length > 2;
         } catch {
             return false;
+        }
+    }
+
+    function getCleanVideoUrl(href) {
+        try {
+            const u = new URL(href, location.origin);
+            u.hash = '';
+            return u.href;
+        } catch {
+            return href;
         }
     }
 
@@ -2266,24 +2287,18 @@
         el.querySelectorAll('a[href]').forEach(link => {
             const href = link.getAttribute('href');
             if (!isVideoUrl(href)) return;
-            const c = extractCode(href) || (() => {
-                try {
-                    return new URL(href, location.origin).pathname.split('/').filter(Boolean).pop()?.toUpperCase() || null;
-                } catch {
-                    return null;
-                }
-            })();
+            const c = extractCode(href) || extractCode(link.getAttribute('alt') || '');
             if (c) codes.add(c);
         });
         return codes.size;
     }
 
-    function findVideoCard(a, img) {
+    function findVideoCard(anchorEl, img) {
         const STOP_TAGS = new Set(['BODY', 'MAIN', 'SECTION', 'ASIDE', 'HEADER', 'FOOTER', 'NAV']);
-        // 注意：不可排除卡片內的預覽 <video>，否則整張卡片找不到會退回只隱藏封面 <a>（導致沒封面只剩標題與沒按鈕）
+        // 注意：不可排除卡片內的預覽 <video>，否則整張卡片找不到會退回只隱藏封面 <a>
         const hasMainPlayerOrHeading = (node) => Boolean(node.querySelector('h1, iframe, .plyr, #player'));
 
-        let el = a;
+        let el = anchorEl;
         for (let i = 0; i < 6 && el && el.parentElement; i++) {
             const parent = el.parentElement;
             if (STOP_TAGS.has(parent.tagName)) break;
@@ -2298,8 +2313,8 @@
             el = parent;
         }
 
-        let best = a;
-        let curr = a.parentElement;
+        let best = anchorEl;
+        let curr = anchorEl.parentElement;
         for (let i = 0; i < 6 && curr; i++) {
             if (STOP_TAGS.has(curr.tagName) || hasMainPlayerOrHeading(curr)) break;
             if (countUniqueVideoCodes(curr) > 1) break;
@@ -2307,7 +2322,7 @@
             curr = curr.parentElement;
         }
 
-        return best || img.parentElement || a;
+        return best || img?.parentElement || anchorEl;
     }
 
     function parseCodesFromPlaylistDoc(doc) {
@@ -2584,7 +2599,8 @@
                 targets = [...playlists];
             }
         } else {
-            const shouldCheckAll = forceCheck || (now - lastCheck >= intervalMs);
+            const hasEmptyPlaylist = playlists.some(pl => (playlistCodesMap.get(pl.id)?.size || 0) === 0);
+            const shouldCheckAll = forceCheck || hasEmptyPlaylist || (now - lastCheck >= intervalMs);
             if (!shouldCheckAll && !currentPagePlaylist) return;
             if (shouldCheckAll) GM_setValue(LAST_CHECK_KEY, now);
             targets = shouldCheckAll ? playlists : [currentPagePlaylist];
@@ -2981,12 +2997,93 @@
         }
     }
 
+    function resolveThumbnailTarget(a) {
+        // 1. 連結內直接有 <img>（一般 SSR 卡片或標準縮圖連結）
+        const ownImgs = Array.from(a.querySelectorAll('img'));
+        if (ownImgs.length > 0) {
+            const img = ownImgs.sort((x, y) => {
+                const rx = x.getBoundingClientRect();
+                const ry = y.getBoundingClientRect();
+                return (ry.width * ry.height) - (rx.width * rx.height);
+            })[0];
+
+            const imgSrcAttr = img.getAttribute('src') || '';
+            const isLazyOrPlaceholder = Boolean(
+                img.getAttribute('data-src') ||
+                img.classList.contains('lazyload') ||
+                imgSrcAttr.startsWith('data:')
+            );
+            const imgRect = img.getBoundingClientRect();
+            if (
+                !isLazyOrPlaceholder &&
+                img.complete &&
+                img.naturalWidth > 16 &&
+                imgRect.width > 0 &&
+                (imgRect.width < 110 || imgRect.height < 65)
+            ) {
+                return null;
+            }
+
+            let container = img.parentElement || a;
+            if (container && container.tagName === 'PICTURE') {
+                container = container.parentElement || a;
+            }
+            if (
+                container === a &&
+                a.parentElement &&
+                (getComputedStyle(a.parentElement).position === 'relative' || /\baspect-/.test(String(a.parentElement.className || ''))) &&
+                countUniqueVideoCodes(a.parentElement) <= 1
+            ) {
+                container = a.parentElement;
+            }
+            return { container, img };
+        }
+
+        // 2. Alpine.js 動態推薦區卡片：例如 <a x-show="item.dvd_id" :href="itemUrl(item)" :alt="item.dvd_id"><span class="absolute bottom-1 right-1 ...">2:29:50</span></a>
+        // 這類 <a> 本身沒有包 <img>，而是與封面圖／預覽影片同在 .relative.aspect-w-16 縮圖框內
+        const parent = a.parentElement;
+        if (!parent || parent.tagName === 'BODY' || parent.tagName === 'MAIN') return null;
+
+        const hasOverlayBadge = Boolean(a.querySelector('.absolute, [class*="bottom-"], [class*="top-"], [x-text]'));
+        const isAlpineThumbLink = a.hasAttribute('x-show') || a.hasAttribute(':href') || a.hasAttribute(':alt');
+        const parentCls = String(parent.className || '');
+        const parentIsAspectBox = /\b(aspect-w-|aspect-video|aspect-\[)/.test(parentCls);
+        const parentPos = getComputedStyle(parent).position;
+        const parentRect = parent.getBoundingClientRect();
+
+        if (countUniqueVideoCodes(parent) <= 1) {
+            const sibImgs = Array.from(parent.querySelectorAll('img'));
+            const sibVideo = parent.querySelector('video');
+            const looksLikeThumbBox =
+                parentIsAspectBox ||
+                sibImgs.length > 0 ||
+                Boolean(sibVideo) ||
+                ((hasOverlayBadge || isAlpineThumbLink) && parentPos === 'relative' && parentRect.height >= 60);
+
+            if (looksLikeThumbBox) {
+                const img = sibImgs.length > 0
+                    ? sibImgs.sort((x, y) => {
+                        const rx = x.getBoundingClientRect();
+                        const ry = y.getBoundingClientRect();
+                        return (ry.width * ry.height) - (rx.width * rx.height);
+                    })[0]
+                    : null;
+                return { container: parent, img };
+            }
+        }
+
+        return null;
+    }
+
     function markPageVideos(forceRefresh = false) {
         if (forceRefresh) {
             document.querySelectorAll('.missav-pl-badge-group, .missav-pl-title-badge, .missav-pl-title-skip-btn, .missav-pl-title-copy-btn, .missav-pl-skip-btn, .missav-pl-copy-btn').forEach(el => el.remove());
             document.querySelectorAll('.missav-pl-matched-box').forEach(el => {
                 el.classList.remove('missav-pl-matched-box');
                 el.style.removeProperty('--missav-pl-color');
+            });
+            document.querySelectorAll('[data-missav-sig]').forEach(el => {
+                delete el.dataset.missavSig;
             });
             document.querySelectorAll('.missav-pl-matched-card').forEach(el => {
                 el.classList.remove('missav-pl-matched-card');
@@ -3003,75 +3100,36 @@
 
         links.forEach(a => {
             if (a.closest('header, nav, footer, .plyr, #player, #missav-pl-note-widget, #missav-pl-panel, .missav-pl-overlay')) return;
+            // 略過 Alpine.js 尚未載入完成而用 x-show 隱藏的佔位元素
+            if (a.style.display === 'none' || getComputedStyle(a).display === 'none') return;
             if (!isVideoUrl(a.href)) return;
 
-            let imgs = Array.from(a.querySelectorAll('img'));
-            // 備援：若某些卡片的封面 <img> 與 <a> 是同層兄弟（例如覆蓋式連結），也納入辨識
-            if (imgs.length === 0 && a.parentElement && countUniqueVideoCodes(a.parentElement) <= 1) {
-                const directImgs = Array.from(a.parentElement.querySelectorAll(':scope > img, :scope > picture > img'));
-                if (directImgs.length > 0) {
-                    imgs = directImgs;
-                }
-            }
-            if (imgs.length === 0) return;
+            const resolved = resolveThumbnailTarget(a);
+            if (!resolved) return;
 
-            // 若連結內有多張圖（例如角標小圖），優先取面積最大的封面圖
-            const img = imgs.sort((x, y) => {
-                const rx = x.getBoundingClientRect();
-                const ry = y.getBoundingClientRect();
-                return (ry.width * ry.height) - (rx.width * rx.height);
-            })[0];
-
-            // 避免把尚未替換 data-src 的 1x1 佔位圖（lazyload）誤判成小圖示而漏掉前幾部
-            const imgSrcAttr = img.getAttribute('src') || '';
-            const isLazyOrPlaceholder = Boolean(
-                img.getAttribute('data-src') ||
-                img.classList.contains('lazyload') ||
-                imgSrcAttr.startsWith('data:')
-            );
-            const imgRect = img.getBoundingClientRect();
-            if (
-                !isLazyOrPlaceholder &&
-                img.complete &&
-                img.naturalWidth > 16 &&
-                imgRect.width > 0 &&
-                (imgRect.width < 110 || imgRect.height < 65)
-            ) {
-                return;
-            }
+            const { container, img } = resolved;
+            if (processedContainers.has(container)) return;
 
             const pathname = new URL(a.href).pathname;
-            // 若沒有標準番號，改用網址尾段當識別鍵，確保「已略過」與「複製連結」按鈕一樣正常顯示
-            const fallbackSlug = pathname.split('/').filter(Boolean).pop()?.toUpperCase() || null;
+            const rawSlug = pathname.split('/').filter(Boolean).pop() || '';
+            const fallbackSlug = (rawSlug && !/^(dm\d+|undefined|null|[a-z]{2})$/i.test(rawSlug))
+                ? rawSlug.toUpperCase()
+                : null;
             const code =
                 extractCode(pathname) ||
-                extractCode(img.alt || '') ||
+                extractCode(a.getAttribute('alt') || '') ||
+                extractCode(img?.alt || '') ||
                 extractCode(a.textContent || '') ||
                 fallbackSlug;
 
             if (!code) return;
 
-            const card = findVideoCard(a, img);
+            processedContainers.add(container);
+
+            const card = findVideoCard(container, img);
             if (card) {
                 card.classList.add('missav-pl-card-scanned');
             }
-
-            // 優先錨定在包住縮圖與預覽 <video> 的 .relative 外框（同一部片的字幕角標 <a> 不影響），確保按鈕永遠不被預覽層遮住
-            let container = img.parentElement || a;
-            if (container && container.tagName === 'PICTURE') {
-                container = container.parentElement || a;
-            }
-            if (
-                container === a &&
-                a.parentElement &&
-                getComputedStyle(a.parentElement).position === 'relative' &&
-                countUniqueVideoCodes(a.parentElement) <= 1
-            ) {
-                container = a.parentElement;
-            }
-
-            if (processedContainers.has(container)) return;
-            processedContainers.add(container);
 
             const cs = getComputedStyle(container);
             if (cs.position === 'static') {
@@ -3081,19 +3139,51 @@
                 container.style.display = 'block';
             }
 
+            const cleanHref = getCleanVideoUrl(a.href);
             scannedEntries.push({
                 code,
                 card,
                 container,
-                href: a.href,
-                version: detectVersionType(a.href, card ? card.textContent : a.textContent)
+                href: cleanHref,
+                version: detectVersionType(cleanHref, card ? card.textContent : a.textContent)
             });
 
             const matchedPlaylists = codeToPlaylists.get(code) || [];
             const isSkipped = skippedCodes.has(code);
             const noteEntry = getNoteEntry(code);
+            const hasPlaylistOrSkip = matchedPlaylists.length > 0 || isSkipped;
+            const effectiveAction = hasPlaylistOrSkip ? resolveEffectiveAction(matchedPlaylists, isSkipped) : '';
 
-            if (uiPrefs.skipEnabled && !container.querySelector('.missav-pl-skip-btn')) {
+            // 依目前番號與片單狀態產生簽章；若 Alpine.js 動態換了番號或剛載入完資料，自動重繪該卡片
+            const sig = [
+                code,
+                matchedPlaylists.map(p => `${p.id}:${p.color}:${p.action}`).join(','),
+                isSkipped ? '1' : '0',
+                noteEntry ? `${noteEntry.updatedAt}:${noteEntry.bookmarks.length}` : '',
+                uiPrefs.skipEnabled ? '1' : '0',
+                effectiveAction,
+                cleanHref
+            ].join('|');
+
+            if (container.dataset.missavSig === sig) {
+                if (hasPlaylistOrSkip && card) {
+                    card.classList.add('missav-pl-matched-card');
+                    card.dataset.missavCardAction = effectiveAction;
+                }
+                return;
+            }
+
+            // 清除該縮圖框舊的按鈕與標籤後重繪
+            container.querySelectorAll('.missav-pl-skip-btn, .missav-pl-copy-btn, .missav-pl-badge-group').forEach(el => el.remove());
+            container.classList.remove('missav-pl-matched-box');
+            container.style.removeProperty('--missav-pl-color');
+            if (card) {
+                card.classList.remove('missav-pl-matched-card');
+                delete card.dataset.missavCardAction;
+            }
+            container.dataset.missavSig = sig;
+
+            if (uiPrefs.skipEnabled) {
                 const skipBtn = document.createElement('button');
                 skipBtn.type = 'button';
                 skipBtn.className = `missav-pl-skip-btn${isSkipped ? ' is-skipped' : ''}`;
@@ -3110,37 +3200,32 @@
                 container.appendChild(skipBtn);
             }
 
-            if (!container.querySelector('.missav-pl-copy-btn')) {
-                const copyBtn = document.createElement('button');
-                copyBtn.type = 'button';
-                copyBtn.className = `missav-pl-copy-btn${uiPrefs.skipEnabled ? '' : ' is-top'}`;
-                copyBtn.textContent = '🔗';
-                copyBtn.title = `複製 ${code} 影片連結`;
-                copyBtn.addEventListener('click', async (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.stopImmediatePropagation();
-                    const ok = await copyToClipboard(a.href);
-                    if (ok) {
-                        copyBtn.textContent = '✓';
-                        showToast(`🔗 已複製連結：${code}`);
-                        setTimeout(() => { copyBtn.textContent = '🔗'; }, 1200);
-                    } else {
-                        showToast('⚠️ 複製連結失敗');
-                    }
-                });
-                container.appendChild(copyBtn);
-            }
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = `missav-pl-copy-btn${uiPrefs.skipEnabled ? '' : ' is-top'}`;
+            copyBtn.textContent = '🔗';
+            copyBtn.title = `複製 ${code} 影片連結`;
+            copyBtn.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                const ok = await copyToClipboard(cleanHref);
+                if (ok) {
+                    copyBtn.textContent = '✓';
+                    showToast(`🔗 已複製連結：${code}`);
+                    setTimeout(() => { copyBtn.textContent = '🔗'; }, 1200);
+                } else {
+                    showToast('⚠️ 複製連結失敗');
+                }
+            });
+            container.appendChild(copyBtn);
 
-            const hasPlaylistOrSkip = matchedPlaylists.length > 0 || isSkipped;
             if (!hasPlaylistOrSkip && !noteEntry) return;
 
             if (hasPlaylistOrSkip && card) {
                 card.classList.add('missav-pl-matched-card');
-                card.dataset.missavCardAction = resolveEffectiveAction(matchedPlaylists, isSkipped);
+                card.dataset.missavCardAction = effectiveAction;
             }
-
-            if (container.querySelector('.missav-pl-badge-group')) return;
 
             if (hasPlaylistOrSkip) {
                 const primaryColor = matchedPlaylists.length > 0 ? (matchedPlaylists[0].color || '#10b981') : '#71717a';
@@ -5317,23 +5402,48 @@
     }
 
     let debounceTimer = null;
+    const isScriptOwnNode = (node) => {
+        if (!node || node.nodeType !== 1) return false;
+        if (
+            node.id === 'missav-pl-panel' ||
+            node.id === 'missav-pl-toast' ||
+            node.id === 'missav-pl-note-widget' ||
+            node.id === 'missav-pl-autoload-bar' ||
+            node.classList?.contains('missav-pl-badge-group') ||
+            node.classList?.contains('missav-pl-badge') ||
+            node.classList?.contains('missav-pl-title-badge') ||
+            node.classList?.contains('missav-pl-skip-btn') ||
+            node.classList?.contains('missav-pl-copy-btn') ||
+            node.classList?.contains('missav-pl-title-skip-btn') ||
+            node.classList?.contains('missav-pl-title-copy-btn') ||
+            node.classList?.contains('missav-pl-overlay')
+        ) {
+            return true;
+        }
+        return Boolean(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget, #missav-pl-autoload-bar'));
+    };
+
     const observer = new MutationObserver((mutations) => {
-        const hasExternalChange = mutations.some(m =>
-            Array.from(m.addedNodes).some(node =>
-                node.nodeType === 1 &&
-                !node.classList?.contains('missav-pl-badge-group') &&
-                !node.classList?.contains('missav-pl-badge') &&
-                !node.classList?.contains('missav-pl-title-badge') &&
-                !node.classList?.contains('missav-pl-skip-btn') &&
-                !node.classList?.contains('missav-pl-copy-btn') &&
-                !node.classList?.contains('missav-pl-title-skip-btn') &&
-                !node.classList?.contains('missav-pl-title-copy-btn') &&
-                node.id !== 'missav-pl-toast' &&
-                node.id !== 'missav-pl-note-widget' &&
-                node.id !== 'missav-pl-autoload-bar' &&
-                !(node.closest && node.closest('#missav-pl-panel, .missav-pl-overlay, #missav-pl-note-widget'))
-            )
-        );
+        const hasExternalChange = mutations.some(m => {
+            if (m.type === 'childList') {
+                return Array.from(m.addedNodes).some(node => node.nodeType === 1 && !isScriptOwnNode(node));
+            }
+            if (m.type === 'attributes') {
+                const t = m.target;
+                if (!t || t.nodeType !== 1 || isScriptOwnNode(t)) return false;
+                if (m.attributeName === 'href' || m.attributeName === 'alt') {
+                    return t.tagName === 'A';
+                }
+                if (m.attributeName === 'src' || m.attributeName === 'data-src') {
+                    return t.tagName === 'IMG';
+                }
+                if (m.attributeName === 'style') {
+                    // 捕捉 Alpine.js x-show 解除 display:none 顯示推薦卡片的瞬間
+                    return (t.tagName === 'A' || t.hasAttribute('x-show')) && t.style.display !== 'none';
+                }
+            }
+            return false;
+        });
         if (!hasExternalChange) return;
 
         clearTimeout(debounceTimer);
@@ -5341,7 +5451,7 @@
             markPageVideos(false);
             injectVideoNoteWidget();
             cleanPlayerAds();
-        }, 300);
+        }, 180);
     });
 
     // ================= 播放器廣告、透明遮罩與彈窗攔截 =================
@@ -5854,12 +5964,36 @@
         installNativePlaylistWatcher();
         initAutoLoadNextPage();
 
-        observer.observe(document.body, { childList: true, subtree: true });
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['href', 'alt', 'src', 'data-src', 'style']
+        });
         setInterval(cleanPlayerAds, 1200);
 
-        // 圖片與前端框架完全載入後再補掃一次，避免首頁前幾部延遲渲染漏標
+        // 配合 Alpine.js 非同步載入首頁推薦區塊，在載入初期補掃多次確保第一時間顯示片單標記與按鈕
+        const refreshFromStorageAndMark = () => {
+            loadAllSavedCodes();
+            updateStatusDisplay();
+            markPageVideos(false);
+        };
         window.addEventListener('load', () => markPageVideos(false), { once: true });
-        setTimeout(() => markPageVideos(false), 1000);
+        [400, 1200, 2500, 4500].forEach(delay => {
+            setTimeout(() => markPageVideos(false), delay);
+        });
+
+        // 手機按返回鍵（bfcache）或切換分頁回來時，重新讀取最新已同步片單並即時更新標註
+        window.addEventListener('pageshow', (e) => {
+            if (e.persisted) {
+                refreshFromStorageAndMark();
+            }
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                refreshFromStorageAndMark();
+            }
+        });
 
         setTimeout(() => {
             autoCheckAndUpdatePlaylists({ forceCheck: false, reason: 'interval' });
