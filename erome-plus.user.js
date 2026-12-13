@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 抖音模式
+// @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      4.1.10
-// @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、全設定一鍵 JSON 備份還原與抖音滑動播放器
+// @version      4.3.0
+// @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google 雲端備份還原與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
 // @match        https://*.erome.com/*
@@ -10,9 +10,14 @@
 // @grant        GM_addStyle
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @connect      api.github.com
+// @connect      gist.githubusercontent.com
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
 // @downloadURL  https://moyuuu0729.github.io/erome-plus.user.js
-// @updateURL   https://moyuuu0729.github.io/erome-plus.user.js
+// @updateURL    https://moyuuu0729.github.io/erome-plus.user.js
 // ==/UserScript==
 
 (function () {
@@ -30,6 +35,8 @@
     const DOUBLE_TAP_SEEK_SEC = 5;
     const WEBSITE_BOTTOM_THRESHOLD_PX = 220;
     const MAX_AUTO_EMPTY_PAGES = 3;
+    const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
+    const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
 
     // 常見成人廣告聯播網與導流網域特徵
     const AD_URL_PATTERN = /(?:exoclick|exosrv|exdynsrv|realsrv|magsrv|tsyndicate|trafficjunky|trafficfactory|trafficstars|juicyads|popads|popcash|propellerads|adsterra|hilltopads|adspyglass|clickadu|adnium|ero-?advertising|plugrush|doubleclick|googlesyndication|chaturbate|stripchat|bongacams|livejasmin|jerkmate|cam4|myfreecams|flirt4free|camsoda|imlive|xlovecam|streamate|brazzers|pornhub|xvideos|adultfriendfinder|flingster|dirtyroulette|t\.irtyc\.|go\.xlirdr\.|creative\.|syndication\.|trk\.|track\.|click\.|ads\.)/i;
@@ -49,7 +56,7 @@
         feedCoverMode: false,
         playbackRate: 1.0,
         coverShape: 'portrait',
-        coverSize: 0, // 0=網站原樣, 1=特大(1欄), 2=大(2欄), 3=中(3欄), 4=小(4欄)
+        coverSize: 0, // 0=網站原樣, 18~50=單張寬度占比（自動排 2~4 欄）
         cleanCardUi: true,
     };
 
@@ -69,9 +76,11 @@
         cleanCardUi: GM_getValue('cleanCardUi', DEFAULT_CONFIG.cleanCardUi),
     };
 
+    let isRestoringFromCloud = false;
 
     function saveConfig() {
         Object.keys(config).forEach((k) => GM_setValue(k, config[k]));
+        markLocalDataDirty();
     }
 
     function loadArrayValue(key) {
@@ -94,7 +103,6 @@
         ...f,
         category: typeof f?.category === 'string' ? f.category.trim() : '',
     }));
-    // 若既有收藏內有未登錄在列表中的類別名稱，自動補齊
     favorites.forEach((f) => {
         if (f.category && !favCategories.includes(f.category)) {
             favCategories.push(f.category);
@@ -110,9 +118,11 @@
 
     function saveFavCategories() {
         GM_setValue('ef_fav_categories', favCategories);
+        markLocalDataDirty();
     }
     function saveFavorites() {
         GM_setValue('ef_favorites', favorites);
+        markLocalDataDirty();
     }
     function setLastUsedFavCategory(catName) {
         const clean = String(catName || '').trim();
@@ -125,10 +135,20 @@
     function getFavoriteItem(src) {
         return favorites.find((f) => f.src === src) || null;
     }
-    function getFilteredFavorites(cat = activeFavCategory) {
-        if (cat === FAV_CAT_ALL) return favorites;
-        if (cat === FAV_CAT_UNCATEGORIZED) return favorites.filter((f) => !f.category);
-        return favorites.filter((f) => f.category === cat);
+    function getFilteredFavorites(cat = activeFavCategory, searchQuery = '') {
+        let list;
+        if (cat === FAV_CAT_ALL) list = favorites;
+        else if (cat === FAV_CAT_UNCATEGORIZED) list = favorites.filter((f) => !f.category);
+        else list = favorites.filter((f) => f.category === cat);
+
+        const q = String(searchQuery || '').trim().toLowerCase();
+        if (!q) return list;
+        return list.filter((f) => {
+            const title = String(f.title || '').toLowerCase();
+            const author = String(f.author || '').toLowerCase();
+            const category = String(f.category || '').toLowerCase();
+            return title.includes(q) || author.includes(q) || category.includes(q);
+        });
     }
     function getFavCategoryCount(cat) {
         return getFilteredFavorites(cat).length;
@@ -150,6 +170,7 @@
         blockedKeywordLowerList = blockedKeywords.map((s) => s.toLowerCase());
         GM_setValue('ef_blocked_authors', blockedAuthors);
         GM_setValue('ef_blocked_keywords', blockedKeywords);
+        markLocalDataDirty();
     }
 
     function isBlockedContent(author, title) {
@@ -174,6 +195,7 @@
     function saveCustomHiddenSelectors() {
         GM_setValue('ef_custom_hidden_selectors', customHiddenSelectors);
         applyCustomHiddenStyles();
+        markLocalDataDirty();
     }
 
     function applyCustomHiddenStyles() {
@@ -195,6 +217,56 @@
         styleEl.textContent = rules.join('\n');
     }
     applyCustomHiddenStyles();
+
+    // 4) 雲端同步設定（GitHub Gist + Google Drive Apps Script）
+    const CLOUD_STORAGE_KEY = 'ef_cloud_sync_v1';
+    const DEFAULT_CLOUD_CONFIG = {
+        activeProvider: 'github', // 'github' | 'google'
+        autoSync: false,
+        overwriteProtection: true,
+        githubToken: '',
+        githubGistId: '',
+        googleScriptUrl: '',
+        googleSecretKey: '',
+        localUpdatedAt: 0,
+        lastSyncAt: 0,
+        lastSyncProvider: '',
+        lastSyncNote: '',
+    };
+
+    const cloudConfig = (() => {
+        try {
+            const raw = GM_getValue(CLOUD_STORAGE_KEY, {});
+            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                return { ...DEFAULT_CLOUD_CONFIG, ...raw };
+            }
+        } catch (_) {}
+        return { ...DEFAULT_CLOUD_CONFIG };
+    })();
+
+    function saveCloudConfig() {
+        GM_setValue(CLOUD_STORAGE_KEY, cloudConfig);
+    }
+
+    let cloudAutoSyncTimer = null;
+    function markLocalDataDirty() {
+        if (isRestoringFromCloud) return;
+        cloudConfig.localUpdatedAt = Date.now();
+        saveCloudConfig();
+        scheduleCloudAutoSync();
+    }
+
+    function scheduleCloudAutoSync() {
+        if (isRestoringFromCloud || !cloudConfig.autoSync) return;
+        if (!hasCloudCredentials(cloudConfig.activeProvider)) return;
+        clearTimeout(cloudAutoSyncTimer);
+        cloudAutoSyncTimer = setTimeout(() => {
+            cloudAutoSyncTimer = null;
+            if (!isRestoringFromCloud && cloudConfig.autoSync && hasCloudCredentials(cloudConfig.activeProvider)) {
+                cloudUpload(cloudConfig.activeProvider, { isAuto: true, force: false });
+            }
+        }, CLOUD_AUTO_SYNC_DELAY_MS);
+    }
 
     // ==================== 1. 狀態同步與基礎判斷 ====================
     let adsBlockedCount = 0;
@@ -239,17 +311,14 @@
         }
     }
 
-
     syncRootFeatureClasses();
 
     function isOurUiElement(el) {
         if (!el || el.nodeType !== 1) return false;
         return !!el.closest(
-            '#ef-panel, #ef-feed-overlay, #ef-fav-modal, #ef-cat-picker-modal, #ef-fav-cat-bar, #ef-blacklist-modal, #ef-hidden-rules-modal, #ef-picker-bar, #ef-picker-highlight, #ef-toast, #ef-infinite-sentinel, .ef-page-divider, .ef-card-play-btn, #ef-resume-bar, .ef-preview-wrap, .ef-preview-video'
+            '#ef-panel, #ef-feed-overlay, #ef-fav-modal, #ef-cloud-modal, #ef-cat-picker-modal, #ef-fav-cat-bar, #ef-blacklist-modal, #ef-hidden-rules-modal, #ef-picker-bar, #ef-picker-highlight, #ef-toast, #ef-infinite-sentinel, .ef-page-divider, .ef-card-play-btn, #ef-resume-bar, .ef-preview-wrap, .ef-preview-video'
         );
     }
-
-
 
     function isSameOriginUrl(urlStr) {
         if (!urlStr) return true;
@@ -2238,6 +2307,203 @@
             overscroll-behavior-x: contain;
             pointer-events: auto !important;
             box-sizing: border-box;
+        }
+
+        /* 第二排計數器整合即時時間（可點擊切換秒數） */
+        #ef-feed-counter {
+            pointer-events: auto !important;
+            cursor: pointer !important;
+            user-select: none;
+            -webkit-user-select: none;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* 全螢幕按鈕改停靠於右下角，專注模式下同步隱藏 */
+        #ef-feed-overlay .ef-fs-bottom-right {
+            position: absolute !important;
+            right: 12px !important;
+            bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+            top: auto !important;
+            left: auto !important;
+            z-index: 43 !important;
+            margin: 0 !important;
+            background: rgba(15, 15, 22, 0.65) !important;
+            border: 1px solid rgba(255, 255, 255, 0.22) !important;
+            color: #fff !important;
+            backdrop-filter: blur(6px);
+            -webkit-backdrop-filter: blur(6px);
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+            transition: opacity 0.2s ease;
+        }
+        #ef-feed-overlay.focus-mode .ef-fs-bottom-right,
+        #ef-feed-overlay.focus-mode #ef-unmute-hint {
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+
+        /* 瀏覽器阻擋自動出聲時的單次恢復提示（絕不修改全域靜音設定） */
+        #ef-unmute-hint {
+            position: fixed;
+            left: 50%;
+            top: calc(118px + env(safe-area-inset-top, 0px));
+            transform: translateX(-50%);
+            z-index: 41;
+            display: none;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 14px;
+            border-radius: 999px;
+            border: 1px solid rgba(235, 99, 149, 0.65);
+            background: rgba(20, 20, 28, 0.88);
+            color: #ffe4ee;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+            white-space: nowrap;
+        }
+        #ef-unmute-hint.show {
+            display: inline-flex;
+        }
+
+        /* 右側精簡操作欄與「⋯ 更多」展開浮動面板 */
+        .ef-side-more-wrap {
+            position: relative;
+        }
+        .ef-action-btn.ef-btn-more.open {
+            background: rgba(235, 99, 149, 0.85);
+            border-color: #ff80ab;
+        }
+        .ef-side-more-menu {
+            position: absolute;
+            right: calc(100% + 10px);
+            bottom: 0;
+            z-index: 30;
+            display: none;
+            grid-template-columns: repeat(2, auto);
+            gap: 10px 12px;
+            padding: 10px 12px;
+            border-radius: 16px;
+            background: rgba(18, 18, 26, 0.92);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+        }
+        .ef-side-more-menu.open {
+            display: grid;
+        }
+
+        /* 收藏管理：搜尋框與批次分類工具列 */
+        .ef-fav-search-row {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+        }
+        .ef-fav-batch-bar {
+            display: none;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 14px;
+            background: rgba(235, 99, 149, 0.12);
+            border-bottom: 1px solid rgba(235, 99, 149, 0.35);
+            font-size: 12px;
+        }
+        .ef-fav-batch-bar.open {
+            display: flex;
+        }
+        #ef-fav-batch-count {
+            font-weight: 700;
+            color: #ffd1e1;
+            margin-right: auto;
+        }
+        .ef-fav-chk {
+            width: 18px;
+            height: 18px;
+            accent-color: #eb6395;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .ef-fav-item.is-selected {
+            background: rgba(235, 99, 149, 0.16);
+            border-color: rgba(235, 99, 149, 0.55);
+        }
+
+        /* 雲端同步彈窗樣式 */
+        .ef-cloud-tabs {
+            display: flex;
+            gap: 6px;
+            padding: 10px 14px 0;
+        }
+        .ef-cloud-tab {
+            flex: 1;
+            padding: 8px 10px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.06);
+            color: #d1d5db;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .ef-cloud-tab.active {
+            background: rgba(235, 99, 149, 0.25);
+            border-color: #eb6395;
+            color: #fff;
+        }
+        .ef-cloud-pane {
+            display: none;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .ef-cloud-pane.active {
+            display: flex;
+        }
+        .ef-cloud-box {
+            padding: 10px 12px;
+            border-radius: 11px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .ef-cloud-hint {
+            font-size: 11.5px;
+            color: #9ca3af;
+            line-height: 1.5;
+        }
+        .ef-cloud-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 7px;
+        }
+        .ef-cloud-status-box {
+            padding: 8px 11px;
+            border-radius: 9px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            font-size: 12px;
+            color: #e5e7eb;
+            line-height: 1.5;
+            white-space: pre-line;
+        }
+        .ef-cloud-details summary {
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 600;
+            color: #f9a8d4;
+            user-select: none;
+        }
+        .ef-cloud-details ol {
+            margin: 6px 0 0 18px;
+            padding: 0;
+            font-size: 11.5px;
+            color: #d1d5db;
+            line-height: 1.6;
         }
 
         /* 全域輕提示 Toast */
@@ -5108,15 +5374,49 @@
     let favoritesLastIndex = 0;
     let slideElements = [];
 
-    // 滑動防亂跳狀態鎖
+    // 滑動防亂跳狀態鎖與播放權杖（防止舊 Promise 誤觸發全域靜音）
     let feedIsTouching = false;
     let feedProgrammaticScrolling = false;
     let feedScrollSettleTimer = null;
+    let playAttemptToken = 0;
 
     function getActiveFeedList() {
         if (feedMode === 'favorites') return getFilteredFavorites(activeFavCategory);
         if (feedMode === 'author') return authorVideos;
         return feedVideos;
+    }
+
+    function showUnmuteHint() {
+        document.getElementById('ef-unmute-hint')?.classList.add('show');
+    }
+
+    function hideUnmuteHint() {
+        document.getElementById('ef-unmute-hint')?.classList.remove('show');
+    }
+
+    function tryRestoreTempMutedAudio() {
+        if (!feedOpen || feedMuted) {
+            hideUnmuteHint();
+            return;
+        }
+        const video = slideElements[activeSlideIndex]?.querySelector('video');
+        if (!video) return;
+        if (video.dataset.efTempMuted === '1' || video.muted) {
+            delete video.dataset.efTempMuted;
+            video.muted = false;
+            hideUnmuteHint();
+            if (video.paused && !slideElements[activeSlideIndex]?.classList.contains('paused')) {
+                video.play().catch(() => {});
+            }
+        }
+    }
+
+    function closeAllSideMoreMenus(exceptMenu = null) {
+        document.querySelectorAll('.ef-side-more-menu.open').forEach((menu) => {
+            if (menu === exceptMenu) return;
+            menu.classList.remove('open');
+            menu.closest('.ef-side-more-wrap')?.querySelector('.ef-btn-more')?.classList.remove('open');
+        });
     }
 
     function toggleFullscreen() {
@@ -5151,6 +5451,7 @@
 
     function setFocusMode(enabled, notify = true) {
         feedFocusMode = !!enabled;
+        if (feedFocusMode) closeAllSideMoreMenus();
         const overlay = document.getElementById('ef-feed-overlay');
         if (overlay) overlay.classList.toggle('focus-mode', feedFocusMode);
         const btn = document.getElementById('ef-feed-focus');
@@ -5212,6 +5513,7 @@
     }
 
     function skipToNextAlbum() {
+        closeAllSideMoreMenus();
         const list = getActiveFeedList();
         const cur = list[activeSlideIndex];
         if (!cur) return;
@@ -5320,6 +5622,8 @@
         const targetIdx = Math.max(0, Math.min(Math.round(scroller.scrollTop / h), maxIdx));
 
         if (targetIdx >= slideElements.length) {
+            closeAllSideMoreMenus();
+            hideUnmuteHint();
             pauseAllFeedVideos();
             updateFeedCounter();
             if (feedMode === 'explore' && !IS_ALBUM_PAGE && nextPageUrl && !isLoadingNextPage) {
@@ -5349,7 +5653,6 @@
             <div id="ef-feed-topbar">
                 <div class="ef-topbar-group">
                     <button id="ef-feed-close" class="ef-pill-btn" type="button" title="退出抖音模式 (Esc)">✕</button>
-                    <button id="ef-feed-fullscreen" class="ef-pill-btn" type="button" title="切換全螢幕 (F)">⛶</button>
                 </div>
                 <div class="ef-topbar-group">
                     <div class="ef-mode-tabs">
@@ -5363,7 +5666,7 @@
                     <button id="ef-feed-manage-fav" class="ef-pill-btn" type="button" title="管理收藏清單">📋</button>
                 </div>
             </div>
-            <div id="ef-feed-counter">0 / 0</div>
+            <div id="ef-feed-counter" title="點擊切換時間顯示秒數">0 / 0</div>
             <div id="ef-fav-cat-bar"></div>
             <div id="ef-author-bar">
                 <span id="ef-author-bar-label">👤 追片中</span>
@@ -5372,6 +5675,8 @@
                     <button id="ef-author-exit-btn" class="ef-author-bar-btn" type="button">↩ 返回探索</button>
                 </div>
             </div>
+            <button id="ef-unmute-hint" type="button">🔇 瀏覽器暫時靜音 · 點一下恢復聲音</button>
+            <button id="ef-feed-fullscreen" class="ef-pill-btn ef-fs-bottom-right" type="button" title="切換全螢幕 (F)">⛶</button>
             <button id="ef-focus-exit-btn" type="button" title="退出專注模式 (H)">👁️ 顯示按鈕</button>
             <div id="ef-speed-pill">⏩ ${LONG_PRESS_SPEED}x 倍速播放中</div>
             <div id="ef-feed-scroller">
@@ -5383,6 +5688,28 @@
         `;
 
         document.body.appendChild(overlay);
+
+        // 點擊任何非「更多」選單區域時自動收合，並在瀏覽器曾短暫阻擋出聲時恢復聲音
+        overlay.addEventListener('pointerdown', (e) => {
+            if (!e.target?.closest?.('.ef-side-more-wrap')) {
+                closeAllSideMoreMenus();
+            }
+            if (!e.target?.closest?.('.ef-btn-mute')) {
+                tryRestoreTempMutedAudio();
+            }
+        });
+
+        overlay.querySelector('#ef-unmute-hint').addEventListener('click', (e) => {
+            e.stopPropagation();
+            tryRestoreTempMutedAudio();
+            showToast('🔊 已恢復聲音');
+        });
+
+        overlay.querySelector('#ef-feed-counter').addEventListener('click', (e) => {
+            e.stopPropagation();
+            feedClockShowSeconds = !feedClockShowSeconds;
+            updateFeedCounter();
+        });
 
         overlay.querySelector('#ef-feed-grid-btn').addEventListener('click', toggleGridDrawer);
         overlay.querySelector('#ef-feed-close').addEventListener('click', closeFeedMode);
@@ -5410,7 +5737,7 @@
         document.addEventListener('fullscreenchange', syncFullscreenButton);
         document.addEventListener('webkitfullscreenchange', syncFullscreenButton);
 
-        // 改用「捲動完全停止後才啟用影片」機制，徹底避免滑動中途載入/釋放影片導致亂跳
+        // 捲動完全停止後才啟用影片，避免滑動中途載入/釋放影片導致亂跳
         const scroller = overlay.querySelector('#ef-feed-scroller');
 
         scroller.addEventListener(
@@ -5426,7 +5753,7 @@
         const handleTouchEnd = () => {
             feedIsTouching = false;
             clearTimeout(feedScrollSettleTimer);
-            feedScrollSettleTimer = setTimeout(onFeedScrollSettled, 140);
+            feedScrollSettleTimer = setTimeout(onFeedScrollSettled, 130);
         };
         scroller.addEventListener('touchend', handleTouchEnd, { passive: true });
         scroller.addEventListener('touchcancel', handleTouchEnd, { passive: true });
@@ -5438,7 +5765,7 @@
                 const h = scroller.clientHeight || window.innerHeight || 1;
                 const exactIdx = scroller.scrollTop / h;
 
-                // 離開原本影片超過 35% 時先靜音暫停舊影片，不修改 src 避免打斷捲動吸附
+                // 離開原本影片超過 35% 時先暫停舊影片，不修改 src 避免打斷捲動吸附
                 if (!feedProgrammaticScrolling && Math.abs(exactIdx - activeSlideIndex) > 0.35) {
                     pauseSlideVideoOnly(activeSlideIndex);
                 }
@@ -5480,10 +5807,12 @@
             }
             if (
                 document.getElementById('ef-fav-modal')?.classList.contains('open') ||
+                document.getElementById('ef-cloud-modal')?.classList.contains('open') ||
                 document.getElementById('ef-blacklist-modal')?.classList.contains('open')
             ) {
                 if (e.key === 'Escape') {
                     closeFavManager();
+                    closeCloudSyncModal();
                     closeBlacklistModal();
                 }
                 return;
@@ -5812,7 +6141,6 @@
                 clearTimeout(longPressTimer);
                 clearTimeout(singleTapTimer);
 
-                // 提高水平判定門檻，避免手機拇指微斜上下滑時誤觸發橫滑快轉而干擾切影片
                 if (
                     Math.abs(dx) > 20 &&
                     Math.abs(dx) > Math.abs(dy) * 1.65 &&
@@ -5969,10 +6297,6 @@
                     <span class="ef-action-label">下一篇</span>
                 </div>
                 <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-block-author" type="button" title="封鎖此作者 (B)">🚫</button>
-                    <span class="ef-action-label">封鎖作者</span>
-                </div>
-                <div class="ef-action-wrap">
                     <button class="ef-action-btn ef-btn-speed" type="button" title="切換倍速 (R)">${formatRateLabel(config.playbackRate)}</button>
                     <span class="ef-action-label">倍速</span>
                 </div>
@@ -5980,17 +6304,27 @@
                     <button class="ef-action-btn ef-btn-mute" type="button" title="靜音切換 (M)">${feedMuted ? '🔇' : '🔊'}</button>
                     <span class="ef-action-label ef-lbl-mute">${feedMuted ? '靜音' : '聲音'}</span>
                 </div>
-                <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-loop" type="button" title="單片循環 / 播完連播">${config.feedAutoNext ? '⏬' : '🔁'}</button>
-                    <span class="ef-action-label ef-lbl-loop">${config.feedAutoNext ? '連播' : '循環'}</span>
-                </div>
-                <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-fit" type="button" title="切換畫面比例">${config.feedCoverMode ? '🔲' : '🖼️'}</button>
-                    <span class="ef-action-label ef-lbl-fit">${config.feedCoverMode ? '滿版' : '完整'}</span>
-                </div>
-                <div class="ef-action-wrap">
-                    <a class="ef-action-btn" href="${escapeHtml(item.albumUrl)}" target="_blank" rel="noopener" title="開啟原相簿">🔗</a>
-                    <span class="ef-action-label">原相簿</span>
+                <div class="ef-action-wrap ef-side-more-wrap">
+                    <button class="ef-action-btn ef-btn-more" type="button" title="展開更多操作">⋯</button>
+                    <span class="ef-action-label">更多</span>
+                    <div class="ef-side-more-menu">
+                        <div class="ef-action-wrap">
+                            <button class="ef-action-btn ef-btn-block-author" type="button" title="封鎖此作者 (B)">🚫</button>
+                            <span class="ef-action-label">封鎖作者</span>
+                        </div>
+                        <div class="ef-action-wrap">
+                            <button class="ef-action-btn ef-btn-loop" type="button" title="單片循環 / 播完連播">${config.feedAutoNext ? '⏬' : '🔁'}</button>
+                            <span class="ef-action-label ef-lbl-loop">${config.feedAutoNext ? '連播' : '循環'}</span>
+                        </div>
+                        <div class="ef-action-wrap">
+                            <button class="ef-action-btn ef-btn-fit" type="button" title="切換畫面比例">${config.feedCoverMode ? '🔲' : '🖼️'}</button>
+                            <span class="ef-action-label ef-lbl-fit">${config.feedCoverMode ? '滿版' : '完整'}</span>
+                        </div>
+                        <div class="ef-action-wrap">
+                            <a class="ef-action-btn" href="${escapeHtml(item.albumUrl)}" target="_blank" rel="noopener" title="開啟原相簿">🔗</a>
+                            <span class="ef-action-label">原相簿</span>
+                        </div>
+                    </div>
                 </div>
             </div>
             <div class="ef-slide-bottom">
@@ -6039,6 +6373,7 @@
             } else {
                 video.currentTime = 0;
                 video.playbackRate = config.playbackRate;
+                video.muted = video.dataset.efTempMuted === '1' ? true : feedMuted;
                 video.play().catch(() => {});
             }
         });
@@ -6056,6 +6391,9 @@
 
         video.addEventListener('play', () => {
             slide.classList.remove('paused');
+            if (video.dataset.efTempMuted !== '1') {
+                video.muted = feedMuted;
+            }
             if (!document.getElementById('ef-speed-pill')?.classList.contains('show')) {
                 video.playbackRate = config.playbackRate;
             }
@@ -6085,8 +6423,20 @@
             isSeeking = false;
         });
 
+        const moreBtn = slide.querySelector('.ef-btn-more');
+        const moreMenu = slide.querySelector('.ef-side-more-menu');
+        moreBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const willOpen = !moreMenu.classList.contains('open');
+            closeAllSideMoreMenus(willOpen ? moreMenu : null);
+            moreMenu.classList.toggle('open', willOpen);
+            moreBtn.classList.toggle('open', willOpen);
+        });
+        moreMenu.addEventListener('click', (e) => e.stopPropagation());
+
         slide.querySelector('.ef-btn-fav').addEventListener('click', (e) => {
             e.stopPropagation();
+            closeAllSideMoreMenus();
             openCategoryPicker(item);
         });
         slide.querySelector('.ef-btn-skip-album').addEventListener('click', (e) => {
@@ -6095,6 +6445,7 @@
         });
         slide.querySelector('.ef-btn-block-author').addEventListener('click', (e) => {
             e.stopPropagation();
+            closeAllSideMoreMenus();
             blockAuthor(cleanAuthor);
         });
         slide.querySelector('.ef-btn-speed').addEventListener('click', (e) => {
@@ -6142,6 +6493,8 @@
         clearTimeout(feedScrollSettleTimer);
         feedProgrammaticScrolling = false;
         pendingSkipAlbumUrl = null;
+        closeAllSideMoreMenus();
+        hideUnmuteHint();
         pauseAllFeedVideos();
 
         slideElements.forEach((el) => {
@@ -6208,6 +6561,10 @@
 
     function activateSlide(index) {
         activeSlideIndex = index;
+        const myToken = ++playAttemptToken;
+        closeAllSideMoreMenus();
+        hideUnmuteHint();
+
         if (feedMode === 'explore') exploreLastIndex = index;
         else if (feedMode === 'favorites') favoritesLastIndex = index;
 
@@ -6227,6 +6584,7 @@
                 }
             } else if (dist > 3 && video.getAttribute('src')) {
                 video.pause();
+                delete video.dataset.efTempMuted;
                 video.removeAttribute('src');
                 video.load();
             }
@@ -6240,15 +6598,22 @@
         if (currentSlide) {
             const video = currentSlide.querySelector('video');
             if (video) {
+                delete video.dataset.efTempMuted;
                 video.muted = feedMuted;
                 video.playbackRate = config.playbackRate;
                 const playPromise = video.play();
                 if (playPromise && typeof playPromise.catch === 'function') {
-                    playPromise.catch(() => {
-                        feedMuted = true;
-                        video.muted = true;
-                        syncFeedActionButtons();
-                        video.play().catch(() => {});
+                    playPromise.catch((err) => {
+                        // 忽略過期滑動或切換造成的 AbortError，絕不再自動把全域 feedMuted 改為靜音
+                        if (myToken !== playAttemptToken || !feedOpen || index !== activeSlideIndex) return;
+                        if (err && err.name === 'AbortError') return;
+
+                        if (err && err.name === 'NotAllowedError' && !feedMuted) {
+                            video.dataset.efTempMuted = '1';
+                            video.muted = true;
+                            showUnmuteHint();
+                            video.play().catch(() => {});
+                        }
                     });
                 }
             }
@@ -6273,6 +6638,8 @@
         const video = slide?.querySelector('video');
         if (!video) return;
         if (video.paused) {
+            delete video.dataset.efTempMuted;
+            hideUnmuteHint();
             video.muted = feedMuted;
             video.playbackRate = config.playbackRate;
             video.play().catch(() => {});
@@ -6317,10 +6684,25 @@
     }
 
     function toggleFeedMute() {
-        feedMuted = !feedMuted;
         const currentVideo = slideElements[activeSlideIndex]?.querySelector('video');
-        if (currentVideo) currentVideo.muted = feedMuted;
+        if (!feedMuted && currentVideo?.dataset.efTempMuted === '1') {
+            // 若目前是瀏覽器暫時靜音狀態，按聲音鍵直接恢復有聲而非轉成全域靜音
+            delete currentVideo.dataset.efTempMuted;
+            currentVideo.muted = false;
+            hideUnmuteHint();
+            syncFeedActionButtons();
+            showToast('🔊 已恢復聲音');
+            return;
+        }
+
+        feedMuted = !feedMuted;
+        hideUnmuteHint();
+        if (currentVideo) {
+            delete currentVideo.dataset.efTempMuted;
+            currentVideo.muted = feedMuted;
+        }
         syncFeedActionButtons();
+        showToast(feedMuted ? '🔇 已切換靜音' : '🔊 已開啟聲音');
     }
 
     function toggleFeedAutoNext() {
@@ -6362,20 +6744,31 @@
         document.querySelectorAll('.ef-lbl-fit').forEach((l) => (l.textContent = config.feedCoverMode ? '滿版' : '完整'));
     }
 
+    function getCurrentClockString() {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const ss = String(now.getSeconds()).padStart(2, '0');
+        return feedClockShowSeconds ? `${hh}:${mm}:${ss}` : `${hh}:${mm}`;
+    }
+
     function updateFeedCounter() {
         const el = document.getElementById('ef-feed-counter');
         if (!el) return;
         const total = getActiveFeedList().length;
         const cur = total > 0 ? Math.min(activeSlideIndex + 1, total) : 0;
+        const clockStr = getCurrentClockString();
         if (feedMode === 'author') {
             const scanning = authorActiveScans + authorScanQueue.length;
-            el.textContent = scanning > 0 ? `${cur} / ${total} · 掃描中(${scanning})` : `${cur} / ${total}`;
+            el.textContent = scanning > 0
+                ? `${cur} / ${total} · 掃描中(${scanning}) · ${clockStr}`
+                : `${cur} / ${total} · ${clockStr}`;
             return;
         }
         const scanning = activeScans + scanQueue.length;
         el.textContent = (feedMode === 'explore' && scanning > 0)
-            ? `${cur} / ${total} · 掃描中(${scanning})`
-            : `${cur} / ${total}`;
+            ? `${cur} / ${total} · 掃描中(${scanning}) · ${clockStr}`
+            : `${cur} / ${total} · ${clockStr}`;
         scheduleRefreshGridDrawer();
     }
 
@@ -6467,11 +6860,14 @@
 
     function closeFeedMode() {
         clearTimeout(feedScrollSettleTimer);
+        playAttemptToken++;
         feedIsTouching = false;
         feedProgrammaticScrolling = false;
         stopFeedClock();
         closeGridDrawer();
         closeCategoryPicker();
+        closeAllSideMoreMenus();
+        hideUnmuteHint();
         feedOpen = false;
         pendingSkipAlbumUrl = null;
         pauseAllFeedVideos();
@@ -6811,128 +7207,21 @@
         }, 250);
     }
 
-    // ==================== 14.6 抖音模式即時現實時間＆全螢幕移至右下角 ====================
-    let feedClockStyleInjected = false;
+
+    // ==================== 14.6 抖音模式即時現實時間（整合於第二排計數器） ====================
     let feedClockTimer = null;
     let feedClockShowSeconds = false;
 
-    function findFeedFullscreenBtn(overlay) {
-        const bySelector = overlay.querySelector(
-            '#ef-feed-fullscreen, #ef-feed-fs, #ef-fullscreen-btn, .ef-fs-btn, button[title*="全螢幕"], button[title*="Fullscreen" i]'
-        );
-        if (bySelector) return bySelector;
-        return Array.from(overlay.querySelectorAll('button')).find(
-            (b) => !b.closest('.ef-slide') && /全螢幕|⛶|🖵/i.test((b.textContent || '') + (b.title || ''))
-        ) || null;
-    }
-
-    function ensureFeedClock() {
-        const overlay = document.getElementById('ef-feed-overlay');
-        if (!overlay) return null;
-
-        if (!feedClockStyleInjected) {
-            feedClockStyleInjected = true;
-            injectStyle(`
-                /* 現實時間放在原本全螢幕按鈕的位置 */
-                #ef-feed-clock {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    font-variant-numeric: tabular-nums;
-                    letter-spacing: 0.04em;
-                    font-weight: 700;
-                    white-space: nowrap;
-                    cursor: pointer;
-                    user-select: none;
-                    -webkit-user-select: none;
-                }
-                #ef-feed-clock.ef-clock-fallback {
-                    position: absolute;
-                    top: calc(12px + env(safe-area-inset-top, 0px));
-                    left: 12px;
-                    z-index: 42;
-                    padding: 4px 10px;
-                    border-radius: 999px;
-                    font-size: 12px;
-                    color: #fff;
-                    background: rgba(15, 15, 22, 0.62);
-                    border: 1px solid rgba(255, 255, 255, 0.18);
-                    backdrop-filter: blur(6px);
-                    -webkit-backdrop-filter: blur(6px);
-                }
-                /* 全螢幕按鈕改停靠於右下角（若覺得偏低蓋到進度條，可將 16px 調高為 56px） */
-                #ef-feed-overlay .ef-fs-bottom-right {
-                    position: absolute !important;
-                    right: 12px !important;
-                    bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
-                    top: auto !important;
-                    left: auto !important;
-                    z-index: 43 !important;
-                    margin: 0 !important;
-                    background: rgba(15, 15, 22, 0.65) !important;
-                    border: 1px solid rgba(255, 255, 255, 0.22) !important;
-                    color: #fff !important;
-                    backdrop-filter: blur(6px);
-                    -webkit-backdrop-filter: blur(6px);
-                    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-                }
-            `);
-        }
-
-        let clockEl = document.getElementById('ef-feed-clock');
-        const fsBtn = findFeedFullscreenBtn(overlay);
-
-        if (!clockEl) {
-            clockEl = document.createElement('button');
-            clockEl.type = 'button';
-            clockEl.id = 'ef-feed-clock';
-            clockEl.title = '目前現實時間（點擊切換顯示秒數）';
-            clockEl.addEventListener('click', (e) => {
-                e.stopPropagation();
-                feedClockShowSeconds = !feedClockShowSeconds;
-                updateFeedClockText();
-            });
-
-            if (fsBtn && fsBtn.parentNode) {
-                // 沿用原按鈕外觀，插回全螢幕按鈕原本的位子
-                clockEl.className = fsBtn.className || 'ef-pill-btn';
-                clockEl.classList.remove('ef-fs-bottom-right');
-                fsBtn.parentNode.insertBefore(clockEl, fsBtn);
-            } else {
-                clockEl.className = 'ef-clock-fallback';
-                overlay.appendChild(clockEl);
-            }
-        }
-
-        // 將全螢幕按鈕搬到抖音畫面右下角
-        if (fsBtn && !fsBtn.classList.contains('ef-fs-bottom-right')) {
-            fsBtn.classList.add('ef-fs-bottom-right');
-            overlay.appendChild(fsBtn);
-        }
-
-        return clockEl;
-    }
-
-    function updateFeedClockText() {
-        const clockEl = ensureFeedClock();
-        if (!clockEl) return;
-        const now = new Date();
-        const hh = String(now.getHours()).padStart(2, '0');
-        const mm = String(now.getMinutes()).padStart(2, '0');
-        const ss = String(now.getSeconds()).padStart(2, '0');
-        clockEl.textContent = feedClockShowSeconds ? `${hh}:${mm}:${ss}` : `${hh}:${mm}`;
-    }
-
     function startFeedClock() {
         stopFeedClock();
-        updateFeedClockText();
+        updateFeedCounter();
         feedClockTimer = setInterval(() => {
             if (!feedOpen) {
                 stopFeedClock();
                 return;
             }
             if (!document.hidden) {
-                updateFeedClockText();
+                updateFeedCounter();
             }
         }, 1000);
     }
@@ -6944,7 +7233,23 @@
         }
     }
 
-    // ==================== 15. 全設定一鍵完整備份／還原 + 收藏管理 ====================
+    // ==================== 15. 全設定一鍵完整備份／還原 + 雲端同步 (GitHub / Google) + 收藏管理 ====================
+    function buildFullBackupPayload() {
+        return {
+            app: 'erome-vertical-script',
+            type: 'full-backup',
+            version: '4.3.0',
+            updatedAt: Date.now(),
+            exportedAt: new Date().toISOString(),
+            config: { ...config },
+            favCategories: [...favCategories],
+            favorites: favorites.map((f) => ({ ...f })),
+            blockedAuthors: [...blockedAuthors],
+            blockedKeywords: [...blockedKeywords],
+            customHiddenSelectors: [...customHiddenSelectors],
+        };
+    }
+
     function downloadJsonFile(payload, filename) {
         const jsonStr = JSON.stringify(payload, null, 2);
         const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
@@ -6964,18 +7269,7 @@
     }
 
     function exportFullBackupJson() {
-        const payload = {
-            app: 'erome-vertical-script',
-            type: 'full-backup',
-            version: '4.2.0',
-            exportedAt: new Date().toISOString(),
-            config: { ...config },
-            favCategories,
-            favorites,
-            blockedAuthors,
-            blockedKeywords,
-            customHiddenSelectors,
-        };
+        const payload = buildFullBackupPayload();
         const dateTag = new Date().toISOString().slice(0, 10);
         downloadJsonFile(payload, `erome-full-backup-${dateTag}.json`);
         showToast(
@@ -6991,11 +7285,12 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '4.2.0',
+            version: '4.3.0',
+            updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
-            favCategories,
-            favorites,
+            favCategories: [...favCategories],
+            favorites: favorites.map((f) => ({ ...f })),
         };
         const dateTag = new Date().toISOString().slice(0, 10);
         downloadJsonFile(payload, `erome-favorites-${dateTag}.json`);
@@ -7036,20 +7331,23 @@
         if (overlay) overlay.classList.toggle('cover-mode', !!config.feedCoverMode);
     }
 
-    function importJsonBackupOrFavorites(rawText) {
-        let parsed;
-        try {
-            parsed = JSON.parse(rawText);
-        } catch (_) {
-            showToast('❌ JSON 格式錯誤，請確認檔案內容');
-            return;
+    function importJsonBackupOrFavorites(rawInput, options = {}) {
+        const { replace = false, silent = false } = options;
+        let parsed = rawInput;
+        if (typeof rawInput === 'string') {
+            try {
+                parsed = JSON.parse(rawInput);
+            } catch (_) {
+                if (!silent) showToast('❌ JSON 格式錯誤，請確認檔案內容');
+                return { ok: false };
+            }
         }
 
         const isArrayOnly = Array.isArray(parsed);
         const isObj = parsed && typeof parsed === 'object' && !isArrayOnly;
         if (!isArrayOnly && !isObj) {
-            showToast('❌ 無法辨識的備份檔格式');
-            return;
+            if (!silent) showToast('❌ 無法辨識的備份檔格式');
+            return { ok: false };
         }
 
         let favAdded = 0;
@@ -7058,128 +7356,169 @@
         let ruleAdded = 0;
         let configRestored = false;
 
-        // 1) 還原偏好設定
-        if (isObj && parsed.config && typeof parsed.config === 'object') {
-            const boolKeys = [
-                'blockAds',
-                'hideSuggestedUsers',
-                'onlyVertical',
-                'hidePhotos',
-                'autoNextPage',
-                'deepScan',
-                'panelCollapsed',
-                'feedAutoNext',
-                'feedCoverMode',
-                'cleanCardUi',
-            ];
+        const prevRestoring = isRestoringFromCloud;
+        if (options.fromCloud) isRestoringFromCloud = true;
 
-            boolKeys.forEach((k) => {
-                if (typeof parsed.config[k] === 'boolean') {
-                    config[k] = parsed.config[k];
+        try {
+            // 若為「覆蓋還原」，先清空對應本地清單再重建
+            if (replace) {
+                if (isObj && Array.isArray(parsed.favCategories)) {
+                    favCategories = [];
+                }
+                if (isArrayOnly || (isObj && Array.isArray(parsed.favorites))) {
+                    favorites = [];
+                    favSrcSet.clear();
+                }
+                if (isObj && Array.isArray(parsed.blockedAuthors)) {
+                    blockedAuthors = [];
+                    blockedAuthorLowerSet = new Set();
+                }
+                if (isObj && Array.isArray(parsed.blockedKeywords)) {
+                    blockedKeywords = [];
+                    blockedKeywordLowerList = [];
+                }
+                if (isObj && Array.isArray(parsed.customHiddenSelectors)) {
+                    customHiddenSelectors = [];
+                }
+            }
+
+            // 1) 還原偏好設定
+            if (isObj && parsed.config && typeof parsed.config === 'object') {
+                const boolKeys = [
+                    'blockAds',
+                    'hideSuggestedUsers',
+                    'onlyVertical',
+                    'hidePhotos',
+                    'autoNextPage',
+                    'deepScan',
+                    'panelCollapsed',
+                    'feedAutoNext',
+                    'feedCoverMode',
+                    'cleanCardUi',
+                ];
+
+                boolKeys.forEach((k) => {
+                    if (typeof parsed.config[k] === 'boolean') {
+                        config[k] = parsed.config[k];
+                        configRestored = true;
+                    }
+                });
+                const rate = Number(parsed.config.playbackRate);
+                if (Number.isFinite(rate) && rate >= 0.25 && rate <= 4.0) {
+                    config.playbackRate = rate;
                     configRestored = true;
                 }
-            });
-            const rate = Number(parsed.config.playbackRate);
-            if (Number.isFinite(rate) && rate >= 0.25 && rate <= 4.0) {
-                config.playbackRate = rate;
-                configRestored = true;
+                if (['portrait', 'tall', 'landscape', 'original'].includes(parsed.config.coverShape)) {
+                    config.coverShape = parsed.config.coverShape;
+                    configRestored = true;
+                }
+                const cSize = Number(parsed.config.coverSize);
+                if (cSize === 0 || (Number.isFinite(cSize) && cSize >= 18 && cSize <= 50)) {
+                    config.coverSize = Math.round(cSize);
+                    configRestored = true;
+                }
+                if (configRestored) saveConfig();
             }
-            if (['portrait', 'tall', 'landscape', 'original'].includes(parsed.config.coverShape)) {
-                config.coverShape = parsed.config.coverShape;
-                configRestored = true;
-            }
-            const cSize = Number(parsed.config.coverSize);
-            if (cSize === 0 || (Number.isFinite(cSize) && cSize >= 18 && cSize <= 50)) {
-                config.coverSize = Math.round(cSize);
-                configRestored = true;
-            }
-            if (configRestored) saveConfig();
-        }
 
-        // 1.5) 合併匯入收藏類別
-        if (isObj && Array.isArray(parsed.favCategories)) {
-            for (const rawCat of parsed.favCategories) {
-                const cleanCat = String(rawCat || '').trim().slice(0, 24);
-                if (cleanCat && !favCategories.includes(cleanCat)) {
-                    favCategories.push(cleanCat);
-                    catAdded++;
+            // 1.5) 合併或重建收藏類別
+            if (isObj && Array.isArray(parsed.favCategories)) {
+                for (const rawCat of parsed.favCategories) {
+                    const cleanCat = String(rawCat || '').trim().slice(0, 24);
+                    if (cleanCat && !favCategories.includes(cleanCat)) {
+                        favCategories.push(cleanCat);
+                        catAdded++;
+                    }
                 }
             }
-        }
 
-        // 2) 合併匯入收藏清單（相容舊版僅收藏 JSON 與純陣列）
-        const favList = isArrayOnly ? parsed : (Array.isArray(parsed.favorites) ? parsed.favorites : null);
-        if (favList) {
-            const newlyAdded = [];
-            for (const raw of favList) {
-                if (!raw || typeof raw.src !== 'string' || !/^https?:\/\//i.test(raw.src.trim())) continue;
-                const cleanSrc = raw.src.trim();
-                const cleanCat = typeof raw.category === 'string' ? raw.category.trim().slice(0, 24) : '';
-                if (cleanCat && !favCategories.includes(cleanCat)) {
-                    favCategories.push(cleanCat);
-                    catAdded++;
+            // 2) 合併或重建收藏清單
+            const favList = isArrayOnly ? parsed : (Array.isArray(parsed.favorites) ? parsed.favorites : null);
+            if (favList) {
+                const newlyAdded = [];
+                for (const raw of favList) {
+                    if (!raw || typeof raw.src !== 'string' || !/^https?:\/\//i.test(raw.src.trim())) continue;
+                    const cleanSrc = raw.src.trim();
+                    const cleanCat = typeof raw.category === 'string' ? raw.category.trim().slice(0, 24) : '';
+                    if (cleanCat && !favCategories.includes(cleanCat)) {
+                        favCategories.push(cleanCat);
+                        catAdded++;
+                    }
+                    if (favSrcSet.has(cleanSrc)) {
+                        // 合併模式時若本地無類別而遠端有類別，自動補上類別
+                        if (!replace && cleanCat) {
+                            const localItem = getFavoriteItem(cleanSrc);
+                            if (localItem && !localItem.category) localItem.category = cleanCat;
+                        }
+                        continue;
+                    }
+                    favSrcSet.add(cleanSrc);
+                    const cleanAuthor = typeof raw.author === 'string' ? raw.author.replace(/^@+/, '').trim() : '';
+                    newlyAdded.push({
+                        src: cleanSrc,
+                        poster: typeof raw.poster === 'string' ? raw.poster : '',
+                        title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Erome 影片',
+                        author: cleanAuthor,
+                        authorUrl: typeof raw.authorUrl === 'string' && /^https?:\/\//i.test(raw.authorUrl)
+                            ? raw.authorUrl
+                            : buildAuthorProfileUrl(cleanAuthor),
+                        albumUrl: typeof raw.albumUrl === 'string' && /^https?:\/\//i.test(raw.albumUrl)
+                            ? raw.albumUrl
+                            : 'https://www.erome.com/',
+                        category: cleanCat,
+                        savedAt: Number(raw.savedAt) || Date.now(),
+                    });
+                    favAdded++;
                 }
-                if (favSrcSet.has(cleanSrc)) continue;
-                favSrcSet.add(cleanSrc);
-                const cleanAuthor = typeof raw.author === 'string' ? raw.author.replace(/^@+/, '').trim() : '';
-                newlyAdded.push({
-                    src: cleanSrc,
-                    poster: typeof raw.poster === 'string' ? raw.poster : '',
-                    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Erome 影片',
-                    author: cleanAuthor,
-                    authorUrl: typeof raw.authorUrl === 'string' && /^https?:\/\//i.test(raw.authorUrl)
-                        ? raw.authorUrl
-                        : buildAuthorProfileUrl(cleanAuthor),
-                    albumUrl: typeof raw.albumUrl === 'string' && /^https?:\/\//i.test(raw.albumUrl)
-                        ? raw.albumUrl
-                        : 'https://www.erome.com/',
-                    category: cleanCat,
-                    savedAt: Number(raw.savedAt) || Date.now(),
-                });
-                favAdded++;
-            }
-            if (newlyAdded.length > 0) {
-                favorites = [...newlyAdded, ...favorites];
-                saveFavorites();
-            }
-        }
-        if (catAdded > 0) saveFavCategories();
-
-        // 3) 合併匯入封鎖作者與標題關鍵字
-        if (isObj && Array.isArray(parsed.blockedAuthors)) {
-            for (const raw of parsed.blockedAuthors) {
-                const clean = String(raw || '').replace(/^@+/, '').trim();
-                if (clean && !blockedAuthorLowerSet.has(clean.toLowerCase())) {
-                    blockedAuthors.push(clean);
-                    blockedAuthorLowerSet.add(clean.toLowerCase());
-                    blAdded++;
-                }
-            }
-        }
-        if (isObj && Array.isArray(parsed.blockedKeywords)) {
-            for (const raw of parsed.blockedKeywords) {
-                const clean = String(raw || '').trim();
-                if (clean && !blockedKeywordLowerList.includes(clean.toLowerCase())) {
-                    blockedKeywords.push(clean);
-                    blockedKeywordLowerList.push(clean.toLowerCase());
-                    blAdded++;
+                if (replace) {
+                    favorites = newlyAdded;
+                    saveFavorites();
+                } else if (newlyAdded.length > 0) {
+                    favorites = [...newlyAdded, ...favorites];
+                    saveFavorites();
+                } else if (favList.length > 0) {
+                    saveFavorites();
                 }
             }
-        }
-        if (blAdded > 0) saveBlocklists();
+            if (catAdded > 0 || replace) saveFavCategories();
 
-        // 4) 合併匯入自訂點選隱藏規則
-        if (isObj && Array.isArray(parsed.customHiddenSelectors)) {
-            for (const raw of parsed.customHiddenSelectors) {
-                const sel = String(raw || '').trim();
-                if (!sel || customHiddenSelectors.includes(sel)) continue;
-                try {
-                    document.createDocumentFragment().querySelector(sel);
-                    customHiddenSelectors.push(sel);
-                    ruleAdded++;
-                } catch (_) {}
+            // 3) 合併或重建封鎖作者與標題關鍵字
+            if (isObj && Array.isArray(parsed.blockedAuthors)) {
+                for (const raw of parsed.blockedAuthors) {
+                    const clean = String(raw || '').replace(/^@+/, '').trim();
+                    if (clean && !blockedAuthorLowerSet.has(clean.toLowerCase())) {
+                        blockedAuthors.push(clean);
+                        blockedAuthorLowerSet.add(clean.toLowerCase());
+                        blAdded++;
+                    }
+                }
             }
-            if (ruleAdded > 0) saveCustomHiddenSelectors();
+            if (isObj && Array.isArray(parsed.blockedKeywords)) {
+                for (const raw of parsed.blockedKeywords) {
+                    const clean = String(raw || '').trim();
+                    if (clean && !blockedKeywordLowerList.includes(clean.toLowerCase())) {
+                        blockedKeywords.push(clean);
+                        blockedKeywordLowerList.push(clean.toLowerCase());
+                        blAdded++;
+                    }
+                }
+            }
+            if (blAdded > 0 || replace) saveBlocklists();
+
+            // 4) 合併或重建自訂點選隱藏規則
+            if (isObj && Array.isArray(parsed.customHiddenSelectors)) {
+                for (const raw of parsed.customHiddenSelectors) {
+                    const sel = String(raw || '').trim();
+                    if (!sel || customHiddenSelectors.includes(sel)) continue;
+                    try {
+                        document.createDocumentFragment().querySelector(sel);
+                        customHiddenSelectors.push(sel);
+                        ruleAdded++;
+                    } catch (_) {}
+                }
+                if (ruleAdded > 0 || replace) saveCustomHiddenSelectors();
+            }
+        } finally {
+            isRestoringFromCloud = prevRestoring;
         }
 
         // 5) 即時套用到所有 UI 與過濾邏輯
@@ -7197,20 +7536,27 @@
         if (document.getElementById('ef-fav-modal')?.classList.contains('open')) renderFavManagerList();
         if (document.getElementById('ef-blacklist-modal')?.classList.contains('open')) renderBlacklistModal();
         if (document.getElementById('ef-hidden-rules-modal')?.classList.contains('open')) renderHiddenRulesList();
-        if (feedOpen && feedMode === 'favorites' && (favAdded > 0 || catAdded > 0)) rebuildFeedSlides(0);
+        if (feedOpen && feedMode === 'favorites' && (replace || favAdded > 0 || catAdded > 0)) rebuildFeedSlides(0);
 
         const summaryParts = [];
         if (configRestored) summaryParts.push('設定已套用');
-        if (catAdded > 0) summaryParts.push(`類別 +${catAdded}`);
-        if (favAdded > 0) summaryParts.push(`收藏 +${favAdded}`);
-        if (blAdded > 0) summaryParts.push(`黑名單 +${blAdded}`);
-        if (ruleAdded > 0) summaryParts.push(`隱藏規則 +${ruleAdded}`);
-
-        if (summaryParts.length > 0) {
-            showToast(`✅ 還原完成：${summaryParts.join('、')}`);
+        if (replace) {
+            summaryParts.push(`已覆蓋為 ${favorites.length} 筆收藏、${favCategories.length} 個類別`);
         } else {
-            showToast('ℹ️ 檔案內容皆已存在，無新增項目');
+            if (catAdded > 0) summaryParts.push(`類別 +${catAdded}`);
+            if (favAdded > 0) summaryParts.push(`收藏 +${favAdded}`);
+            if (blAdded > 0) summaryParts.push(`黑名單 +${blAdded}`);
+            if (ruleAdded > 0) summaryParts.push(`隱藏規則 +${ruleAdded}`);
         }
+
+        if (!silent) {
+            if (summaryParts.length > 0) {
+                showToast(`✅ 還原完成：${summaryParts.join('、')}`);
+            } else {
+                showToast('ℹ️ 檔案內容皆已存在，無新增項目');
+            }
+        }
+        return { ok: true, favAdded, catAdded, blAdded, ruleAdded, configRestored };
     }
 
     function triggerJsonImportPicker() {
@@ -7235,6 +7581,655 @@
         input.click();
     }
 
+    // ==================== 15.5 雲端同步引擎（GitHub Gist + Google Drive Apps Script） ====================
+    const GOOGLE_APPS_SCRIPT_TEMPLATE = `// Erome 全能增強 — Google Drive 雲端同步腳本 (Google Apps Script)
+// 1. 若需要簡易密碼保護，請把下方 SECRET_KEY 改成自訂字串（留空代表不設密碼）
+const SECRET_KEY = '';
+const FILE_NAME = 'erome-plus-backup.json';
+
+function jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function getOrCreateFile() {
+  const files = DriveApp.getFilesByName(FILE_NAME);
+  if (files.hasNext()) return files.next();
+  return null;
+}
+
+function doGet(e) {
+  try {
+    const key = (e && e.parameter && e.parameter.key) || '';
+    if (SECRET_KEY && key !== SECRET_KEY) {
+      return jsonOut({ ok: false, error: '金鑰驗證失敗' });
+    }
+    const file = getOrCreateFile();
+    if (!file) {
+      return jsonOut({ ok: true, exists: false, data: null });
+    }
+    const text = file.getBlob().getDataAsString('UTF-8');
+    const data = text ? JSON.parse(text) : null;
+    return jsonOut({ ok: true, exists: !!data, data: data, updatedAt: file.getLastUpdated().getTime() });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err) });
+  }
+}
+
+function doPost(e) {
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (SECRET_KEY && String(body.key || '') !== SECRET_KEY) {
+      return jsonOut({ ok: false, error: '金鑰驗證失敗' });
+    }
+    if (!body.data || typeof body.data !== 'object') {
+      return jsonOut({ ok: false, error: '缺少備份資料' });
+    }
+    const content = JSON.stringify(body.data, null, 2);
+    const file = getOrCreateFile();
+    if (file) {
+      file.setContent(content);
+    } else {
+      DriveApp.createFile(FILE_NAME, content, MimeType.PLAIN_TEXT);
+    }
+    return jsonOut({ ok: true, updatedAt: body.data.updatedAt || Date.now() });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err) });
+  }
+}`;
+
+    function hasCloudCredentials(provider = cloudConfig.activeProvider) {
+        if (provider === 'github') {
+            return !!String(cloudConfig.githubToken || '').trim();
+        }
+        if (provider === 'google') {
+            const url = String(cloudConfig.googleScriptUrl || '').trim();
+            return /^https:\/\/script\.google\.com\/macros\/s\//i.test(url);
+        }
+        return false;
+    }
+
+    function gmRequestJson({ method = 'GET', url, headers = {}, data = null, timeout = 20000 }) {
+        return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                reject(new Error('此腳本管理器未授予 GM_xmlhttpRequest 權限'));
+                return;
+            }
+            GM_xmlhttpRequest({
+                method,
+                url,
+                headers,
+                data,
+                timeout,
+                onload: (res) => {
+                    const text = res.responseText || '';
+                    let json = null;
+                    try {
+                        json = text ? JSON.parse(text) : null;
+                    } catch (_) {}
+                    if (res.status >= 200 && res.status < 300) {
+                        resolve({ status: res.status, json, text });
+                    } else {
+                        const msg = (json && (json.message || json.error)) || `HTTP ${res.status}`;
+                        reject(new Error(msg));
+                    }
+                },
+                onerror: () => reject(new Error('網路連線失敗（請確認 @connect 權限或網址）')),
+                ontimeout: () => reject(new Error('連線逾時，請稍後再試')),
+            });
+        });
+    }
+
+    function getGitHubHeaders(token) {
+        return {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+        };
+    }
+
+    async function githubFindOrValidateGistId(token) {
+        let gistId = String(cloudConfig.githubGistId || '').trim();
+        if (gistId) return gistId;
+
+        const res = await gmRequestJson({
+            method: 'GET',
+            url: 'https://api.github.com/gists?per_page=100',
+            headers: getGitHubHeaders(token),
+        });
+        const list = Array.isArray(res.json) ? res.json : [];
+        const matched = list.find((g) => g && g.files && g.files[CLOUD_BACKUP_FILENAME]);
+        if (matched && matched.id) {
+            cloudConfig.githubGistId = matched.id;
+            saveCloudConfig();
+            syncCloudModalInputs();
+            return matched.id;
+        }
+        return '';
+    }
+
+    async function cloudFetchRemote(provider) {
+        if (provider === 'github') {
+            const token = String(cloudConfig.githubToken || '').trim();
+            if (!token) throw new Error('請先輸入 GitHub Token');
+
+            const gistId = await githubFindOrValidateGistId(token);
+            if (!gistId) return { exists: false, data: null, updatedAt: 0 };
+
+            const res = await gmRequestJson({
+                method: 'GET',
+                url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+                headers: getGitHubHeaders(token),
+            });
+            const fileObj = res.json?.files?.[CLOUD_BACKUP_FILENAME];
+            if (!fileObj) return { exists: false, data: null, updatedAt: 0 };
+
+            let content = fileObj.content || '';
+            if (fileObj.truncated && fileObj.raw_url) {
+                const rawRes = await gmRequestJson({
+                    method: 'GET',
+                    url: fileObj.raw_url,
+                    headers: { Authorization: `Bearer ${token}` },
+                });
+                content = rawRes.text || content;
+            }
+
+            const data = content ? JSON.parse(content) : null;
+            const updatedAt = Number(data?.updatedAt) || (res.json?.updated_at ? Date.parse(res.json.updated_at) : 0) || 0;
+            return { exists: !!data, data, updatedAt };
+        }
+
+        if (provider === 'google') {
+            const baseUrl = String(cloudConfig.googleScriptUrl || '').trim();
+            if (!/^https:\/\/script\.google\.com\/macros\/s\//i.test(baseUrl)) {
+                throw new Error('請輸入正確的 Google Apps Script 網頁應用程式網址');
+            }
+            const u = new URL(baseUrl);
+            u.searchParams.set('action', 'get');
+            if (cloudConfig.googleSecretKey) {
+                u.searchParams.set('key', cloudConfig.googleSecretKey);
+            }
+            const res = await gmRequestJson({
+                method: 'GET',
+                url: u.href,
+                headers: { Accept: 'application/json' },
+            });
+            if (!res.json || res.json.ok === false) {
+                throw new Error(res.json?.error || 'Google 雲端回傳格式異常（請確認部署權限已設為「所有人」）');
+            }
+            const data = res.json.data || null;
+            const updatedAt = Number(data?.updatedAt) || Number(res.json.updatedAt) || 0;
+            return { exists: !!res.json.exists && !!data, data, updatedAt };
+        }
+
+        throw new Error('不支援的雲端服務');
+    }
+
+    async function cloudPushRemote(provider, payload) {
+        if (provider === 'github') {
+            const token = String(cloudConfig.githubToken || '').trim();
+            if (!token) throw new Error('請先輸入 GitHub Token');
+
+            const gistId = await githubFindOrValidateGistId(token);
+            const body = JSON.stringify({
+                description: 'Erome 全能增強 雲端備份檔（請勿公開）',
+                public: false,
+                files: {
+                    [CLOUD_BACKUP_FILENAME]: {
+                        content: JSON.stringify(payload, null, 2),
+                    },
+                },
+            });
+
+            if (gistId) {
+                await gmRequestJson({
+                    method: 'PATCH',
+                    url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+                    headers: getGitHubHeaders(token),
+                    data: body,
+                });
+            } else {
+                const created = await gmRequestJson({
+                    method: 'POST',
+                    url: 'https://api.github.com/gists',
+                    headers: getGitHubHeaders(token),
+                    data: body,
+                });
+                if (created.json?.id) {
+                    cloudConfig.githubGistId = created.json.id;
+                    saveCloudConfig();
+                    syncCloudModalInputs();
+                }
+            }
+            return true;
+        }
+
+        if (provider === 'google') {
+            const baseUrl = String(cloudConfig.googleScriptUrl || '').trim();
+            if (!/^https:\/\/script\.google\.com\/macros\/s\//i.test(baseUrl)) {
+                throw new Error('請輸入正確的 Google Apps Script 網頁應用程式網址');
+            }
+            const res = await gmRequestJson({
+                method: 'POST',
+                url: baseUrl,
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                data: JSON.stringify({
+                    action: 'set',
+                    key: cloudConfig.googleSecretKey || '',
+                    data: payload,
+                }),
+            });
+            if (!res.json || res.json.ok === false) {
+                throw new Error(res.json?.error || 'Google 雲端寫入失敗');
+            }
+            return true;
+        }
+
+        throw new Error('不支援的雲端服務');
+    }
+
+    let cloudBusy = false;
+
+    function formatSyncTime(ts) {
+        if (!ts) return '尚未同步';
+        try {
+            return new Date(ts).toLocaleString();
+        } catch (_) {
+            return String(ts);
+        }
+    }
+
+    function updateCloudStatusUI(customLine = '') {
+        const el = document.getElementById('ef-cloud-status');
+        if (!el) return;
+        const providerName = cloudConfig.lastSyncProvider === 'google'
+            ? 'Google Drive'
+            : (cloudConfig.lastSyncProvider === 'github' ? 'GitHub Gist' : '無');
+        const lines = [
+            `上次同步：${formatSyncTime(cloudConfig.lastSyncAt)}${cloudConfig.lastSyncAt ? ` (${providerName})` : ''}`,
+            `目前本機：收藏 ${favorites.length} 筆｜類別 ${favCategories.length} 個｜黑名單 ${blockedAuthors.length + blockedKeywords.length} 筆`,
+        ];
+        if (customLine) {
+            lines.push(`狀態：${customLine}`);
+        } else if (cloudConfig.lastSyncNote) {
+            lines.push(`紀錄：${cloudConfig.lastSyncNote}`);
+        }
+        el.textContent = lines.join('\n');
+    }
+
+    async function cloudUpload(provider = cloudConfig.activeProvider, { isAuto = false, force = false } = {}) {
+        if (cloudBusy) return false;
+        cloudBusy = true;
+        const pLabel = provider === 'google' ? 'Google Drive' : 'GitHub Gist';
+        updateCloudStatusUI(`⏳ 正在檢查並上傳至 ${pLabel}...`);
+
+        try {
+            // 跨裝置防覆蓋保護：上傳前先檢查遠端版本與數量
+            if (cloudConfig.overwriteProtection && !force) {
+                const remote = await cloudFetchRemote(provider);
+                if (remote.exists && remote.data) {
+                    const remoteFavs = Array.isArray(remote.data.favorites) ? remote.data.favorites.length : 0;
+                    const remoteNewer = remote.updatedAt > (cloudConfig.lastSyncAt || 0) + 2000;
+                    const majorShrink = remoteFavs > 0 && (favorites.length === 0 || favorites.length < Math.floor(remoteFavs * 0.7));
+
+                    if (remoteNewer || majorShrink) {
+                        const reason = majorShrink
+                            ? `雲端有 ${remoteFavs} 筆收藏，但本機僅 ${favorites.length} 筆`
+                            : `雲端有較新備份（${formatSyncTime(remote.updatedAt)}）`;
+
+                        if (isAuto) {
+                            cloudConfig.lastSyncNote = `⚠️ 防覆蓋已暫停自動上傳：${reason}`;
+                            saveCloudConfig();
+                            updateCloudStatusUI(cloudConfig.lastSyncNote);
+                            showToast(`⚠️ ${pLabel} 防覆蓋保護：${reason}，請先至雲端同步還原`);
+                            return false;
+                        }
+
+                        const ok = window.confirm(
+                            `⚠️ 跨裝置防覆蓋提醒（${pLabel}）\n${reason}。\n\n建議先按「合併還原」再上傳。\n確定要直接用本機資料覆蓋雲端嗎？`
+                        );
+                        if (!ok) {
+                            updateCloudStatusUI('已取消上傳');
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            const payload = buildFullBackupPayload();
+            await cloudPushRemote(provider, payload);
+
+            cloudConfig.lastSyncAt = payload.updatedAt;
+            cloudConfig.localUpdatedAt = payload.updatedAt;
+            cloudConfig.lastSyncProvider = provider;
+            cloudConfig.lastSyncNote = `${isAuto ? '自動' : '手動'}上傳成功（收藏 ${favorites.length} 筆）`;
+            saveCloudConfig();
+            updateCloudStatusUI(cloudConfig.lastSyncNote);
+            if (!isAuto) {
+                showToast(`☁️ 已備份至 ${pLabel}（收藏 ${favorites.length} 筆）`);
+            }
+            return true;
+        } catch (err) {
+            const msg = `上傳失敗：${err?.message || err}`;
+            cloudConfig.lastSyncNote = msg;
+            saveCloudConfig();
+            updateCloudStatusUI(`❌ ${msg}`);
+            if (!isAuto) showToast(`❌ ${pLabel} ${msg}`);
+            return false;
+        } finally {
+            cloudBusy = false;
+        }
+    }
+
+    async function cloudDownload(provider = cloudConfig.activeProvider, { replace = false } = {}) {
+        if (cloudBusy) return false;
+        const pLabel = provider === 'google' ? 'Google Drive' : 'GitHub Gist';
+
+        if (replace) {
+            const ok = window.confirm(
+                `確定要使用 ${pLabel} 的雲端資料「完全覆蓋」本機收藏、類別、黑名單與設定嗎？\n（本機尚未上傳的新項目將被覆蓋）`
+            );
+            if (!ok) return false;
+        }
+
+        cloudBusy = true;
+        updateCloudStatusUI(`⏳ 正在從 ${pLabel} 下載備份...`);
+
+        try {
+            const remote = await cloudFetchRemote(provider);
+            if (!remote.exists || !remote.data) {
+                const msg = `${pLabel} 上尚未找到備份檔`;
+                updateCloudStatusUI(`ℹ️ ${msg}`);
+                showToast(`ℹ️ ${msg}`);
+                return false;
+            }
+
+            const res = importJsonBackupOrFavorites(remote.data, { replace, fromCloud: true, silent: true });
+            if (!res.ok) {
+                throw new Error('雲端資料格式無法解析');
+            }
+
+            const syncTs = Math.max(remote.updatedAt || 0, Date.now());
+            cloudConfig.lastSyncAt = syncTs;
+            cloudConfig.localUpdatedAt = syncTs;
+            cloudConfig.lastSyncProvider = provider;
+            cloudConfig.lastSyncNote = replace
+                ? `覆蓋還原成功（共 ${favorites.length} 筆收藏）`
+                : `合併還原成功（收藏 +${res.favAdded}、類別 +${res.catAdded}）`;
+            saveCloudConfig();
+            updateCloudStatusUI(cloudConfig.lastSyncNote);
+            showToast(`☁️ ${pLabel} ${cloudConfig.lastSyncNote}`);
+            return true;
+        } catch (err) {
+            const msg = `還原失敗：${err?.message || err}`;
+            cloudConfig.lastSyncNote = msg;
+            saveCloudConfig();
+            updateCloudStatusUI(`❌ ${msg}`);
+            showToast(`❌ ${pLabel} ${msg}`);
+            return false;
+        } finally {
+            cloudBusy = false;
+        }
+    }
+
+    function syncCloudModalInputs() {
+        const modal = document.getElementById('ef-cloud-modal');
+        if (!modal) return;
+        const setVal = (sel, v) => {
+            const el = modal.querySelector(sel);
+            if (el) el.value = v || '';
+        };
+        setVal('#ef-cl-gh-token', cloudConfig.githubToken);
+        setVal('#ef-cl-gh-gist', cloudConfig.githubGistId);
+        setVal('#ef-cl-gg-url', cloudConfig.googleScriptUrl);
+        setVal('#ef-cl-gg-key', cloudConfig.googleSecretKey);
+
+        const autoChk = modal.querySelector('#ef-cl-auto-sync');
+        const protectChk = modal.querySelector('#ef-cl-protect');
+        if (autoChk) autoChk.checked = !!cloudConfig.autoSync;
+        if (protectChk) protectChk.checked = !!cloudConfig.overwriteProtection;
+
+        modal.querySelectorAll('.ef-cloud-tab').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.provider === cloudConfig.activeProvider);
+        });
+        modal.querySelectorAll('.ef-cloud-pane').forEach((pane) => {
+            pane.classList.toggle('active', pane.dataset.provider === cloudConfig.activeProvider);
+        });
+        updateCloudStatusUI();
+    }
+
+    function readCloudModalInputsIntoConfig() {
+        const modal = document.getElementById('ef-cloud-modal');
+        if (!modal) return;
+        cloudConfig.githubToken = (modal.querySelector('#ef-cl-gh-token')?.value || '').trim();
+        cloudConfig.githubGistId = (modal.querySelector('#ef-cl-gh-gist')?.value || '').trim();
+        cloudConfig.googleScriptUrl = (modal.querySelector('#ef-cl-gg-url')?.value || '').trim();
+        cloudConfig.googleSecretKey = (modal.querySelector('#ef-cl-gg-key')?.value || '').trim();
+        cloudConfig.autoSync = !!modal.querySelector('#ef-cl-auto-sync')?.checked;
+        cloudConfig.overwriteProtection = !!modal.querySelector('#ef-cl-protect')?.checked;
+        saveCloudConfig();
+    }
+
+    function createCloudSyncModal() {
+        if (document.getElementById('ef-cloud-modal') || !document.body) return;
+
+        const modal = document.createElement('div');
+        modal.id = 'ef-cloud-modal';
+        modal.className = 'ef-modal-backdrop';
+        modal.innerHTML = `
+            <div class="ef-modal-card">
+                <div class="ef-modal-head">
+                    <span>☁️ 雲端同步備份（GitHub / Google）</span>
+                    <button id="ef-cl-close" class="ef-small-btn" type="button">✕ 關閉</button>
+                </div>
+                <div class="ef-cloud-tabs">
+                    <button class="ef-cloud-tab" data-provider="github" type="button">🐙 GitHub (Gist)</button>
+                    <button class="ef-cloud-tab" data-provider="google" type="button">☁️ Google (Drive)</button>
+                </div>
+                <div class="ef-modal-body">
+                    <div id="ef-cloud-status" class="ef-cloud-status-box"></div>
+
+                    <div class="ef-cloud-box">
+                        <label class="ef-row">
+                            <span>開啟背景自動備份（變更後 8 秒同步目前分頁雲端）</span>
+                            <input type="checkbox" id="ef-cl-auto-sync">
+                        </label>
+                        <label class="ef-row">
+                            <span>跨裝置防覆蓋保護（防止舊資料或空清單蓋掉雲端）</span>
+                            <input type="checkbox" id="ef-cl-protect">
+                        </label>
+                    </div>
+
+                    <!-- GitHub Gist 分頁 -->
+                    <div class="ef-cloud-pane" data-provider="github">
+                        <div class="ef-cloud-box">
+                            <div class="ef-section-title">🐙 GitHub Personal Access Token（僅需勾選 gist 權限）</div>
+                            <div class="ef-input-row">
+                                <input id="ef-cl-gh-token" class="ef-text-input" type="password" placeholder="貼上 ghp_... 或 github_pat_...">
+                                <button id="ef-cl-gh-eye" class="ef-small-btn" type="button" title="顯示/隱藏">👁️</button>
+                                <a class="ef-small-btn primary" href="https://github.com/settings/tokens/new?scopes=gist&description=EromePlusCloudSync" target="_blank" rel="noopener" style="text-decoration:none;">🔑 取得 Token</a>
+                            </div>
+                            <div class="ef-section-title" style="margin-top:4px;">Gist ID（選填，留空將自動搜尋或建立私密 Gist）</div>
+                            <input id="ef-cl-gh-gist" class="ef-text-input" type="text" placeholder="留空即可自動偵測 erome-plus-backup.json">
+                            <div class="ef-cloud-hint">備份將以「私密 Gist（Secret）」儲存在你自己的 GitHub 帳號，換手機或電腦只要貼上同一組 Token 即可自動找到並還原。</div>
+                            <div class="ef-cloud-actions">
+                                <button id="ef-cl-gh-save" class="ef-small-btn" type="button">💾 儲存設定</button>
+                                <button id="ef-cl-gh-up" class="ef-small-btn primary" type="button">⬆️ 立即上傳</button>
+                                <button id="ef-cl-gh-down-merge" class="ef-small-btn success" type="button">⬇️ 合併還原</button>
+                                <button id="ef-cl-gh-down-replace" class="ef-small-btn danger" type="button">🔄 覆蓋還原</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Google Drive (Apps Script) 分頁 -->
+                    <div class="ef-cloud-pane" data-provider="google">
+                        <div class="ef-cloud-box">
+                            <div class="ef-section-title">☁️ Google Drive 同步網址（Google Apps Script 網頁應用程式）</div>
+                            <input id="ef-cl-gg-url" class="ef-text-input" type="url" placeholder="https://script.google.com/macros/s/.../exec">
+                            <div class="ef-section-title" style="margin-top:4px;">同步金鑰（選填，需與 GAS 內 SECRET_KEY 一致）</div>
+                            <input id="ef-cl-gg-key" class="ef-text-input" type="password" placeholder="若 GAS 未設定 SECRET_KEY 請留空">
+                            <div class="ef-cloud-actions">
+                                <button id="ef-cl-gg-copy-code" class="ef-small-btn" type="button">📋 複製 GAS 部署程式碼</button>
+                                <a class="ef-small-btn" href="https://script.google.com/home/start" target="_blank" rel="noopener" style="text-decoration:none;">🌐 開啟 Apps Script</a>
+                            </div>
+                            <details class="ef-cloud-details">
+                                <summary>📖 3 步驟完成 Google Drive 永久免費同步設定</summary>
+                                <ol>
+                                    <li>點上方「複製 GAS 部署程式碼」與「開啟 Apps Script」，建立新專案並覆蓋貼上程式碼（按 Ctrl+S 儲存）。</li>
+                                    <li>右上角點「部署 → 新增部署作業 → 類型選『網頁應用程式』」，執行身分選「我」，誰可以存取選「所有人」，點部署並授權存取 Google 雲端硬碟。</li>
+                                    <li>複製產生的 <code>.../exec</code> 網址貼回上方欄位即可，備份檔會直接存於你自己的 Google Drive（<code>erome-plus-backup.json</code>），永久免重登。</li>
+                                </ol>
+                            </details>
+                            <div class="ef-cloud-actions">
+                                <button id="ef-cl-gg-save" class="ef-small-btn" type="button">💾 儲存設定</button>
+                                <button id="ef-cl-gg-up" class="ef-small-btn primary" type="button">⬆️ 立即上傳</button>
+                                <button id="ef-cl-gg-down-merge" class="ef-small-btn success" type="button">⬇️ 合併還原</button>
+                                <button id="ef-cl-gg-down-replace" class="ef-small-btn danger" type="button">🔄 覆蓋還原</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeCloudSyncModal();
+        });
+        modal.querySelector('#ef-cl-close').addEventListener('click', closeCloudSyncModal);
+
+        modal.querySelectorAll('.ef-cloud-tab').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                readCloudModalInputsIntoConfig();
+                cloudConfig.activeProvider = btn.dataset.provider === 'google' ? 'google' : 'github';
+                saveCloudConfig();
+                syncCloudModalInputs();
+            });
+        });
+
+        modal.querySelector('#ef-cl-auto-sync').addEventListener('change', () => {
+            readCloudModalInputsIntoConfig();
+            showToast(cloudConfig.autoSync ? '☁️ 已開啟背景自動備份' : '已關閉背景自動備份');
+        });
+        modal.querySelector('#ef-cl-protect').addEventListener('change', () => {
+            readCloudModalInputsIntoConfig();
+            showToast(cloudConfig.overwriteProtection ? '🛡️ 已開啟跨裝置防覆蓋保護' : '已關閉跨裝置防覆蓋保護');
+        });
+
+        const ghTokenInput = modal.querySelector('#ef-cl-gh-token');
+        modal.querySelector('#ef-cl-gh-eye').addEventListener('click', () => {
+            ghTokenInput.type = ghTokenInput.type === 'password' ? 'text' : 'password';
+        });
+
+        modal.querySelector('#ef-cl-gh-save').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            showToast('💾 已儲存 GitHub 雲端設定');
+        });
+        modal.querySelector('#ef-cl-gh-up').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            cloudUpload('github', { isAuto: false, force: false });
+        });
+        modal.querySelector('#ef-cl-gh-down-merge').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            cloudDownload('github', { replace: false });
+        });
+        modal.querySelector('#ef-cl-gh-down-replace').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            cloudDownload('github', { replace: true });
+        });
+
+        modal.querySelector('#ef-cl-gg-copy-code').addEventListener('click', () => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_TEMPLATE).then(
+                    () => showToast('📋 已複製 Google Apps Script 部署程式碼'),
+                    () => fallbackCopyText(GOOGLE_APPS_SCRIPT_TEMPLATE, '📋 已複製 Google Apps Script 部署程式碼')
+                );
+            } else {
+                fallbackCopyText(GOOGLE_APPS_SCRIPT_TEMPLATE, '📋 已複製 Google Apps Script 部署程式碼');
+            }
+        });
+        modal.querySelector('#ef-cl-gg-save').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            showToast('💾 已儲存 Google 雲端設定');
+        });
+        modal.querySelector('#ef-cl-gg-up').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            cloudUpload('google', { isAuto: false, force: false });
+        });
+        modal.querySelector('#ef-cl-gg-down-merge').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            cloudDownload('google', { replace: false });
+        });
+        modal.querySelector('#ef-cl-gg-down-replace').addEventListener('click', () => {
+            readCloudModalInputsIntoConfig();
+            cloudDownload('google', { replace: true });
+        });
+    }
+
+    function openCloudSyncModal() {
+        createCloudSyncModal();
+        const modal = document.getElementById('ef-cloud-modal');
+        const host = getFullscreenElement() || document.body;
+        if (modal && host && modal.parentElement !== host) {
+            host.appendChild(modal);
+        }
+        syncCloudModalInputs();
+        modal?.classList.add('open');
+    }
+
+    function closeCloudSyncModal() {
+        document.getElementById('ef-cloud-modal')?.classList.remove('open');
+    }
+
+    // ==================== 15.6 收藏管理視窗（含搜尋與批次分類） ====================
+    let modalFavSearch = '';
+    let favBatchMode = false;
+    const favBatchSelected = new Set();
+
+    function batchMoveFavoritesCategory(srcs, targetCat) {
+        if (!srcs || srcs.length === 0) return;
+        const cleanCat = String(targetCat || '').trim();
+        if (cleanCat && !favCategories.includes(cleanCat)) {
+            favCategories.push(cleanCat);
+            saveFavCategories();
+        }
+        const srcSet = new Set(srcs);
+        let moved = 0;
+        favorites.forEach((f) => {
+            if (srcSet.has(f.src)) {
+                f.category = cleanCat;
+                moved++;
+            }
+        });
+        if (moved > 0) {
+            saveFavorites();
+            setLastUsedFavCategory(cleanCat);
+            favBatchSelected.clear();
+            syncFavButtons();
+            updateFavCategoryBarUI();
+            renderFavManagerList();
+            if (feedOpen && feedMode === 'favorites') rebuildFeedSlides(0);
+            showToast(`📁 已將 ${moved} 部影片移至「${getFavCategoryDisplayName(cleanCat)}」`);
+        }
+    }
+
+    function batchDeleteFavorites(srcs) {
+        if (!srcs || srcs.length === 0) return;
+        if (!window.confirm(`確定要移除所選的 ${srcs.length} 部收藏影片嗎？`)) return;
+        const removeSet = new Set(srcs);
+        favorites = favorites.filter((f) => !removeSet.has(f.src));
+        removeSet.forEach((s) => favSrcSet.delete(s));
+        favBatchSelected.clear();
+        saveFavorites();
+        syncFavButtons();
+        updateStats();
+        updateModeTabLabels();
+        updateFavCategoryBarUI();
+        renderFavManagerList();
+        if (feedOpen && feedMode === 'favorites') rebuildFeedSlides(0);
+        showToast(`🗑️ 已移除 ${removeSet.size} 部收藏影片`);
+    }
+
     function createFavManagerModal() {
         if (document.getElementById('ef-fav-modal') || !document.body) return;
 
@@ -7249,12 +8244,18 @@
                 </div>
                 <div class="ef-modal-tools">
                     <button id="ef-fav-play-all" class="ef-small-btn primary" type="button">🎬 抖音播放</button>
-                    <button id="ef-fav-export-json" class="ef-small-btn" type="button">💾 匯出收藏</button>
-                    <button id="ef-fav-import-json" class="ef-small-btn" type="button">📥 匯入 JSON</button>
+                    <button id="ef-fav-batch-toggle" class="ef-small-btn" type="button">☑️ 批次分類</button>
+                    <button id="ef-fav-open-cloud" class="ef-small-btn" type="button">☁️ 雲端同步</button>
+                    <button id="ef-fav-export-json" class="ef-small-btn" type="button">💾 匯出</button>
+                    <button id="ef-fav-import-json" class="ef-small-btn" type="button">📥 匯入</button>
                     <button id="ef-fav-copy-links" class="ef-small-btn" type="button">📋 複製連結</button>
                     <button id="ef-fav-clear-all" class="ef-small-btn danger" type="button">🗑️ 清空</button>
                 </div>
                 <div class="ef-modal-cat-section">
+                    <div class="ef-fav-search-row">
+                        <input id="ef-fav-search-input" class="ef-text-input" type="text" placeholder="🔍 搜尋收藏標題、作者或類別...">
+                        <button id="ef-fav-search-clear" class="ef-small-btn" type="button" style="display:none;">✕</button>
+                    </div>
                     <div class="ef-input-row">
                         <input id="ef-fav-new-cat-input" class="ef-text-input" type="text" maxlength="24" placeholder="建立新收藏類別（例如：最愛、日系）...">
                         <button id="ef-fav-new-cat-btn" class="ef-small-btn primary" type="button">＋ 新增類別</button>
@@ -7264,6 +8265,13 @@
                         <button id="ef-fav-cat-rename" class="ef-small-btn" type="button">✏️ 重新命名類別</button>
                         <button id="ef-fav-cat-delete" class="ef-small-btn danger" type="button">🗑️ 刪除類別</button>
                     </div>
+                </div>
+                <div id="ef-fav-batch-bar" class="ef-fav-batch-bar">
+                    <span id="ef-fav-batch-count">已選 0 筆</span>
+                    <button id="ef-fav-batch-select-all" class="ef-small-btn" type="button">全選目前列表</button>
+                    <select id="ef-fav-batch-target" class="ef-select" title="選擇目標類別"></select>
+                    <button id="ef-fav-batch-move" class="ef-small-btn primary" type="button">📁 移至類別</button>
+                    <button id="ef-fav-batch-del" class="ef-small-btn danger" type="button">🗑️ 刪除所選</button>
                 </div>
                 <div id="ef-fav-list" class="ef-modal-body"></div>
             </div>
@@ -7279,8 +8287,62 @@
             closeFavManager();
             openFeedMode('favorites', 0, targetCat);
         });
+        modal.querySelector('#ef-fav-open-cloud').addEventListener('click', () => {
+            closeFavManager();
+            openCloudSyncModal();
+        });
         modal.querySelector('#ef-fav-export-json').addEventListener('click', exportFavoritesJson);
         modal.querySelector('#ef-fav-import-json').addEventListener('click', triggerJsonImportPicker);
+
+        // 搜尋輸入框
+        const searchInput = modal.querySelector('#ef-fav-search-input');
+        const searchClear = modal.querySelector('#ef-fav-search-clear');
+        searchInput.addEventListener('input', () => {
+            modalFavSearch = searchInput.value;
+            searchClear.style.display = modalFavSearch ? 'inline-block' : 'none';
+            renderFavManagerList();
+        });
+        searchClear.addEventListener('click', () => {
+            modalFavSearch = '';
+            searchInput.value = '';
+            searchClear.style.display = 'none';
+            renderFavManagerList();
+        });
+
+        // 批次分類模式開關
+        modal.querySelector('#ef-fav-batch-toggle').addEventListener('click', () => {
+            favBatchMode = !favBatchMode;
+            if (!favBatchMode) favBatchSelected.clear();
+            renderFavManagerList();
+        });
+
+        modal.querySelector('#ef-fav-batch-select-all').addEventListener('click', () => {
+            const filtered = getFilteredFavorites(modalFavCategory, modalFavSearch);
+            const allSelected = filtered.length > 0 && filtered.every((f) => favBatchSelected.has(f.src));
+            if (allSelected) {
+                filtered.forEach((f) => favBatchSelected.delete(f.src));
+            } else {
+                filtered.forEach((f) => favBatchSelected.add(f.src));
+            }
+            renderFavManagerList();
+        });
+
+        modal.querySelector('#ef-fav-batch-move').addEventListener('click', () => {
+            if (favBatchSelected.size === 0) {
+                showToast('請先勾選要分類的影片');
+                return;
+            }
+            const targetCat = modal.querySelector('#ef-fav-batch-target')?.value || '';
+            batchMoveFavoritesCategory(Array.from(favBatchSelected), targetCat);
+        });
+
+        modal.querySelector('#ef-fav-batch-del').addEventListener('click', () => {
+            if (favBatchSelected.size === 0) {
+                showToast('請先勾選要刪除的影片');
+                return;
+            }
+            batchDeleteFavorites(Array.from(favBatchSelected));
+        });
 
         const newCatInput = modal.querySelector('#ef-fav-new-cat-input');
         const addCategoryHandler = () => {
@@ -7311,33 +8373,34 @@
         });
 
         modal.querySelector('#ef-fav-copy-links').addEventListener('click', () => {
-            const list = getFilteredFavorites(modalFavCategory);
+            const list = getFilteredFavorites(modalFavCategory, modalFavSearch);
             if (list.length === 0) {
-                showToast('目前類別沒有收藏影片');
+                showToast('目前列表沒有收藏影片');
                 return;
             }
             const uniqueAlbums = Array.from(new Set(list.map((f) => f.albumUrl).filter(Boolean)));
             const text = uniqueAlbums.join('\n');
+            const msg = `已複製 ${uniqueAlbums.length} 筆相簿連結`;
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(text).then(
-                    () => showToast(`已複製 ${uniqueAlbums.length} 筆相簿連結`),
-                    () => fallbackCopy(text, uniqueAlbums.length)
+                    () => showToast(msg),
+                    () => fallbackCopyText(text, msg)
                 );
             } else {
-                fallbackCopy(text, uniqueAlbums.length);
+                fallbackCopyText(text, msg);
             }
         });
 
         modal.querySelector('#ef-fav-clear-all').addEventListener('click', () => {
-            const list = getFilteredFavorites(modalFavCategory);
+            const list = getFilteredFavorites(modalFavCategory, modalFavSearch);
             if (list.length === 0) return;
             const catName = getFavCategoryDisplayName(modalFavCategory);
-            const msg = modalFavCategory === FAV_CAT_ALL
+            const msg = (modalFavCategory === FAV_CAT_ALL && !modalFavSearch.trim())
                 ? `確定要清空全部 ${favorites.length} 部收藏影片嗎？`
-                : `確定要清空類別「${catName}」內的 ${list.length} 部收藏影片嗎？`;
+                : `確定要清空目前篩選結果中的 ${list.length} 部收藏影片嗎？`;
             if (!window.confirm(msg)) return;
 
-            if (modalFavCategory === FAV_CAT_ALL) {
+            if (modalFavCategory === FAV_CAT_ALL && !modalFavSearch.trim()) {
                 favorites = [];
                 favSrcSet.clear();
             } else {
@@ -7345,6 +8408,7 @@
                 favorites = favorites.filter((f) => !removeSrcs.has(f.src));
                 removeSrcs.forEach((s) => favSrcSet.delete(s));
             }
+            favBatchSelected.clear();
             saveFavorites();
             syncFavButtons();
             updateStats();
@@ -7352,11 +8416,11 @@
             updateFavCategoryBarUI();
             renderFavManagerList();
             if (feedOpen && feedMode === 'favorites') rebuildFeedSlides(0);
-            showToast(modalFavCategory === FAV_CAT_ALL ? '已清空所有收藏' : `已清空「${catName}」的收藏`);
+            showToast(modalFavCategory === FAV_CAT_ALL && !modalFavSearch.trim() ? '已清空所有收藏' : `已清空「${catName}」篩選結果`);
         });
     }
 
-    function fallbackCopy(text, count) {
+    function fallbackCopyText(text, successMsg) {
         const ta = document.createElement('textarea');
         ta.value = text;
         ta.style.position = 'fixed';
@@ -7365,9 +8429,9 @@
         ta.select();
         try {
             document.execCommand('copy');
-            showToast(`已複製 ${count} 筆相簿連結`);
+            showToast(successMsg);
         } catch (_) {
-            showToast('複製失敗，請手動開啟相簿');
+            showToast('複製失敗，請手動複製');
         }
         ta.remove();
     }
@@ -7378,6 +8442,11 @@
         const tabsEl = document.getElementById('ef-fav-cat-tabs');
         const manageRow = document.getElementById('ef-fav-cat-manage-row');
         const playBtn = document.getElementById('ef-fav-play-all');
+        const batchToggleBtn = document.getElementById('ef-fav-batch-toggle');
+        const batchBar = document.getElementById('ef-fav-batch-bar');
+        const batchCountEl = document.getElementById('ef-fav-batch-count');
+        const batchSelectAllBtn = document.getElementById('ef-fav-batch-select-all');
+        const batchTargetSel = document.getElementById('ef-fav-batch-target');
         if (!listEl) return;
 
         if (
@@ -7388,14 +8457,47 @@
             modalFavCategory = FAV_CAT_ALL;
         }
 
-        const filtered = getFilteredFavorites(modalFavCategory);
+        // 清除已不存在的勾選項
+        for (const s of Array.from(favBatchSelected)) {
+            if (!favSrcSet.has(s)) favBatchSelected.delete(s);
+        }
+
+        const filtered = getFilteredFavorites(modalFavCategory, modalFavSearch);
         const catName = getFavCategoryDisplayName(modalFavCategory);
 
-        if (titleEl) titleEl.textContent = `❤️ 我的收藏清單 (${favorites.length})`;
+        if (titleEl) {
+            titleEl.textContent = modalFavSearch.trim()
+                ? `❤️ 收藏清單 (${filtered.length} / ${favorites.length})`
+                : `❤️ 我的收藏清單 (${favorites.length})`;
+        }
         if (playBtn) {
             playBtn.textContent = modalFavCategory === FAV_CAT_ALL
                 ? '🎬 抖音播放'
                 : `🎬 播放「${catName}」`;
+        }
+        if (batchToggleBtn) {
+            batchToggleBtn.classList.toggle('primary', favBatchMode);
+            batchToggleBtn.textContent = favBatchMode ? '✓ 完成批次' : '☑️ 批次分類';
+        }
+        if (batchBar) {
+            batchBar.classList.toggle('open', favBatchMode);
+        }
+        if (batchCountEl) {
+            batchCountEl.textContent = `已選 ${favBatchSelected.size} 筆`;
+        }
+        if (batchSelectAllBtn) {
+            const allSelected = filtered.length > 0 && filtered.every((f) => favBatchSelected.has(f.src));
+            batchSelectAllBtn.textContent = allSelected ? '取消全選' : `全選 (${filtered.length})`;
+        }
+        if (batchTargetSel) {
+            const prevTarget = batchTargetSel.value;
+            batchTargetSel.innerHTML = [
+                `<option value="">📌 未分類</option>`,
+                ...favCategories.map((c) => `<option value="${escapeHtml(c)}">📁 ${escapeHtml(c)}</option>`),
+            ].join('');
+            if (prevTarget && favCategories.includes(prevTarget)) {
+                batchTargetSel.value = prevTarget;
+            }
         }
 
         if (tabsEl) {
@@ -7424,16 +8526,21 @@
         }
 
         if (filtered.length === 0) {
-            listEl.innerHTML = modalFavCategory === FAV_CAT_ALL
-                ? `<div style="text-align:center;color:#9ca3af;padding:36px 12px;">還沒有收藏影片喔！<br>在抖音模式點右側 ❤️ 選擇類別，或點上方「匯入 JSON」還原備份。</div>`
-                : `<div style="text-align:center;color:#9ca3af;padding:36px 12px;">「${escapeHtml(catName)}」目前還沒有收藏影片。</div>`;
+            listEl.innerHTML = modalFavSearch.trim()
+                ? `<div style="text-align:center;color:#9ca3af;padding:36px 12px;">找不到符合「${escapeHtml(modalFavSearch.trim())}」的收藏影片。</div>`
+                : (modalFavCategory === FAV_CAT_ALL
+                    ? `<div style="text-align:center;color:#9ca3af;padding:36px 12px;">還沒有收藏影片喔！<br>在抖音模式點右側 ❤️ 選擇類別，或點上方「雲端同步／匯入」還原備份。</div>`
+                    : `<div style="text-align:center;color:#9ca3af;padding:36px 12px;">「${escapeHtml(catName)}」目前還沒有收藏影片。</div>`);
             return;
         }
 
+        const catFullList = getFilteredFavorites(modalFavCategory);
+
         listEl.innerHTML = '';
-        filtered.forEach((item, idx) => {
+        filtered.forEach((item) => {
+            const selected = favBatchMode && favBatchSelected.has(item.src);
             const row = document.createElement('div');
-            row.className = 'ef-fav-item';
+            row.className = `ef-fav-item${selected ? ' is-selected' : ''}`;
             const dateStr = item.savedAt ? new Date(item.savedAt).toLocaleDateString() : '';
             const catOptionsHtml = [
                 `<option value="" ${!item.category ? 'selected' : ''}>📌 未分類</option>`,
@@ -7443,6 +8550,7 @@
             ].join('');
 
             row.innerHTML = `
+                ${favBatchMode ? `<input class="ef-fav-chk" type="checkbox" ${selected ? 'checked' : ''}>` : ''}
                 <img class="ef-fav-thumb" src="${escapeHtml(item.poster)}" alt="" loading="lazy">
                 <div class="ef-fav-info">
                     <div class="ef-fav-title">${escapeHtml(item.title)}</div>
@@ -7455,11 +8563,28 @@
                 </div>
             `;
 
-            const jumpPlay = () => {
-                const targetCat = modalFavCategory;
-                closeFavManager();
-                openFeedMode('favorites', idx, targetCat);
+            const toggleRowSelection = () => {
+                if (favBatchSelected.has(item.src)) favBatchSelected.delete(item.src);
+                else favBatchSelected.add(item.src);
+                renderFavManagerList();
             };
+
+            const jumpPlay = () => {
+                if (favBatchMode) {
+                    toggleRowSelection();
+                    return;
+                }
+                const targetCat = modalFavCategory;
+                const realIdx = Math.max(0, catFullList.findIndex((f) => f.src === item.src));
+                closeFavManager();
+                openFeedMode('favorites', realIdx, targetCat);
+            };
+
+            const chk = row.querySelector('.ef-fav-chk');
+            if (chk) {
+                chk.addEventListener('click', (e) => e.stopPropagation());
+                chk.addEventListener('change', toggleRowSelection);
+            }
             row.querySelector('.ef-fav-thumb').addEventListener('click', jumpPlay);
             row.querySelector('.ef-fav-title').addEventListener('click', jumpPlay);
             row.querySelector('.ef-fav-meta').addEventListener('click', jumpPlay);
@@ -7471,7 +8596,8 @@
                 saveFavoriteWithCategory(item, e.target.value);
             });
 
-            row.querySelector('.ef-fav-del').addEventListener('click', () => {
+            row.querySelector('.ef-fav-del').addEventListener('click', (e) => {
+                e.stopPropagation();
                 toggleFavorite(item);
             });
             listEl.appendChild(row);
@@ -7493,6 +8619,8 @@
     }
 
     function closeFavManager() {
+        favBatchMode = false;
+        favBatchSelected.clear();
         document.getElementById('ef-fav-modal')?.classList.remove('open');
     }
 
@@ -7580,6 +8708,7 @@
                     <button id="ef-full-backup-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="打包備份所有開關、收藏、黑名單與隱藏規則">💾 完整備份</button>
                     <button id="ef-full-restore-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="匯入備份檔還原設定與資料（亦相容舊版收藏 JSON）">📥 還原備份</button>
                 </div>
+                <button id="ef-open-cloud-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="GitHub Gist / Google Drive 雲端同步與自動備份">☁️ 雲端同步 (GitHub / Google)</button>
                 <label class="ef-row">
                     <span>去除網站廣告</span>
                     <input type="checkbox" id="ef-chk-adblock" ${config.blockAds ? 'checked' : ''}>
@@ -7654,6 +8783,7 @@
         panel.querySelector('#ef-open-hr-btn').addEventListener('click', openHiddenRulesModal);
         panel.querySelector('#ef-full-backup-btn').addEventListener('click', exportFullBackupJson);
         panel.querySelector('#ef-full-restore-btn').addEventListener('click', triggerJsonImportPicker);
+        panel.querySelector('#ef-open-cloud-btn').addEventListener('click', openCloudSyncModal);
 
         panel.querySelector('#ef-chk-adblock').addEventListener('change', (e) => {
             config.blockAds = e.target.checked;
@@ -7766,6 +8896,7 @@
         createFavManagerModal();
         createBlacklistModal();
         createHiddenRulesModal();
+        createCloudSyncModal();
 
         const runProcessor = () => {
             processSuggestedUsers();
