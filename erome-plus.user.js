@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      4.4.1
+// @version      4.4.2
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -12,6 +12,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        unsafeWindow
@@ -626,28 +627,61 @@
     }
 
     let origNativeWindowOpen = null;
+    let origNativeWindowObj = null;
     let allowOurPopupUntil = 0;
 
+    function closeOAuthWindow(winObj) {
+        if (!winObj || !winObj.handle) return;
+        try {
+            if (typeof winObj.handle.close === 'function' && !winObj.handle.closed) {
+                winObj.handle.close();
+            }
+        } catch (_) {}
+    }
+
     function openOAuthWindow(url, name = 'ef_oauth_popup') {
-        allowOurPopupUntil = Date.now() + 4000;
+        allowOurPopupUntil = Date.now() + 5000;
+        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
         const w = 520;
         const h = 680;
         const left = Math.max(0, Math.round((window.screen.width - w) / 2));
         const top = Math.max(0, Math.round((window.screen.height - h) / 2));
-        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-        const features = isMobile
-            ? 'noopener'
-            : `width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`;
-        const openerFn = origNativeWindowOpen || window.open;
-        try {
-            return openerFn.call(window, url, name, features);
-        } catch (_) {
+        const desktopFeatures = `width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+
+        const tryNativeOpen = () => {
+            const targetWin = origNativeWindowObj || window;
+            const openerFn = origNativeWindowOpen || targetWin.open;
+            if (typeof openerFn !== 'function') return null;
             try {
-                return window.open(url, name, features);
-            } catch (__) {
-                return null;
+                // 手機開正常新分頁（絕不可傳 'noopener'，依 HTML 規格傳入 'noopener' 必定回傳 null）
+                return isMobile
+                    ? openerFn.call(targetWin, url, '_blank')
+                    : openerFn.call(targetWin, url, name, desktopFeatures);
+            } catch (_) {
+                try {
+                    return isMobile
+                        ? window.open(url, '_blank')
+                        : window.open(url, name, desktopFeatures);
+                } catch (__) {
+                    return null;
+                }
             }
+        };
+
+        const popup = tryNativeOpen();
+        if (popup) {
+            return { opened: true, handle: popup, via: 'window.open' };
         }
+
+        // 若瀏覽器仍攔截 window.open，改用 Tampermonkey 原生 GM_openInTab（不受彈窗封鎖影響）
+        if (typeof GM_openInTab === 'function') {
+            try {
+                const tab = GM_openInTab(url, { active: true, insert: true, setParent: true });
+                return { opened: true, handle: tab || null, via: 'GM_openInTab' };
+            } catch (_) {}
+        }
+
+        return { opened: false, handle: null, via: 'blocked' };
     }
 
     function installPopupBlocker() {
@@ -657,6 +691,7 @@
             const origOpen = pageWin.open;
             if (typeof origOpen === 'function' && !origOpen.__efWrapped) {
                 origNativeWindowOpen = origOpen;
+                origNativeWindowObj = pageWin;
                 const wrappedOpen = function (url) {
                     if (Date.now() <= allowOurPopupUntil) {
                         return origOpen.apply(this, arguments);
@@ -7457,7 +7492,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '4.4.1',
+            version: '4.4.2',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -7504,7 +7539,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '4.4.1',
+            version: '4.4.2',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -7953,8 +7988,8 @@
             if (hintEl) hintEl.textContent = '已自動複製驗證碼！請在跳出的 GitHub 視窗貼上驗證碼並點「Authorize」同意授權...';
             if (card) card.classList.add('show');
 
-            const popup = openOAuthWindow(verifyUrl, 'ef_github_oauth');
-            if (!popup) {
+            const oauthWin = openOAuthWindow(verifyUrl, 'ef_github_oauth');
+            if (!oauthWin.opened) {
                 showToast('瀏覽器攔截了彈窗，請點下方「開啟 GitHub 授權視窗」');
             } else {
                 showToast(`🐙 已複製驗證碼 ${userCode}，請在 GitHub 視窗貼上並同意授權`);
@@ -7993,7 +8028,7 @@
                         cloudConfig.githubToken = String(body.access_token);
                         cloudConfig.githubGistId = ''; // 重新登入帳號後自動搜尋新帳號的備份 Gist
                         saveCloudConfig();
-                        try { if (popup && !popup.closed) popup.close(); } catch (_) {}
+                        closeOAuthWindow(oauthWin);
 
                         const loginName = await fetchGitHubUserProfile(cloudConfig.githubToken);
                         cloudConfig.lastSyncNote = `已授權登入 GitHub${loginName ? ` (@${loginName})` : ''}`;
@@ -8115,17 +8150,26 @@
             loginBtn.disabled = true;
             loginBtn.textContent = '⏳ 等待選擇 Google 帳戶並授權...';
         }
-        updateCloudStatusUI('⏳ 請在跳出的視窗選擇 Google 帳戶並點「繼續 / 允許」...');
 
-        const popup = openOAuthWindow(authUrl.href, 'ef_google_oauth');
-        if (!popup) {
-            if (loginBtn) {
-                loginBtn.disabled = false;
-                loginBtn.textContent = '🔵 使用 Google 帳號登入並授權';
-            }
-            updateCloudStatusUI('❌ 彈出視窗遭到瀏覽器封鎖，請允許彈出視窗後再點一次登入');
-            showToast('❌ 彈窗被封鎖，請允許此網站開啟彈出視窗');
-            return Promise.resolve(false);
+        const oauthWin = openOAuthWindow(authUrl.href, 'ef_google_oauth');
+
+        // 無論自動開啟是否被擋，都顯示手動開啟連結卡片並持續監聽回呼，確保手機與嚴格瀏覽器皆可完成授權
+        const ggCard = document.getElementById('ef-gg-auth-card');
+        const ggHint = document.getElementById('ef-gg-auth-hint');
+        const ggOpenLink = document.getElementById('ef-gg-auth-open');
+        if (ggOpenLink) ggOpenLink.href = authUrl.href;
+        if (ggHint) {
+            ggHint.textContent = oauthWin.opened
+                ? '已開啟 Google 授權視窗，請選擇帳戶並點「允許」；若沒看到新視窗，可直接點下方按鈕開啟：'
+                : '瀏覽器攔截了自動彈窗，請直接點下方「開啟 Google 授權視窗」完成登入：';
+        }
+        if (ggCard) ggCard.classList.add('show');
+
+        if (oauthWin.opened) {
+            updateCloudStatusUI('⏳ 請在跳出的視窗選擇 Google 帳戶並點「繼續 / 允許」...');
+        } else {
+            updateCloudStatusUI('⚠️ 自動彈窗被瀏覽器攔截，請點擊下方「🔗 開啟 Google 授權視窗」手動繼續');
+            showToast('⚠️ 請點擊下方「開啟 Google 授權視窗」繼續登入');
         }
 
         return new Promise((resolve) => {
@@ -8141,6 +8185,7 @@
                 }
                 clearInterval(pollTimer);
                 clearTimeout(timeoutTimer);
+                document.getElementById('ef-gg-auth-card')?.classList.remove('show');
                 if (loginBtn) {
                     loginBtn.disabled = false;
                     loginBtn.textContent = '🔵 使用 Google 帳號登入並授權';
@@ -8153,7 +8198,7 @@
                 if (finished || !payload || payload.state !== state) return;
                 finished = true;
                 cleanup();
-                try { if (popup && !popup.closed) popup.close(); } catch (_) {}
+                closeOAuthWindow(oauthWin);
 
                 if (payload.ok && payload.accessToken) {
                     cloudConfig.googleAccessToken = String(payload.accessToken);
@@ -8804,6 +8849,14 @@
                                 🔵 使用 Google 帳號登入並授權
                             </button>
 
+                            <div id="ef-gg-auth-card" class="ef-device-code-card">
+                                <div id="ef-gg-auth-hint" style="font-size:12px;color:#ffd1e1;line-height:1.45;"></div>
+                                <div class="ef-cloud-actions" style="justify-content:center;">
+                                    <a id="ef-gg-auth-open" class="ef-small-btn primary" href="#" target="_blank" style="text-decoration:none;">🔗 開啟 Google 授權視窗</a>
+                                    <button id="ef-gg-auth-cancel" class="ef-small-btn danger" type="button">取消</button>
+                                </div>
+                            </div>
+
                             <div id="ef-gg-logged-in-area" style="display:none;flex-direction:column;gap:9px;">
                                 <div id="ef-gg-account-row" class="ef-oauth-account-row">
                                     <span id="ef-gg-account-label">🔵 已授權 Google 帳戶</span>
@@ -8906,6 +8959,13 @@
         // Google 事件
         modal.querySelector('#ef-cl-gg-oauth-btn').addEventListener('click', () => {
             startGoogleOAuthLogin({ promptMode: 'select_account' });
+        });
+        modal.querySelector('#ef-gg-auth-cancel').addEventListener('click', () => {
+            if (googleOAuthCleanup) {
+                googleOAuthCleanup();
+                googleOAuthCleanup = null;
+            }
+            updateCloudStatusUI('已取消 Google 授權');
         });
         modal.querySelector('#ef-cl-gg-switch').addEventListener('click', () => {
             startGoogleOAuthLogin({ promptMode: 'select_account' });
