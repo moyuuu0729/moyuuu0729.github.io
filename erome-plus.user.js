@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      4.4.2
-// @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權雲端同步與抖音滑動播放器
+// @version      4.5.0
+// @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
 // @match        https://*.erome.com/*
-// @match        https://moyuuu0729.github.io/oauth-callback.html*
+// @match        https://*.workers.dev/callback/*
 // @run-at       document-start
 // @grant        GM_addStyle
 // @grant        GM_getValue
@@ -16,10 +16,9 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        unsafeWindow
-// @connect      github.com
+// @connect      workers.dev
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
-// @connect      accounts.google.com
 // @connect      www.googleapis.com
 // @downloadURL  https://moyuuu0729.github.io/erome-plus.user.js
 // @updateURL    https://moyuuu0729.github.io/erome-plus.user.js
@@ -28,71 +27,37 @@
 (function () {
     'use strict';
 
-    // ==================== 0. Google OAuth 回呼頁攔截（獨立執行，不干擾 Erome） ====================
-    const GOOGLE_OAUTH_CALLBACK_KEY = 'ef_google_oauth_callback_v1';
-    const IS_OAUTH_CALLBACK_PAGE =
-        location.hostname === 'moyuuu0729.github.io' &&
-        /\/oauth-callback\.html$/i.test(location.pathname);
+    // ==================== 0. Cloudflare Worker OAuth 回呼橋接（獨立執行，確保手機跨分頁也能回傳） ====================
+    const CLOUD_OAUTH_CALLBACK_KEY = 'ef_cloud_oauth_callback_v2';
+    const IS_EROME_HOST = /(?:^|\.)erome\.com$/i.test(location.hostname);
 
-    if (IS_OAUTH_CALLBACK_PAGE) {
-        const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
-        const searchParams = new URLSearchParams(location.search || '');
-        const accessToken = hashParams.get('access_token') || '';
-        const expiresIn = Number(hashParams.get('expires_in') || 0);
-        const state = hashParams.get('state') || searchParams.get('state') || '';
-        const error = hashParams.get('error') || searchParams.get('error') || '';
-        const errorDesc = hashParams.get('error_description') || searchParams.get('error_description') || '';
+    if (!IS_EROME_HOST) {
+        const isCallbackPath = /^\/callback\/(github|google)\/?$/i.test(location.pathname);
+        if (!isCallbackPath) return;
 
-        const payload = {
-            type: 'ef_google_oauth_callback',
-            ok: !!accessToken && !error,
-            accessToken,
-            expiresAt: accessToken ? Date.now() + Math.max(60, expiresIn || 3600) * 1000 : 0,
-            state,
-            error: error || (accessToken ? '' : '未取得 Google 授權 Token'),
-            errorDesc,
-            ts: Date.now(),
+        const bridgePayload = () => {
+            const el = document.getElementById('ef-oauth-payload');
+            if (!el || el.getAttribute('data-app') !== 'erome-plus') return;
+            try {
+                const payload = JSON.parse(el.textContent || '{}');
+                if (payload && payload.type === 'ef_cloud_oauth_callback') {
+                    GM_setValue(CLOUD_OAUTH_CALLBACK_KEY, payload);
+                    if (window.opener && !window.opener.closed) {
+                        window.opener.postMessage(payload, '*');
+                    }
+                    if (payload.ok) {
+                        setTimeout(() => {
+                            try { window.close(); } catch (_) {}
+                        }, 650);
+                    }
+                }
+            } catch (_) {}
         };
 
-        try {
-            GM_setValue(GOOGLE_OAUTH_CALLBACK_KEY, payload);
-        } catch (_) {}
-        try {
-            if (window.opener && !window.opener.closed) {
-                window.opener.postMessage(payload, '*');
-            }
-        } catch (_) {}
-        try {
-            history.replaceState(null, '', location.pathname);
-        } catch (_) {}
-
-        const renderCallbackResult = () => {
-            if (!document.body) return;
-            document.title = payload.ok ? 'Google 授權成功' : 'Google 授權失敗';
-            document.body.style.cssText =
-                'margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111118;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:center;padding:24px;box-sizing:border-box;';
-            const errMsg = [payload.error, payload.errorDesc].filter(Boolean).join('：');
-            document.body.innerHTML = payload.ok
-                ? `<div style="max-width:360px;padding:24px;border-radius:16px;background:#1a1a24;border:1px solid rgba(235,99,149,.55);box-shadow:0 12px 32px rgba(0,0,0,.55);">
-                       <div style="font-size:40px;margin-bottom:10px;">✅</div>
-                       <div style="font-size:16px;font-weight:700;margin-bottom:8px;">Google 帳戶授權成功</div>
-                       <div style="font-size:13px;color:#9ca3af;line-height:1.5;">此視窗將自動關閉，若瀏覽器未自動關閉請手動切回 Erome 頁面。</div>
-                   </div>`
-                : `<div style="max-width:360px;padding:24px;border-radius:16px;background:#1a1a24;border:1px solid rgba(239,68,68,.55);box-shadow:0 12px 32px rgba(0,0,0,.55);">
-                       <div style="font-size:40px;margin-bottom:10px;">❌</div>
-                       <div style="font-size:16px;font-weight:700;margin-bottom:8px;">Google 授權未完成</div>
-                       <div style="font-size:13px;color:#fca5a5;line-height:1.5;">${errMsg.replace(/</g, '&lt;')}</div>
-                   </div>`;
-        };
         if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', renderCallbackResult, { once: true });
+            document.addEventListener('DOMContentLoaded', bridgePayload, { once: true });
         } else {
-            renderCallbackResult();
-        }
-        if (payload.ok) {
-            setTimeout(() => {
-                try { window.close(); } catch (_) {}
-            }, 650);
+            bridgePayload();
         }
         return;
     }
@@ -112,10 +77,8 @@
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
 
-    // 雲端一鍵授權 OAuth Client ID（腳本作者填入後，所有使用者皆可直接點按鈕跳出帳戶授權）
-    const GITHUB_OAUTH_CLIENT_ID = 'Ov23lic6UNjUdvnIv0n5';
-    const GOOGLE_OAUTH_CLIENT_ID = '455120704503-5js020bp8t2fnocrhh5lmg79r477f66m.apps.googleusercontent.com';
-    const GOOGLE_OAUTH_REDIRECT_URI = 'https://moyuuu0729.github.io/oauth-callback.html';
+    // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
+    const CLOUD_AUTH_BACKEND_URL = 'https://你的worker網址.workers.dev';
 
     // 常見成人廣告聯播網與導流網域特徵
     const AD_URL_PATTERN = /(?:exoclick|exosrv|exdynsrv|realsrv|magsrv|tsyndicate|trafficjunky|trafficfactory|trafficstars|juicyads|popads|popcash|propellerads|adsterra|hilltopads|adspyglass|clickadu|adnium|ero-?advertising|plugrush|doubleclick|googlesyndication|chaturbate|stripchat|bongacams|livejasmin|jerkmate|cam4|myfreecams|flirt4free|camsoda|imlive|xlovecam|streamate|brazzers|pornhub|xvideos|adultfriendfinder|flingster|dirtyroulette|t\.irtyc\.|go\.xlirdr\.|creative\.|syndication\.|trk\.|track\.|click\.|ads\.)/i;
@@ -297,19 +260,17 @@
     }
     applyCustomHiddenStyles();
 
-    // 4) 雲端同步設定（GitHub OAuth Device Flow + Google OAuth 2.0 Drive）
+    // 4) 雲端同步設定（Cloudflare Worker 後端一鍵 OAuth：GitHub Gist + Google Drive appDataFolder）
     const CLOUD_STORAGE_KEY = 'ef_cloud_sync_v1';
     const DEFAULT_CLOUD_CONFIG = {
         activeProvider: 'github', // 'github' | 'google'
         autoSync: false,
         overwriteProtection: true,
-        githubClientId: '',
         githubToken: '',
         githubUser: '',
         githubGistId: '',
-        googleClientId: '',
-        googleRedirectUri: '',
         googleAccessToken: '',
+        googleRefreshToken: '',
         googleTokenExpiresAt: 0,
         googleEmail: '',
         googleFileId: '',
@@ -325,10 +286,10 @@
             const raw = GM_getValue(CLOUD_STORAGE_KEY, {});
             if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
                 const merged = { ...DEFAULT_CLOUD_CONFIG, ...raw };
-                // 從舊版根目錄權限升級至 appDataFolder 時，清除舊 Token 與檔案 ID 避免權限衝突
                 if (raw.googleDriveSpace !== 'appDataFolder') {
-                    const hadOldGoogleState = !!(merged.googleAccessToken || merged.googleFileId);
+                    const hadOldGoogleState = !!(merged.googleAccessToken || merged.googleRefreshToken || merged.googleFileId);
                     merged.googleAccessToken = '';
+                    merged.googleRefreshToken = '';
                     merged.googleTokenExpiresAt = 0;
                     merged.googleFileId = '';
                     merged.googleDriveSpace = 'appDataFolder';
@@ -346,16 +307,8 @@
         GM_setValue(CLOUD_STORAGE_KEY, cloudConfig);
     }
 
-    function getEffectiveGithubClientId() {
-        return String(cloudConfig.githubClientId || GITHUB_OAUTH_CLIENT_ID || '').trim();
-    }
-
-    function getEffectiveGoogleClientId() {
-        return String(cloudConfig.googleClientId || GOOGLE_OAUTH_CLIENT_ID || '').trim();
-    }
-
-    function getEffectiveGoogleRedirectUri() {
-        return String(cloudConfig.googleRedirectUri || GOOGLE_OAUTH_REDIRECT_URI || '').trim();
+    function getCloudBackendBaseUrl() {
+        return String(CLOUD_AUTH_BACKEND_URL || '').trim().replace(/\/+$/, '');
     }
 
     let cloudAutoSyncTimer = null;
@@ -7492,7 +7445,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '4.4.2',
+            version: '4.5.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -7539,7 +7492,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '4.4.2',
+            version: '4.5.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -7835,16 +7788,19 @@
         input.click();
     }
 
-    // ==================== 15.5 雲端同步引擎（GitHub OAuth Device Flow + Google OAuth 2.0 Drive） ====================
-    let ghDevicePollTimer = null;
-    let ghDeviceAuthSession = 0;
-    let googleOAuthCleanup = null;
+    // ==================== 15.5 雲端同步引擎（Cloudflare Worker 後端一鍵 OAuth：GitHub / Google） ====================
+    let activeOAuthCleanup = null;
+    let googleRefreshPromise = null;
 
-    function isGoogleTokenValid() {
+    function isGoogleAccessTokenValid() {
         return !!(
             String(cloudConfig.googleAccessToken || '').trim() &&
             Number(cloudConfig.googleTokenExpiresAt || 0) > Date.now() + 45000
         );
+    }
+
+    function hasGoogleAuthSession() {
+        return isGoogleAccessTokenValid() || !!String(cloudConfig.googleRefreshToken || '').trim();
     }
 
     function hasCloudCredentials(provider = cloudConfig.activeProvider) {
@@ -7852,7 +7808,7 @@
             return !!String(cloudConfig.githubToken || '').trim();
         }
         if (provider === 'google') {
-            return isGoogleTokenValid();
+            return hasGoogleAuthSession();
         }
         return false;
     }
@@ -7893,6 +7849,7 @@
             `HTTP ${res.status}`;
         const err = new Error(msg);
         err.status = res.status;
+        err.body = res.json;
         throw err;
     }
 
@@ -7904,272 +7861,69 @@
         };
     }
 
-    // ---------- GitHub OAuth Device Flow（點擊跳出帳號登入並同意授權） ----------
-    function stopGitHubDeviceFlow() {
-        ghDeviceAuthSession++;
-        clearTimeout(ghDevicePollTimer);
-        ghDevicePollTimer = null;
-        const card = document.getElementById('ef-gh-device-card');
-        if (card) card.classList.remove('show');
-    }
-
-    async function fetchGitHubUserProfile(token) {
-        try {
-            const res = await gmRequestJson({
-                method: 'GET',
-                url: 'https://api.github.com/user',
-                headers: getGitHubHeaders(token),
-            });
-            if (res.json && res.json.login) {
-                cloudConfig.githubUser = String(res.json.login);
-                saveCloudConfig();
-                return cloudConfig.githubUser;
-            }
-        } catch (_) {}
-        return '';
-    }
-
-    async function startGitHubOAuthLogin() {
-        readCloudModalInputsIntoConfig();
-        const clientId = getEffectiveGithubClientId();
-        if (!clientId) {
-            const details = document.getElementById('ef-gh-setup-details');
-            if (details) details.open = true;
-            document.getElementById('ef-cl-gh-client-id')?.focus();
-            showToast('請先填入 GitHub OAuth Client ID（僅需設定一次）');
-            return false;
+    function cancelActiveOAuthLogin(notifyMsg = '') {
+        if (activeOAuthCleanup) {
+            activeOAuthCleanup();
+            activeOAuthCleanup = null;
         }
-
-        stopGitHubDeviceFlow();
-        const sid = ++ghDeviceAuthSession;
-        const loginBtn = document.getElementById('ef-cl-gh-oauth-btn');
-        if (loginBtn) {
-            loginBtn.disabled = true;
-            loginBtn.textContent = '⏳ 正在向 GitHub 請求授權視窗...';
-        }
-        updateCloudStatusUI('⏳ 正在建立 GitHub 授權連線...');
-
-        try {
-            const res = await gmRequestJson({
-                method: 'POST',
-                url: 'https://github.com/login/device/code',
-                headers: {
-                    Accept: 'application/json',
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                },
-                data: `client_id=${encodeURIComponent(clientId)}&scope=gist`,
-            });
-
-            if (sid !== ghDeviceAuthSession) return false;
-            const d = res.json || {};
-            if (!d.device_code || !d.user_code || !d.verification_uri) {
-                throw new Error(d.error_description || d.error || 'GitHub 未回傳裝置授權碼，請確認 OAuth App 已勾選 Enable Device Flow');
-            }
-
-            const verifyUrl = d.verification_uri_complete || d.verification_uri;
-            const userCode = String(d.user_code);
-            let pollIntervalMs = Math.max(5, Number(d.interval) || 5) * 1000;
-            const expiresAt = Date.now() + (Number(d.expires_in) || 900) * 1000;
-
-            // 自動複製驗證碼，讓使用者跳轉過去直接貼上按同意
-            try {
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(userCode).catch(() => {});
-                }
-            } catch (_) {}
-
-            // 顯示授權碼卡片並開啟 GitHub 授權視窗
-            const card = document.getElementById('ef-gh-device-card');
-            const codeEl = document.getElementById('ef-gh-device-code');
-            const openLink = document.getElementById('ef-gh-device-open');
-            const hintEl = document.getElementById('ef-gh-device-hint');
-            if (codeEl) codeEl.textContent = userCode;
-            if (openLink) openLink.href = verifyUrl;
-            if (hintEl) hintEl.textContent = '已自動複製驗證碼！請在跳出的 GitHub 視窗貼上驗證碼並點「Authorize」同意授權...';
-            if (card) card.classList.add('show');
-
-            const oauthWin = openOAuthWindow(verifyUrl, 'ef_github_oauth');
-            if (!oauthWin.opened) {
-                showToast('瀏覽器攔截了彈窗，請點下方「開啟 GitHub 授權視窗」');
-            } else {
-                showToast(`🐙 已複製驗證碼 ${userCode}，請在 GitHub 視窗貼上並同意授權`);
-            }
-            updateCloudStatusUI(`⏳ 等待 GitHub 同意授權（驗證碼：${userCode}）...`);
-
-            const pollOnce = async () => {
-                if (sid !== ghDeviceAuthSession) return;
-                if (Date.now() >= expiresAt) {
-                    stopGitHubDeviceFlow();
-                    updateCloudStatusUI('❌ GitHub 授權碼已逾時，請重新點擊登入');
-                    showToast('❌ GitHub 授權逾時，請再試一次');
-                    syncCloudModalInputs();
-                    return;
-                }
-
-                try {
-                    const pRes = await gmRequestRaw({
-                        method: 'POST',
-                        url: 'https://github.com/login/oauth/access_token',
-                        headers: {
-                            Accept: 'application/json',
-                            'Content-Type': 'application/x-www-form-urlencoded',
-                        },
-                        data:
-                            `client_id=${encodeURIComponent(clientId)}` +
-                            `&device_code=${encodeURIComponent(d.device_code)}` +
-                            `&grant_type=urn:ietf:params:oauth:grant-type:device_code`,
-                    });
-
-                    if (sid !== ghDeviceAuthSession) return;
-                    const body = pRes.json || {};
-
-                    if (body.access_token) {
-                        stopGitHubDeviceFlow();
-                        cloudConfig.githubToken = String(body.access_token);
-                        cloudConfig.githubGistId = ''; // 重新登入帳號後自動搜尋新帳號的備份 Gist
-                        saveCloudConfig();
-                        closeOAuthWindow(oauthWin);
-
-                        const loginName = await fetchGitHubUserProfile(cloudConfig.githubToken);
-                        cloudConfig.lastSyncNote = `已授權登入 GitHub${loginName ? ` (@${loginName})` : ''}`;
-                        saveCloudConfig();
-                        syncCloudModalInputs();
-                        showToast(`✅ GitHub 授權成功${loginName ? `（@${loginName}）` : ''}！`);
-                        return;
-                    }
-
-                    if (body.error === 'authorization_pending') {
-                        ghDevicePollTimer = setTimeout(pollOnce, pollIntervalMs);
-                        return;
-                    }
-                    if (body.error === 'slow_down') {
-                        pollIntervalMs = (Number(body.interval) ? Number(body.interval) * 1000 : pollIntervalMs + 5000);
-                        ghDevicePollTimer = setTimeout(pollOnce, pollIntervalMs);
-                        return;
-                    }
-                    if (body.error === 'access_denied' || body.error === 'expired_token') {
-                        stopGitHubDeviceFlow();
-                        const reason = body.error === 'access_denied' ? '已取消 GitHub 授權' : 'GitHub 授權碼已過期';
-                        updateCloudStatusUI(`❌ ${reason}`);
-                        showToast(`❌ ${reason}`);
-                        syncCloudModalInputs();
-                        return;
-                    }
-
-                    // 其他暫時性錯誤，延後重試
-                    ghDevicePollTimer = setTimeout(pollOnce, pollIntervalMs);
-                } catch (_) {
-                    if (sid === ghDeviceAuthSession) {
-                        ghDevicePollTimer = setTimeout(pollOnce, pollIntervalMs);
-                    }
-                }
-            };
-
-            ghDevicePollTimer = setTimeout(pollOnce, pollIntervalMs);
-            return true;
-        } catch (err) {
-            stopGitHubDeviceFlow();
-            const msg = `GitHub 授權啟動失敗：${err?.message || err}`;
-            updateCloudStatusUI(`❌ ${msg}`);
-            showToast(`❌ ${msg}`);
-            return false;
-        } finally {
-            if (loginBtn) {
-                loginBtn.disabled = false;
-                loginBtn.textContent = '🐙 使用 GitHub 帳號登入並授權';
-            }
+        if (notifyMsg) {
+            updateCloudStatusUI(notifyMsg);
         }
     }
 
-    function logoutGitHub() {
-        stopGitHubDeviceFlow();
-        cloudConfig.githubToken = '';
-        cloudConfig.githubUser = '';
-        cloudConfig.githubGistId = '';
-        saveCloudConfig();
-        syncCloudModalInputs();
-        showToast('已登出 GitHub 帳號');
-    }
+    // ---------- 統一後端一鍵 OAuth 登入（GitHub 與 Google 皆點擊跳出帳戶授權） ----------
+    function startBackendOAuthLogin(provider) {
+        const backendUrl = getCloudBackendBaseUrl();
+        const isGoogle = provider === 'google';
+        const pLabel = isGoogle ? 'Google' : 'GitHub';
 
-    // ---------- Google OAuth 2.0（點擊跳出選擇 Google 帳戶並同意授權） ----------
-    async function fetchGoogleUserEmail(accessToken) {
-        try {
-            const res = await gmRequestJson({
-                method: 'GET',
-                url: 'https://www.googleapis.com/oauth2/v2/userinfo',
-                headers: { Authorization: `Bearer ${accessToken}` },
-            });
-            if (res.json && res.json.email) {
-                cloudConfig.googleEmail = String(res.json.email);
-                saveCloudConfig();
-                return cloudConfig.googleEmail;
-            }
-        } catch (_) {}
-        return '';
-    }
-
-    function startGoogleOAuthLogin({ promptMode = 'select_account' } = {}) {
-        readCloudModalInputsIntoConfig();
-        const clientId = getEffectiveGoogleClientId();
-        const redirectUri = getEffectiveGoogleRedirectUri();
-
-        if (!clientId) {
-            const details = document.getElementById('ef-gg-setup-details');
-            if (details) details.open = true;
-            document.getElementById('ef-cl-gg-client-id')?.focus();
-            showToast('請先填入 Google OAuth Client ID（僅需設定一次）');
+        if (!/^https:\/\//i.test(backendUrl)) {
+            const msg = '請先在腳本開頭填入 CLOUD_AUTH_BACKEND_URL（Cloudflare Worker 網址）';
+            updateCloudStatusUI(`⚠️ ${msg}`);
+            showToast(`⚠️ ${msg}`);
             return Promise.resolve(false);
         }
 
-        if (googleOAuthCleanup) {
-            googleOAuthCleanup();
-            googleOAuthCleanup = null;
-        }
+        cancelActiveOAuthLogin();
 
-        const state = `ef_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-        const scopes = [
-            'https://www.googleapis.com/auth/drive.appdata',
-            'https://www.googleapis.com/auth/userinfo.email',
-        ].join(' ');
+        const state = `ef_${provider}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        const loginUrl = `${backendUrl}/login/${provider}?state=${encodeURIComponent(state)}`;
 
-        const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-        authUrl.searchParams.set('client_id', clientId);
-        authUrl.searchParams.set('redirect_uri', redirectUri);
-        authUrl.searchParams.set('response_type', 'token');
-        authUrl.searchParams.set('scope', scopes);
-        authUrl.searchParams.set('prompt', promptMode);
-        authUrl.searchParams.set('state', state);
-
-        // 先寫入空物件清除舊回呼殘留
+        // 清除上一次回呼暫存
         try {
-            GM_setValue(GOOGLE_OAUTH_CALLBACK_KEY, { ts: 0, state: '' });
+            GM_setValue(CLOUD_OAUTH_CALLBACK_KEY, { ts: 0, state: '' });
         } catch (_) {}
 
-        const loginBtn = document.getElementById('ef-cl-gg-oauth-btn');
+        const btnId = isGoogle ? 'ef-cl-gg-oauth-btn' : 'ef-cl-gh-oauth-btn';
+        const cardId = isGoogle ? 'ef-gg-auth-card' : 'ef-gh-auth-card';
+        const hintId = isGoogle ? 'ef-gg-auth-hint' : 'ef-gh-auth-hint';
+        const openLinkId = isGoogle ? 'ef-gg-auth-open' : 'ef-gh-auth-open';
+        const defaultBtnText = isGoogle ? '🔵 使用 Google 帳號登入並授權' : '🐙 使用 GitHub 帳號登入並授權';
+
+        const loginBtn = document.getElementById(btnId);
         if (loginBtn) {
             loginBtn.disabled = true;
-            loginBtn.textContent = '⏳ 等待選擇 Google 帳戶並授權...';
+            loginBtn.textContent = `⏳ 等待 ${pLabel} 帳戶授權...`;
         }
 
-        const oauthWin = openOAuthWindow(authUrl.href, 'ef_google_oauth');
+        const oauthWin = openOAuthWindow(loginUrl, `ef_${provider}_oauth`);
 
-        // 無論自動開啟是否被擋，都顯示手動開啟連結卡片並持續監聽回呼，確保手機與嚴格瀏覽器皆可完成授權
-        const ggCard = document.getElementById('ef-gg-auth-card');
-        const ggHint = document.getElementById('ef-gg-auth-hint');
-        const ggOpenLink = document.getElementById('ef-gg-auth-open');
-        if (ggOpenLink) ggOpenLink.href = authUrl.href;
-        if (ggHint) {
-            ggHint.textContent = oauthWin.opened
-                ? '已開啟 Google 授權視窗，請選擇帳戶並點「允許」；若沒看到新視窗，可直接點下方按鈕開啟：'
-                : '瀏覽器攔截了自動彈窗，請直接點下方「開啟 Google 授權視窗」完成登入：';
+        const card = document.getElementById(cardId);
+        const hintEl = document.getElementById(hintId);
+        const openLink = document.getElementById(openLinkId);
+        if (openLink) openLink.href = loginUrl;
+        if (hintEl) {
+            hintEl.textContent = oauthWin.opened
+                ? `已開啟 ${pLabel} 授權視窗，請選擇帳戶並按同意；若沒看到視窗可直接點下方按鈕：`
+                : `瀏覽器攔截了自動彈窗，請直接點下方按鈕開啟 ${pLabel} 授權視窗：`;
         }
-        if (ggCard) ggCard.classList.add('show');
+        if (card) card.classList.add('show');
 
         if (oauthWin.opened) {
-            updateCloudStatusUI('⏳ 請在跳出的視窗選擇 Google 帳戶並點「繼續 / 允許」...');
+            updateCloudStatusUI(`⏳ 請在跳出的視窗登入 ${pLabel} 並同意授權...`);
         } else {
-            updateCloudStatusUI('⚠️ 自動彈窗被瀏覽器攔截，請點擊下方「🔗 開啟 Google 授權視窗」手動繼續');
-            showToast('⚠️ 請點擊下方「開啟 Google 授權視窗」繼續登入');
+            updateCloudStatusUI(`⚠️ 自動彈窗被攔截，請點下方「🔗 開啟 ${pLabel} 授權視窗」手動繼續`);
+            showToast(`⚠️ 請點擊下方「開啟 ${pLabel} 授權視窗」繼續登入`);
         }
 
         return new Promise((resolve) => {
@@ -8185,41 +7939,57 @@
                 }
                 clearInterval(pollTimer);
                 clearTimeout(timeoutTimer);
-                document.getElementById('ef-gg-auth-card')?.classList.remove('show');
+                document.getElementById(cardId)?.classList.remove('show');
                 if (loginBtn) {
                     loginBtn.disabled = false;
-                    loginBtn.textContent = '🔵 使用 Google 帳號登入並授權';
+                    loginBtn.textContent = defaultBtnText;
                 }
-                if (googleOAuthCleanup === cleanup) googleOAuthCleanup = null;
+                if (activeOAuthCleanup === cleanup) activeOAuthCleanup = null;
             };
-            googleOAuthCleanup = cleanup;
+            activeOAuthCleanup = cleanup;
 
-            const finishWithPayload = async (payload) => {
-                if (finished || !payload || payload.state !== state) return;
+            const finishWithPayload = (payload) => {
+                if (finished || !payload || payload.type !== 'ef_cloud_oauth_callback') return;
+                if (payload.state !== state || payload.provider !== provider) return;
                 finished = true;
                 cleanup();
                 closeOAuthWindow(oauthWin);
 
                 if (payload.ok && payload.accessToken) {
-                    cloudConfig.googleAccessToken = String(payload.accessToken);
-                    cloudConfig.googleTokenExpiresAt = Number(payload.expiresAt) || (Date.now() + 3500 * 1000);
-                    saveCloudConfig();
-
-                    const prevEmail = cloudConfig.googleEmail;
-                    const email = await fetchGoogleUserEmail(cloudConfig.googleAccessToken);
-                    if (email && prevEmail && email !== prevEmail) {
-                        // 切換了不同 Google 帳戶，清除舊 fileId 讓系統重新尋找新帳戶的備份檔
-                        cloudConfig.googleFileId = '';
+                    if (isGoogle) {
+                        const prevEmail = cloudConfig.googleEmail;
+                        cloudConfig.googleAccessToken = String(payload.accessToken);
+                        cloudConfig.googleTokenExpiresAt = Number(payload.expiresAt) || (Date.now() + 3500 * 1000);
+                        if (payload.refreshToken) {
+                            cloudConfig.googleRefreshToken = String(payload.refreshToken);
+                        }
+                        if (payload.email) {
+                            cloudConfig.googleEmail = String(payload.email);
+                            if (prevEmail && prevEmail !== cloudConfig.googleEmail) {
+                                cloudConfig.googleFileId = '';
+                            }
+                        }
+                        cloudConfig.lastSyncNote = `已授權登入 Google${cloudConfig.googleEmail ? ` (${cloudConfig.googleEmail})` : ''}`;
+                        saveCloudConfig();
+                        syncCloudModalInputs();
+                        showToast(`✅ Google 授權成功${cloudConfig.googleEmail ? `（${cloudConfig.googleEmail}）` : ''}！`);
+                    } else {
+                        const prevUser = cloudConfig.githubUser;
+                        cloudConfig.githubToken = String(payload.accessToken);
+                        cloudConfig.githubUser = String(payload.login || '');
+                        if (prevUser && cloudConfig.githubUser && prevUser !== cloudConfig.githubUser) {
+                            cloudConfig.githubGistId = '';
+                        }
+                        cloudConfig.lastSyncNote = `已授權登入 GitHub${cloudConfig.githubUser ? ` (@${cloudConfig.githubUser})` : ''}`;
+                        saveCloudConfig();
+                        syncCloudModalInputs();
+                        showToast(`✅ GitHub 授權成功${cloudConfig.githubUser ? `（@${cloudConfig.githubUser}）` : ''}！`);
                     }
-                    cloudConfig.lastSyncNote = `已授權登入 Google${email ? ` (${email})` : ''}`;
-                    saveCloudConfig();
-                    syncCloudModalInputs();
-                    showToast(`✅ Google 授權成功${email ? `（${email}）` : ''}！`);
                     resolve(true);
                 } else {
                     const reason = [payload.error, payload.errorDesc].filter(Boolean).join('：') || '未完成授權';
-                    updateCloudStatusUI(`❌ Google 授權失敗：${reason}`);
-                    showToast(`❌ Google 授權失敗：${reason}`);
+                    updateCloudStatusUI(`❌ ${pLabel} 授權失敗：${reason}`);
+                    showToast(`❌ ${pLabel} 授權失敗：${reason}`);
                     syncCloudModalInputs();
                     resolve(false);
                 }
@@ -8227,7 +7997,7 @@
 
             const onWindowMessage = (e) => {
                 const data = e && e.data;
-                if (data && data.type === 'ef_google_oauth_callback') {
+                if (data && data.type === 'ef_cloud_oauth_callback') {
                     finishWithPayload(data);
                 }
             };
@@ -8235,20 +8005,20 @@
 
             if (typeof GM_addValueChangeListener === 'function') {
                 try {
-                    gmListenerId = GM_addValueChangeListener(GOOGLE_OAUTH_CALLBACK_KEY, (_name, _oldVal, newVal) => {
-                        if (newVal && newVal.type === 'ef_google_oauth_callback') {
+                    gmListenerId = GM_addValueChangeListener(CLOUD_OAUTH_CALLBACK_KEY, (_name, _oldVal, newVal) => {
+                        if (newVal && newVal.type === 'ef_cloud_oauth_callback') {
                             finishWithPayload(newVal);
                         }
                     });
                 } catch (_) {}
             }
 
-            // 輪詢備援（相容不支援 GM_addValueChangeListener 的手機腳本管理器）
+            // 輪詢備援（相容手機腳本管理器）
             pollTimer = setInterval(() => {
                 if (finished) return;
                 try {
-                    const saved = GM_getValue(GOOGLE_OAUTH_CALLBACK_KEY, null);
-                    if (saved && saved.type === 'ef_google_oauth_callback' && saved.state === state) {
+                    const saved = GM_getValue(CLOUD_OAUTH_CALLBACK_KEY, null);
+                    if (saved && saved.type === 'ef_cloud_oauth_callback' && saved.state === state) {
                         finishWithPayload(saved);
                     }
                 } catch (_) {}
@@ -8259,19 +8029,80 @@
                 if (finished) return;
                 finished = true;
                 cleanup();
-                updateCloudStatusUI('❌ Google 授權逾時，請重新點擊登入');
-                showToast('❌ Google 授權逾時');
+                updateCloudStatusUI(`❌ ${pLabel} 授權逾時，請重新點擊登入`);
+                showToast(`❌ ${pLabel} 授權逾時`);
                 resolve(false);
             }, 180000);
         });
     }
 
-    function logoutGoogle() {
-        if (googleOAuthCleanup) {
-            googleOAuthCleanup();
-            googleOAuthCleanup = null;
+    // ---------- Google 背景靜默續期（透過 Cloudflare Worker 以 refresh_token 換新 Token） ----------
+    async function refreshGoogleAccessToken() {
+        if (googleRefreshPromise) return googleRefreshPromise;
+
+        const backendUrl = getCloudBackendBaseUrl();
+        const refreshToken = String(cloudConfig.googleRefreshToken || '').trim();
+        if (!/^https:\/\//i.test(backendUrl) || !refreshToken) {
+            return false;
         }
+
+        googleRefreshPromise = (async () => {
+            try {
+                const res = await gmRequestRaw({
+                    method: 'POST',
+                    url: `${backendUrl}/refresh/google`,
+                    headers: {
+                        Accept: 'application/json',
+                        'Content-Type': 'application/json',
+                    },
+                    data: JSON.stringify({ refreshToken }),
+                });
+
+                const data = res.json || {};
+                if (res.status >= 200 && res.status < 300 && data.ok && data.accessToken) {
+                    cloudConfig.googleAccessToken = String(data.accessToken);
+                    cloudConfig.googleTokenExpiresAt = Number(data.expiresAt) || (Date.now() + 3500 * 1000);
+                    if (data.refreshToken) {
+                        cloudConfig.googleRefreshToken = String(data.refreshToken);
+                    }
+                    saveCloudConfig();
+                    syncCloudModalInputs();
+                    return true;
+                }
+
+                if (data.revoked || res.status === 401) {
+                    cloudConfig.googleAccessToken = '';
+                    cloudConfig.googleRefreshToken = '';
+                    cloudConfig.googleTokenExpiresAt = 0;
+                    cloudConfig.lastSyncNote = 'Google 長期授權已失效，請重新點擊登入';
+                    saveCloudConfig();
+                    syncCloudModalInputs();
+                }
+                return false;
+            } catch (_) {
+                return false;
+            } finally {
+                googleRefreshPromise = null;
+            }
+        })();
+
+        return googleRefreshPromise;
+    }
+
+    function logoutGitHub() {
+        cancelActiveOAuthLogin();
+        cloudConfig.githubToken = '';
+        cloudConfig.githubUser = '';
+        cloudConfig.githubGistId = '';
+        saveCloudConfig();
+        syncCloudModalInputs();
+        showToast('已登出 GitHub 帳號');
+    }
+
+    function logoutGoogle() {
+        cancelActiveOAuthLogin();
         cloudConfig.googleAccessToken = '';
+        cloudConfig.googleRefreshToken = '';
         cloudConfig.googleTokenExpiresAt = 0;
         cloudConfig.googleEmail = '';
         cloudConfig.googleFileId = '';
@@ -8280,7 +8111,7 @@
         showToast('已登出 Google 帳號');
     }
 
-    // ---------- GitHub Gist 與 Google Drive API v3 讀寫 ----------
+    // ---------- GitHub Gist 與 Google Drive (appDataFolder) API 讀寫 ----------
     async function githubFindOrValidateGistId(token) {
         let gistId = String(cloudConfig.githubGistId || '').trim();
         if (gistId) return gistId;
@@ -8295,7 +8126,6 @@
         if (matched && matched.id) {
             cloudConfig.githubGistId = matched.id;
             saveCloudConfig();
-            syncCloudModalInputs();
             return matched.id;
         }
         return '';
@@ -8337,7 +8167,20 @@
         return null;
     }
 
-    async function cloudFetchRemote(provider) {
+    async function getValidGoogleAccessToken() {
+        if (isGoogleAccessTokenValid()) {
+            return String(cloudConfig.googleAccessToken).trim();
+        }
+        if (cloudConfig.googleRefreshToken) {
+            const refreshed = await refreshGoogleAccessToken();
+            if (refreshed && isGoogleAccessTokenValid()) {
+                return String(cloudConfig.googleAccessToken).trim();
+            }
+        }
+        throw new Error('Google 授權已失效，請重新點擊登入');
+    }
+
+    async function cloudFetchRemote(provider, _retried = false) {
         if (provider === 'github') {
             const token = String(cloudConfig.githubToken || '').trim();
             if (!token) throw new Error('請先登入 GitHub 帳號');
@@ -8369,10 +8212,7 @@
         }
 
         if (provider === 'google') {
-            const token = String(cloudConfig.googleAccessToken || '').trim();
-            if (!token || !isGoogleTokenValid()) {
-                throw new Error('Google 授權已過期，請重新點擊登入');
-            }
+            const token = await getValidGoogleAccessToken();
             try {
                 const fileMeta = await googleFindBackupFile(token);
                 if (!fileMeta || !fileMeta.id) return { exists: false, data: null, updatedAt: 0 };
@@ -8389,6 +8229,12 @@
                     0;
                 return { exists: !!data, data, updatedAt };
             } catch (err) {
+                if (err.status === 401 && !_retried && cloudConfig.googleRefreshToken) {
+                    cloudConfig.googleAccessToken = '';
+                    cloudConfig.googleTokenExpiresAt = 0;
+                    const refreshed = await refreshGoogleAccessToken();
+                    if (refreshed) return cloudFetchRemote('google', true);
+                }
                 if (err.status === 401) {
                     cloudConfig.googleAccessToken = '';
                     cloudConfig.googleTokenExpiresAt = 0;
@@ -8403,7 +8249,7 @@
         throw new Error('不支援的雲端服務');
     }
 
-    async function cloudPushRemote(provider, payload) {
+    async function cloudPushRemote(provider, payload, _retried = false) {
         if (provider === 'github') {
             const token = String(cloudConfig.githubToken || '').trim();
             if (!token) throw new Error('請先登入 GitHub 帳號');
@@ -8436,17 +8282,13 @@
                 if (created.json?.id) {
                     cloudConfig.githubGistId = created.json.id;
                     saveCloudConfig();
-                    syncCloudModalInputs();
                 }
             }
             return true;
         }
 
         if (provider === 'google') {
-            const token = String(cloudConfig.googleAccessToken || '').trim();
-            if (!token || !isGoogleTokenValid()) {
-                throw new Error('Google 授權已過期，請重新點擊登入');
-            }
+            const token = await getValidGoogleAccessToken();
             const jsonStr = JSON.stringify(payload, null, 2);
 
             try {
@@ -8493,6 +8335,12 @@
                 }
                 return true;
             } catch (err) {
+                if (err.status === 401 && !_retried && cloudConfig.googleRefreshToken) {
+                    cloudConfig.googleAccessToken = '';
+                    cloudConfig.googleTokenExpiresAt = 0;
+                    const refreshed = await refreshGoogleAccessToken();
+                    if (refreshed) return cloudPushRemote('google', payload, true);
+                }
                 if (err.status === 401) {
                     cloudConfig.googleAccessToken = '';
                     cloudConfig.googleTokenExpiresAt = 0;
@@ -8543,15 +8391,18 @@
             return false;
         }
         if (provider === 'google') {
-            if (isGoogleTokenValid()) return true;
+            if (isGoogleAccessTokenValid()) return true;
+            if (cloudConfig.googleRefreshToken) {
+                const ok = await refreshGoogleAccessToken();
+                if (ok) return true;
+            }
             if (isAuto) {
-                cloudConfig.lastSyncNote = 'Google 授權已逾時，請開啟雲端視窗點一下重新授權';
+                cloudConfig.lastSyncNote = 'Google 授權已失效，請開啟雲端視窗重新登入';
                 saveCloudConfig();
                 updateCloudStatusUI(cloudConfig.lastSyncNote);
                 return false;
             }
-            // 手動操作若過期，直接跳出 Google 帳戶選擇視窗重新授權後接續動作
-            return await startGoogleOAuthLogin({ promptMode: 'select_account' });
+            return await startBackendOAuthLogin('google');
         }
         return false;
     }
@@ -8566,7 +8417,6 @@
         updateCloudStatusUI(`⏳ 正在檢查並上傳至 ${pLabel}...`);
 
         try {
-            // 跨裝置防覆蓋保護：上傳前先檢查遠端版本與數量
             if (cloudConfig.overwriteProtection && !force) {
                 const remote = await cloudFetchRemote(provider);
                 if (remote.exists && remote.data) {
@@ -8680,15 +8530,6 @@
         const modal = document.getElementById('ef-cloud-modal');
         if (!modal) return;
 
-        const setVal = (sel, v) => {
-            const el = modal.querySelector(sel);
-            if (el) el.value = v || '';
-        };
-        setVal('#ef-cl-gh-client-id', cloudConfig.githubClientId || GITHUB_OAUTH_CLIENT_ID);
-        setVal('#ef-cl-gh-gist', cloudConfig.githubGistId);
-        setVal('#ef-cl-gg-client-id', cloudConfig.googleClientId || GOOGLE_OAUTH_CLIENT_ID);
-        setVal('#ef-cl-gg-redirect', cloudConfig.googleRedirectUri || GOOGLE_OAUTH_REDIRECT_URI);
-
         const autoChk = modal.querySelector('#ef-cl-auto-sync');
         const protectChk = modal.querySelector('#ef-cl-protect');
         if (autoChk) autoChk.checked = !!cloudConfig.autoSync;
@@ -8701,64 +8542,38 @@
             pane.classList.toggle('active', pane.dataset.provider === cloudConfig.activeProvider);
         });
 
-        // GitHub 登入狀態切換
+        // GitHub 登入狀態
         const ghLoggedIn = !!String(cloudConfig.githubToken || '').trim();
         const ghAuthArea = modal.querySelector('#ef-gh-logged-in-area');
-        const ghLoginArea = modal.querySelector('#ef-gh-logged-out-area');
+        const ghLoginBtn = modal.querySelector('#ef-cl-gh-oauth-btn');
         const ghAcctLabel = modal.querySelector('#ef-gh-account-label');
-        const ghSetupDetails = modal.querySelector('#ef-gh-setup-details');
         if (ghAuthArea) ghAuthArea.style.display = ghLoggedIn ? 'flex' : 'none';
-        if (ghLoginArea) ghLoginArea.style.display = ghLoggedIn ? 'none' : 'flex';
+        if (ghLoginBtn) ghLoginBtn.style.display = ghLoggedIn ? 'none' : 'flex';
         if (ghAcctLabel) {
             ghAcctLabel.textContent = cloudConfig.githubUser
-                ? `🐙 已授權帳號：@${cloudConfig.githubUser}（永久有效）`
-                : '🐙 已授權 GitHub 帳號（永久有效）';
-        }
-        if (ghSetupDetails && !getEffectiveGithubClientId() && !ghLoggedIn) {
-            ghSetupDetails.open = true;
+                ? `🐙 已授權帳號：@${cloudConfig.githubUser}（長期有效）`
+                : '🐙 已授權 GitHub 帳號（長期有效）';
         }
 
-        // Google 登入狀態切換
-        const ggValid = isGoogleTokenValid();
-        const ggHasHistory = !!cloudConfig.googleEmail;
+        // Google 登入狀態
+        const ggSessionActive = hasGoogleAuthSession();
+        const ggHasRefresh = !!String(cloudConfig.googleRefreshToken || '').trim();
         const ggAuthArea = modal.querySelector('#ef-gg-logged-in-area');
         const ggLoginBtn = modal.querySelector('#ef-cl-gg-oauth-btn');
         const ggAcctRow = modal.querySelector('#ef-gg-account-row');
         const ggAcctLabel = modal.querySelector('#ef-gg-account-label');
-        const ggSetupDetails = modal.querySelector('#ef-gg-setup-details');
 
-        if (ggAuthArea) ggAuthArea.style.display = (ggValid || ggHasHistory) ? 'flex' : 'none';
-        if (ggLoginBtn) ggLoginBtn.style.display = ggValid ? 'none' : 'flex';
-        if (ggAcctRow) ggAcctRow.classList.toggle('expired', !ggValid);
-        if (ggAcctLabel) {
-            if (ggValid) {
-                const remainMin = Math.max(1, Math.round((cloudConfig.googleTokenExpiresAt - Date.now()) / 60000));
-                ggAcctLabel.textContent = `🔵 已授權：${cloudConfig.googleEmail || 'Google 帳戶'}（本次有效約 ${remainMin} 分鐘）`;
-            } else if (ggHasHistory) {
-                ggAcctLabel.textContent = `⚠️ ${cloudConfig.googleEmail} 授權已過期（按上傳／還原將自動跳出續期）`;
-            }
-        }
-        if (ggSetupDetails && !getEffectiveGoogleClientId() && !ggValid) {
-            ggSetupDetails.open = true;
+        if (ggAuthArea) ggAuthArea.style.display = ggSessionActive ? 'flex' : 'none';
+        if (ggLoginBtn) ggLoginBtn.style.display = ggSessionActive ? 'none' : 'flex';
+        if (ggAcctRow) ggAcctRow.classList.toggle('expired', !ggSessionActive);
+        if (ggAcctLabel && ggSessionActive) {
+            const labelMail = cloudConfig.googleEmail || 'Google 帳戶';
+            ggAcctLabel.textContent = ggHasRefresh
+                ? `🔵 已授權：${labelMail}（長期有效・自動續期）`
+                : `🔵 已授權：${labelMail}`;
         }
 
         updateCloudStatusUI();
-    }
-
-    function readCloudModalInputsIntoConfig() {
-        const modal = document.getElementById('ef-cloud-modal');
-        if (!modal) return;
-        const ghCid = (modal.querySelector('#ef-cl-gh-client-id')?.value || '').trim();
-        const ggCid = (modal.querySelector('#ef-cl-gg-client-id')?.value || '').trim();
-        const ggRedir = (modal.querySelector('#ef-cl-gg-redirect')?.value || '').trim();
-
-        cloudConfig.githubClientId = ghCid === GITHUB_OAUTH_CLIENT_ID ? '' : ghCid;
-        cloudConfig.githubGistId = (modal.querySelector('#ef-cl-gh-gist')?.value || '').trim();
-        cloudConfig.googleClientId = ggCid === GOOGLE_OAUTH_CLIENT_ID ? '' : ggCid;
-        cloudConfig.googleRedirectUri = ggRedir === GOOGLE_OAUTH_REDIRECT_URI ? '' : ggRedir;
-        cloudConfig.autoSync = !!modal.querySelector('#ef-cl-auto-sync')?.checked;
-        cloudConfig.overwriteProtection = !!modal.querySelector('#ef-cl-protect')?.checked;
-        saveCloudConfig();
     }
 
     function createCloudSyncModal() {
@@ -8791,29 +8606,28 @@
                         </label>
                     </div>
 
-                    <!-- GitHub OAuth Device Flow 分頁 -->
+                    <!-- GitHub OAuth 分頁 -->
                     <div class="ef-cloud-pane" data-provider="github">
                         <div class="ef-cloud-box">
-                            <div id="ef-gh-logged-out-area" style="display:flex;flex-direction:column;gap:8px;">
-                                <button id="ef-cl-gh-oauth-btn" class="ef-oauth-login-btn ef-oauth-btn-github" type="button">
-                                    🐙 使用 GitHub 帳號登入並授權
-                                </button>
-                            </div>
+                            <button id="ef-cl-gh-oauth-btn" class="ef-oauth-login-btn ef-oauth-btn-github" type="button">
+                                🐙 使用 GitHub 帳號登入並授權
+                            </button>
 
-                            <div id="ef-gh-device-card" class="ef-device-code-card">
-                                <div id="ef-gh-device-hint" style="font-size:12px;color:#ffd1e1;"></div>
-                                <div id="ef-gh-device-code" class="ef-device-code-value">----</div>
+                            <div id="ef-gh-auth-card" class="ef-device-code-card">
+                                <div id="ef-gh-auth-hint" style="font-size:12px;color:#ffd1e1;line-height:1.45;"></div>
                                 <div class="ef-cloud-actions" style="justify-content:center;">
-                                    <button id="ef-gh-device-copy" class="ef-small-btn" type="button">📋 複製驗證碼</button>
-                                    <a id="ef-gh-device-open" class="ef-small-btn primary" href="https://github.com/login/device" target="_blank" rel="noopener" style="text-decoration:none;">🔗 開啟 GitHub 授權視窗</a>
-                                    <button id="ef-gh-device-cancel" class="ef-small-btn danger" type="button">取消</button>
+                                    <a id="ef-gh-auth-open" class="ef-small-btn primary" href="#" target="_blank" style="text-decoration:none;">🔗 開啟 GitHub 授權視窗</a>
+                                    <button id="ef-gh-auth-cancel" class="ef-small-btn danger" type="button">取消</button>
                                 </div>
                             </div>
 
                             <div id="ef-gh-logged-in-area" style="display:none;flex-direction:column;gap:9px;">
                                 <div class="ef-oauth-account-row">
                                     <span id="ef-gh-account-label">🐙 已授權 GitHub 帳號</span>
-                                    <button id="ef-cl-gh-logout" class="ef-small-btn danger" type="button">🚪 登出</button>
+                                    <div style="display:flex;gap:6px;">
+                                        <button id="ef-cl-gh-switch" class="ef-small-btn" type="button">🔄 切換帳號</button>
+                                        <button id="ef-cl-gh-logout" class="ef-small-btn danger" type="button">🚪 登出</button>
+                                    </div>
                                 </div>
                                 <div class="ef-cloud-actions">
                                     <button id="ef-cl-gh-up" class="ef-small-btn primary" type="button">⬆️ 立即上傳</button>
@@ -8822,27 +8636,11 @@
                                 </div>
                             </div>
 
-                            <div class="ef-cloud-hint">登入一次即長期有效，備份以「私密 Gist（${CLOUD_BACKUP_FILENAME}）」存在你自己的 GitHub 帳號，適合開啟背景自動備份。</div>
-
-                            <details id="ef-gh-setup-details" class="ef-cloud-details">
-                                <summary>⚙️ GitHub OAuth Client ID 設定（僅腳本作者／初次設定填一次）</summary>
-                                <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;">
-                                    <div class="ef-input-row">
-                                        <input id="ef-cl-gh-client-id" class="ef-text-input" type="text" placeholder="貼上 GitHub OAuth App Client ID（例：Ov23li...）">
-                                        <button id="ef-cl-gh-save" class="ef-small-btn" type="button">💾 儲存</button>
-                                    </div>
-                                    <input id="ef-cl-gh-gist" class="ef-text-input" type="text" placeholder="Gist ID（選填，留空將自動搜尋或建立）">
-                                    <ol>
-                                        <li>前往 <a href="https://github.com/settings/applications/new" target="_blank" rel="noopener" style="color:#f9a8d4;">GitHub New OAuth App</a>，名稱與網址隨意填（例：<code>https://moyuuu0729.github.io</code>）。</li>
-                                        <li>建立後在設定頁下方勾選 <b>Enable Device Flow</b> 並按 Update。</li>
-                                        <li>複製 <b>Client ID</b> 貼到上方儲存（或直接寫進腳本開頭 <code>GITHUB_OAUTH_CLIENT_ID</code>，所有使用者就免填）。</li>
-                                    </ol>
-                                </div>
-                            </details>
+                            <div class="ef-cloud-hint">備份檔（${CLOUD_BACKUP_FILENAME}）以「私密 Gist」儲存在你自己的 GitHub 帳號，登入一次即長期有效，支援背景自動備份。</div>
                         </div>
                     </div>
 
-                    <!-- Google OAuth 2.0 Drive 分頁 -->
+                    <!-- Google OAuth 分頁 -->
                     <div class="ef-cloud-pane" data-provider="google">
                         <div class="ef-cloud-box">
                             <button id="ef-cl-gg-oauth-btn" class="ef-oauth-login-btn ef-oauth-btn-google" type="button">
@@ -8861,7 +8659,7 @@
                                 <div id="ef-gg-account-row" class="ef-oauth-account-row">
                                     <span id="ef-gg-account-label">🔵 已授權 Google 帳戶</span>
                                     <div style="display:flex;gap:6px;">
-                                        <button id="ef-cl-gg-switch" class="ef-small-btn" type="button">🔄 切換／續期</button>
+                                        <button id="ef-cl-gg-switch" class="ef-small-btn" type="button">🔄 切換帳號</button>
                                         <button id="ef-cl-gg-logout" class="ef-small-btn danger" type="button">🚪 登出</button>
                                     </div>
                                 </div>
@@ -8872,23 +8670,7 @@
                                 </div>
                             </div>
 
-                            <div class="ef-cloud-hint">點擊按鈕會跳出 Google 原生「選擇帳戶 → 同意授權」視窗，備份檔（${CLOUD_BACKUP_FILENAME}）存於 Google Drive <b>隱藏專屬空間（appDataFolder）</b>，不會出現在雲端硬碟首頁、搜尋或近期存取中，避免誤刪；單次前端授權有效約 1 小時，過期時點擊同步將自動跳出續期。</div>
-
-                            <details id="ef-gg-setup-details" class="ef-cloud-details">
-                                <summary>⚙️ Google OAuth Client ID 設定（僅腳本作者／初次設定填一次）</summary>
-                                <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;">
-                                    <div class="ef-input-row">
-                                        <input id="ef-cl-gg-client-id" class="ef-text-input" type="text" placeholder="貼上 Google OAuth Client ID（...apps.googleusercontent.com）">
-                                        <button id="ef-cl-gg-save" class="ef-small-btn" type="button">💾 儲存</button>
-                                    </div>
-                                    <input id="ef-cl-gg-redirect" class="ef-text-input" type="url" placeholder="回呼網址（預設：https://moyuuu0729.github.io/oauth-callback.html）">
-                                    <ol>
-                                        <li>前往 <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener" style="color:#f9a8d4;">Google Cloud Console</a> 建立專案並啟用 <b>Google Drive API</b>。</li>
-                                        <li>在「OAuth 同意畫面」選 External（外部），範圍加入 <code>.../auth/drive.appdata</code> 與 <code>userinfo.email</code>，測試使用者加入自己的 Gmail（或發佈應用）。</li>
-                                        <li>在「憑證 → 建立憑證 → OAuth 用戶端 ID」選「網頁應用程式」，「已授權的重新導向 URI」填入上方回呼網址，把產生的 <b>用戶端 ID</b> 貼到上方儲存（或寫進腳本開頭 <code>GOOGLE_OAUTH_CLIENT_ID</code>）。</li>
-                                    </ol>
-                                </div>
-                            </details>
+                            <div class="ef-cloud-hint">備份檔（${CLOUD_BACKUP_FILENAME}）儲存在 Google 雲端硬碟「隱藏專屬空間」，不會出現在硬碟首頁或近期存取中，避免誤刪；登入後支援背景自動續期與自動備份。</div>
                         </div>
                     </div>
                 </div>
@@ -8903,91 +8685,41 @@
 
         modal.querySelectorAll('.ef-cloud-tab').forEach((btn) => {
             btn.addEventListener('click', () => {
-                readCloudModalInputsIntoConfig();
+                cancelActiveOAuthLogin();
                 cloudConfig.activeProvider = btn.dataset.provider === 'google' ? 'google' : 'github';
                 saveCloudConfig();
                 syncCloudModalInputs();
             });
         });
 
-        modal.querySelector('#ef-cl-auto-sync').addEventListener('change', () => {
-            readCloudModalInputsIntoConfig();
+        modal.querySelector('#ef-cl-auto-sync').addEventListener('change', (e) => {
+            cloudConfig.autoSync = !!e.target.checked;
+            saveCloudConfig();
             showToast(cloudConfig.autoSync ? '☁️ 已開啟背景自動備份' : '已關閉背景自動備份');
         });
-        modal.querySelector('#ef-cl-protect').addEventListener('change', () => {
-            readCloudModalInputsIntoConfig();
+        modal.querySelector('#ef-cl-protect').addEventListener('change', (e) => {
+            cloudConfig.overwriteProtection = !!e.target.checked;
+            saveCloudConfig();
             showToast(cloudConfig.overwriteProtection ? '🛡️ 已開啟跨裝置防覆蓋保護' : '已關閉跨裝置防覆蓋保護');
         });
 
         // GitHub 事件
-        modal.querySelector('#ef-cl-gh-oauth-btn').addEventListener('click', startGitHubOAuthLogin);
-        modal.querySelector('#ef-gh-device-copy').addEventListener('click', () => {
-            const code = document.getElementById('ef-gh-device-code')?.textContent || '';
-            if (!code) return;
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(code).then(
-                    () => showToast(`📋 已複製驗證碼 ${code}`),
-                    () => fallbackCopyText(code, `📋 已複製驗證碼 ${code}`)
-                );
-            } else {
-                fallbackCopyText(code, `📋 已複製驗證碼 ${code}`);
-            }
-        });
-        modal.querySelector('#ef-gh-device-cancel').addEventListener('click', () => {
-            stopGitHubDeviceFlow();
-            updateCloudStatusUI('已取消 GitHub 授權');
-        });
+        modal.querySelector('#ef-cl-gh-oauth-btn').addEventListener('click', () => startBackendOAuthLogin('github'));
+        modal.querySelector('#ef-cl-gh-switch').addEventListener('click', () => startBackendOAuthLogin('github'));
+        modal.querySelector('#ef-gh-auth-cancel').addEventListener('click', () => cancelActiveOAuthLogin('已取消 GitHub 授權'));
         modal.querySelector('#ef-cl-gh-logout').addEventListener('click', logoutGitHub);
-        modal.querySelector('#ef-cl-gh-save').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            syncCloudModalInputs();
-            showToast('💾 已儲存 GitHub OAuth 設定');
-        });
-        modal.querySelector('#ef-cl-gh-up').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            cloudUpload('github', { isAuto: false, force: false });
-        });
-        modal.querySelector('#ef-cl-gh-down-merge').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            cloudDownload('github', { replace: false });
-        });
-        modal.querySelector('#ef-cl-gh-down-replace').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            cloudDownload('github', { replace: true });
-        });
+        modal.querySelector('#ef-cl-gh-up').addEventListener('click', () => cloudUpload('github', { isAuto: false, force: false }));
+        modal.querySelector('#ef-cl-gh-down-merge').addEventListener('click', () => cloudDownload('github', { replace: false }));
+        modal.querySelector('#ef-cl-gh-down-replace').addEventListener('click', () => cloudDownload('github', { replace: true }));
 
         // Google 事件
-        modal.querySelector('#ef-cl-gg-oauth-btn').addEventListener('click', () => {
-            startGoogleOAuthLogin({ promptMode: 'select_account' });
-        });
-        modal.querySelector('#ef-gg-auth-cancel').addEventListener('click', () => {
-            if (googleOAuthCleanup) {
-                googleOAuthCleanup();
-                googleOAuthCleanup = null;
-            }
-            updateCloudStatusUI('已取消 Google 授權');
-        });
-        modal.querySelector('#ef-cl-gg-switch').addEventListener('click', () => {
-            startGoogleOAuthLogin({ promptMode: 'select_account' });
-        });
+        modal.querySelector('#ef-cl-gg-oauth-btn').addEventListener('click', () => startBackendOAuthLogin('google'));
+        modal.querySelector('#ef-cl-gg-switch').addEventListener('click', () => startBackendOAuthLogin('google'));
+        modal.querySelector('#ef-gg-auth-cancel').addEventListener('click', () => cancelActiveOAuthLogin('已取消 Google 授權'));
         modal.querySelector('#ef-cl-gg-logout').addEventListener('click', logoutGoogle);
-        modal.querySelector('#ef-cl-gg-save').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            syncCloudModalInputs();
-            showToast('💾 已儲存 Google OAuth 設定');
-        });
-        modal.querySelector('#ef-cl-gg-up').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            cloudUpload('google', { isAuto: false, force: false });
-        });
-        modal.querySelector('#ef-cl-gg-down-merge').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            cloudDownload('google', { replace: false });
-        });
-        modal.querySelector('#ef-cl-gg-down-replace').addEventListener('click', () => {
-            readCloudModalInputsIntoConfig();
-            cloudDownload('google', { replace: true });
-        });
+        modal.querySelector('#ef-cl-gg-up').addEventListener('click', () => cloudUpload('google', { isAuto: false, force: false }));
+        modal.querySelector('#ef-cl-gg-down-merge').addEventListener('click', () => cloudDownload('google', { replace: false }));
+        modal.querySelector('#ef-cl-gg-down-replace').addEventListener('click', () => cloudDownload('google', { replace: true }));
     }
 
     function openCloudSyncModal() {
@@ -9002,7 +8734,7 @@
     }
 
     function closeCloudSyncModal() {
-        stopGitHubDeviceFlow();
+        cancelActiveOAuthLogin();
         document.getElementById('ef-cloud-modal')?.classList.remove('open');
     }
 
