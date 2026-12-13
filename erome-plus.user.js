@@ -2207,6 +2207,39 @@
             color: #f3f4f6;
         }
 
+        /* 保留原按鈕大小與間距，只修正容器寬度並開啟左右滑動 */
+        #ef-feed-overlay {
+            width: 100% !important;
+            max-width: 100% !important;
+        }
+        #ef-feed-topbar {
+            max-width: calc(100% - 20px) !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            -webkit-overflow-scrolling: touch;
+            touch-action: pan-x !important;
+            overscroll-behavior-x: contain;
+            scrollbar-width: none;
+            pointer-events: auto !important;
+            box-sizing: border-box;
+        }
+        #ef-feed-topbar::-webkit-scrollbar {
+            display: none;
+        }
+        #ef-feed-topbar .ef-topbar-group,
+        #ef-feed-topbar .ef-pill-btn,
+        #ef-feed-topbar .ef-mode-tab {
+            flex-shrink: 0;
+        }
+        #ef-fav-cat-bar {
+            max-width: calc(100% - 24px) !important;
+            -webkit-overflow-scrolling: touch;
+            touch-action: pan-x !important;
+            overscroll-behavior-x: contain;
+            pointer-events: auto !important;
+            box-sizing: border-box;
+        }
+
         /* 全域輕提示 Toast */
         #ef-toast {
             position: fixed;
