@@ -78,7 +78,7 @@
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
-    const CLOUD_AUTH_BACKEND_URL = 'https://你的worker網址.workers.dev';
+    const CLOUD_AUTH_BACKEND_URL = 'https://erome-oauth.aaaa79026.workers.dev';
 
     // 常見成人廣告聯播網與導流網域特徵
     const AD_URL_PATTERN = /(?:exoclick|exosrv|exdynsrv|realsrv|magsrv|tsyndicate|trafficjunky|trafficfactory|trafficstars|juicyads|popads|popcash|propellerads|adsterra|hilltopads|adspyglass|clickadu|adnium|ero-?advertising|plugrush|doubleclick|googlesyndication|chaturbate|stripchat|bongacams|livejasmin|jerkmate|cam4|myfreecams|flirt4free|camsoda|imlive|xlovecam|streamate|brazzers|pornhub|xvideos|adultfriendfinder|flingster|dirtyroulette|t\.irtyc\.|go\.xlirdr\.|creative\.|syndication\.|trk\.|track\.|click\.|ads\.)/i;
