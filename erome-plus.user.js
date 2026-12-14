@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      4.6.1
+// @version      5.0.0
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -20,6 +20,9 @@
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
 // @connect      www.googleapis.com
+// @connect      cdn.jsdelivr.net
+// @connect      huggingface.co
+// @connect      *
 // @downloadURL  https://moyuuu0729.github.io/erome-plus.user.js
 // @updateURL    https://moyuuu0729.github.io/erome-plus.user.js
 // ==/UserScript==
@@ -76,6 +79,15 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
+    const SCRIPT_VERSION = '5.0.0';
+    const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
+    const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
+    const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
+    const CHANGELOG_SUMMARY = [
+        '🤖 新增本機 AI 畫面關鍵字偵測（CLIP 模型，免 API Key、不審查）',
+        '🎯 支援中英文關鍵字比對封面與影片縮圖，命中顯示分數標籤',
+        '🔍 支援「只顯示 AI 命中項目」過濾列表與抖音模式影片',
+    ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
     const CLOUD_AUTH_BACKEND_URL = 'https://erome-oauth.aaaa79026.workers.dev';
@@ -100,6 +112,12 @@
         coverShape: 'portrait',
         coverSize: 0, // 0=網站原樣, 18~50=單張寬度占比（自動排 2~4 欄）
         cleanCardUi: true,
+        hideWatched: false,
+        feedSkipWatched: false,
+        minVideoDuration: 0,
+        aiKeywords: '',
+        aiThreshold: 60,
+        aiOnlyMatched: false,
     };
 
     const config = {
@@ -116,6 +134,12 @@
         coverShape: GM_getValue('coverShape', DEFAULT_CONFIG.coverShape),
         coverSize: Number(GM_getValue('coverSize', DEFAULT_CONFIG.coverSize)) || 0,
         cleanCardUi: GM_getValue('cleanCardUi', DEFAULT_CONFIG.cleanCardUi),
+        hideWatched: GM_getValue('hideWatched', DEFAULT_CONFIG.hideWatched),
+        feedSkipWatched: GM_getValue('feedSkipWatched', DEFAULT_CONFIG.feedSkipWatched),
+        minVideoDuration: Number(GM_getValue('minVideoDuration', DEFAULT_CONFIG.minVideoDuration)) || 0,
+        aiKeywords: String(GM_getValue('aiKeywords', DEFAULT_CONFIG.aiKeywords) || ''),
+        aiThreshold: Number(GM_getValue('aiThreshold', DEFAULT_CONFIG.aiThreshold)) || 60,
+        aiOnlyMatched: !!GM_getValue('aiOnlyMatched', DEFAULT_CONFIG.aiOnlyMatched),
     };
 
     let isRestoringFromCloud = false;
@@ -260,6 +284,220 @@
     }
     applyCustomHiddenStyles();
 
+    // 3.5) 「已看過」相簿與影片追蹤（支援列表標記／過濾與抖音模式略過）
+    const WATCHED_ALBUMS_KEY = 'ef_watched_albums_v1';
+    const WATCHED_VIDEOS_KEY = 'ef_watched_videos_v1';
+    let watchedAlbums = loadArrayValue(WATCHED_ALBUMS_KEY).map((s) => String(s || '').trim()).filter(Boolean).slice(0, 1500);
+    let watchedVideos = loadArrayValue(WATCHED_VIDEOS_KEY).map((s) => String(s || '').trim()).filter(Boolean).slice(0, 2000);
+    let watchedAlbumSet = new Set(watchedAlbums);
+    let watchedVideoSet = new Set(watchedVideos);
+
+    function normalizeAlbumKey(albumUrl) {
+        if (!albumUrl) return '';
+        try {
+            return new URL(albumUrl, window.location.origin).pathname.replace(/\/+$/, '');
+        } catch (_) {
+            return String(albumUrl).trim();
+        }
+    }
+
+    function isAlbumWatched(albumUrl) {
+        const key = normalizeAlbumKey(albumUrl);
+        return !!(key && watchedAlbumSet.has(key));
+    }
+
+    function isVideoWatched(src, albumUrl = '') {
+        if (src && watchedVideoSet.has(src)) return true;
+        if (albumUrl && isAlbumWatched(albumUrl)) return true;
+        return false;
+    }
+
+    function saveWatchedData() {
+        GM_setValue(WATCHED_ALBUMS_KEY, watchedAlbums.slice(0, 1500));
+        GM_setValue(WATCHED_VIDEOS_KEY, watchedVideos.slice(0, 2000));
+        markLocalDataDirty();
+    }
+
+    function applyCardWatchedState(card) {
+        if (!card || !card.dataset) return;
+        const watched = isAlbumWatched(card.dataset.efAlbumUrl);
+        card.dataset.efWatched = watched ? '1' : '';
+        card.classList.toggle('ef-watched-card', watched);
+        const container = card.querySelector('.album-thumbnail-container') || card;
+        let badge = container.querySelector('.ef-watched-badge');
+        if (watched) {
+            if (!badge) {
+                if (window.getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+                badge = document.createElement('div');
+                badge.className = 'ef-watched-badge';
+                badge.textContent = '✓ 已看';
+                container.appendChild(badge);
+            }
+        } else if (badge) {
+            badge.remove();
+        }
+    }
+
+    function markAsWatched(albumUrl, videoSrc = '') {
+        let changed = false;
+        const albumKey = normalizeAlbumKey(albumUrl);
+        if (albumKey && !watchedAlbumSet.has(albumKey)) {
+            watchedAlbumSet.add(albumKey);
+            watchedAlbums.unshift(albumKey);
+            if (watchedAlbums.length > 1500) {
+                const dropped = watchedAlbums.pop();
+                watchedAlbumSet.delete(dropped);
+            }
+            changed = true;
+        }
+        const cleanSrc = String(videoSrc || '').trim();
+        if (cleanSrc && !watchedVideoSet.has(cleanSrc)) {
+            watchedVideoSet.add(cleanSrc);
+            watchedVideos.unshift(cleanSrc);
+            if (watchedVideos.length > 2000) {
+                const dropped = watchedVideos.pop();
+                watchedVideoSet.delete(dropped);
+            }
+            changed = true;
+        }
+        if (changed) {
+            saveWatchedData();
+            if (albumKey) {
+                document.querySelectorAll('.album[data-ef-album-url], div[id^="album-"][data-ef-album-url]').forEach((c) => {
+                    if (normalizeAlbumKey(c.dataset.efAlbumUrl) === albumKey) {
+                        applyCardWatchedState(c);
+                        applyElementVisibility(c);
+                    }
+                });
+            }
+        }
+    }
+
+    function clearWatchedRecords() {
+        watchedAlbums = [];
+        watchedVideos = [];
+        watchedAlbumSet = new Set();
+        watchedVideoSet = new Set();
+        saveWatchedData();
+        document.querySelectorAll('[data-ef-processed]').forEach((c) => {
+            applyCardWatchedState(c);
+            applyElementVisibility(c);
+        });
+        syncBlocklistEffects();
+        showToast('🧹 已清除所有「已看過」標記');
+    }
+
+    // 3.6) 影片時長快取與過短片段判斷
+    const videoDurationCache = (() => {
+        try {
+            const raw = JSON.parse(sessionStorage.getItem(DURATION_CACHE_KEY) || '{}');
+            return raw && typeof raw === 'object' ? raw : {};
+        } catch (_) {
+            return {};
+        }
+    })();
+
+    function saveVideoDuration(src, durationSec) {
+        if (!src || !Number.isFinite(durationSec) || durationSec <= 0) return;
+        const rounded = Math.round(durationSec * 10) / 10;
+        if (videoDurationCache[src] === rounded) return;
+        videoDurationCache[src] = rounded;
+        try {
+            const keys = Object.keys(videoDurationCache);
+            if (keys.length > 600) delete videoDurationCache[keys[0]];
+            sessionStorage.setItem(DURATION_CACHE_KEY, JSON.stringify(videoDurationCache));
+        } catch (_) {}
+    }
+
+    function isVideoTooShort(src) {
+        const minSec = Number(config.minVideoDuration) || 0;
+        if (minSec <= 0 || !src) return false;
+        const dur = Number(videoDurationCache[src]);
+        return Number.isFinite(dur) && dur > 0 && dur < minSec;
+    }
+
+    function formatMinDurationLabel(sec) {
+        const n = Number(sec) || 0;
+        return n > 0 ? `⏱️ ≥${n}s` : '⏱️ 不限';
+    }
+
+    // 3.7) 追蹤作者列表（支援一鍵追片、檢查新相簿與雲端同步）
+    const FOLLOWED_AUTHORS_KEY = 'ef_followed_authors_v1';
+    let followedAuthors = loadArrayValue(FOLLOWED_AUTHORS_KEY)
+        .filter((a) => a && typeof a.name === 'string' && a.name.trim())
+        .map((a) => ({
+            name: a.name.replace(/^@+/, '').trim(),
+            url: a.url || '',
+            addedAt: Number(a.addedAt) || Date.now(),
+            lastAlbumId: String(a.lastAlbumId || ''),
+            lastCheckedAt: Number(a.lastCheckedAt) || 0,
+            hasNew: !!a.hasNew,
+        }));
+    let followedAuthorLowerSet = new Set(followedAuthors.map((a) => a.name.toLowerCase()));
+
+    function saveFollowedAuthors() {
+        followedAuthorLowerSet = new Set(followedAuthors.map((a) => a.name.toLowerCase()));
+        GM_setValue(FOLLOWED_AUTHORS_KEY, followedAuthors.slice(0, 300));
+        markLocalDataDirty();
+    }
+
+    function isAuthorFollowed(authorName) {
+        const clean = String(authorName || '').replace(/^@+/, '').trim().toLowerCase();
+        return !!(clean && followedAuthorLowerSet.has(clean));
+    }
+
+    function syncFollowButtons() {
+        document.querySelectorAll('.ef-slide-follow-btn[data-author]').forEach((btn) => {
+            const followed = isAuthorFollowed(btn.dataset.author);
+            btn.classList.toggle('is-followed', followed);
+            btn.textContent = followed ? '★ 已追蹤' : '＋ 追蹤';
+        });
+        const barBtn = document.getElementById('ef-author-follow-btn');
+        if (barBtn && currentBingeAuthor) {
+            const followed = isAuthorFollowed(currentBingeAuthor);
+            barBtn.classList.toggle('active', followed);
+            barBtn.textContent = followed ? '★ 已追蹤' : '⭐ 追蹤';
+        }
+    }
+
+    function toggleFollowAuthor(authorName, authorUrl = '') {
+        const clean = String(authorName || '').replace(/^@+/, '').trim();
+        if (!clean) {
+            showToast('此影片沒有標記作者名稱');
+            return false;
+        }
+        const lower = clean.toLowerCase();
+        if (followedAuthorLowerSet.has(lower)) {
+            followedAuthors = followedAuthors.filter((a) => a.name.toLowerCase() !== lower);
+            saveFollowedAuthors();
+            syncFollowButtons();
+            updateStats();
+            if (document.getElementById('ef-follow-modal')?.classList.contains('open')) {
+                renderFollowModal();
+            }
+            showToast(`已取消追蹤 @${clean}`);
+            return false;
+        }
+        followedAuthors.unshift({
+            name: clean,
+            url: authorUrl || buildAuthorProfileUrl(clean),
+            addedAt: Date.now(),
+            lastAlbumId: '',
+            lastCheckedAt: 0,
+            hasNew: false,
+        });
+        saveFollowedAuthors();
+        syncFollowButtons();
+        updateStats();
+        if (document.getElementById('ef-follow-modal')?.classList.contains('open')) {
+            renderFollowModal();
+        }
+        showToast(`⭐ 已追蹤作者 @${clean}`);
+        return true;
+    }
+
     // 4) 雲端同步設定（Cloudflare Worker 後端一鍵 OAuth：GitHub Gist + Google Drive appDataFolder）
     const CLOUD_STORAGE_KEY = 'ef_cloud_sync_v1';
     const DEFAULT_CLOUD_CONFIG = {
@@ -379,7 +617,7 @@
     function isOurUiElement(el) {
         if (!el || el.nodeType !== 1) return false;
         return !!el.closest(
-            '#ef-panel, #ef-feed-overlay, #ef-fav-modal, #ef-history-modal, #ef-cloud-modal, #ef-cat-picker-modal, #ef-fav-cat-bar, #ef-blacklist-modal, #ef-hidden-rules-modal, #ef-picker-bar, #ef-picker-highlight, #ef-toast, #ef-infinite-sentinel, .ef-page-divider, .ef-card-play-btn, #ef-resume-bar, .ef-preview-wrap, .ef-preview-video'
+            '#ef-panel, #ef-feed-overlay, #ef-fav-modal, #ef-history-modal, #ef-follow-modal, #ef-ai-modal, #ef-cloud-modal, #ef-cat-picker-modal, #ef-fav-cat-bar, #ef-blacklist-modal, #ef-hidden-rules-modal, #ef-picker-bar, #ef-picker-highlight, #ef-toast, #ef-infinite-sentinel, .ef-page-divider, .ef-card-play-btn, .ef-watched-badge, .ef-ai-badge, #ef-resume-bar, #ef-changelog-toast, .ef-preview-wrap, .ef-preview-video'
         );
     }
 
@@ -1724,6 +1962,37 @@
         #ef-feed-overlay.focus-mode #ef-focus-exit-btn {
             display: flex;
         }
+        #ef-feed-scroller.ef-zoom-locked {
+            overflow-y: hidden !important;
+            touch-action: none !important;
+        }
+        .ef-slide video {
+            transform-origin: center center;
+            will-change: transform;
+        }
+        #ef-transform-reset-btn {
+            position: fixed;
+            left: 14px;
+            top: calc(84px + env(safe-area-inset-top, 0px));
+            z-index: 43;
+            display: none;
+            align-items: center;
+            gap: 5px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            border: 1px solid rgba(251, 191, 36, 0.65);
+            background: rgba(20, 20, 28, 0.85);
+            color: #fef3c7;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+        }
+        #ef-transform-reset-btn.show {
+            display: inline-flex;
+        }
 
         /* 長按倍速指示膠囊 */
         #ef-speed-pill {
@@ -1951,6 +2220,42 @@
             font-size: 10px;
             font-weight: 600;
             color: #ffd1e1;
+        }
+        .ef-slide-follow-btn {
+            pointer-events: auto;
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 9px;
+            border-radius: 999px;
+            border: 1px solid rgba(251, 191, 36, 0.55);
+            background: rgba(20, 20, 28, 0.62);
+            color: #fde68a;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            backdrop-filter: blur(6px);
+            -webkit-backdrop-filter: blur(6px);
+        }
+        .ef-slide-follow-btn.is-followed {
+            background: rgba(245, 158, 11, 0.85);
+            border-color: #fde047;
+            color: #111827;
+        }
+        .ef-author-bar-btn.active {
+            background: rgba(245, 158, 11, 0.88);
+            border-color: #fde047;
+            color: #111827;
+        }
+        .ef-follow-new-badge {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 6px;
+            border-radius: 999px;
+            font-size: 10px;
+            font-weight: 800;
+            background: #eb6395;
+            color: #fff;
+            vertical-align: middle;
         }
         .ef-album-pos {
             font-size: 11px;
@@ -2713,6 +3018,118 @@
             -webkit-user-select: all;
         }
 
+        /* 已看過相簿標記樣式 */
+        .ef-watched-card .ef-cover-img,
+        .ef-watched-card img.album-thumbnail {
+            opacity: 0.62 !important;
+            filter: saturate(0.75);
+        }
+        .ef-watched-badge {
+            position: absolute;
+            left: 8px;
+            bottom: 8px;
+            z-index: 21;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 10px;
+            font-weight: 700;
+            color: #d1fae5;
+            background: rgba(6, 78, 59, 0.86);
+            border: 1px solid rgba(52, 211, 153, 0.55);
+            backdrop-filter: blur(4px);
+            pointer-events: none;
+        }
+
+        /* AI 畫面關鍵字命中標籤 */
+        .ef-ai-badge {
+            position: absolute;
+            right: 8px;
+            bottom: 8px;
+            z-index: 22;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 800;
+            color: #111827;
+            background: linear-gradient(135deg, #fde047, #f59e0b);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+            pointer-events: none;
+            max-width: calc(100% - 16px);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ef-ai-matched-card {
+            outline: 2px solid rgba(251, 191, 36, 0.85) !important;
+            outline-offset: 1px;
+            border-radius: 10px;
+        }
+        .ef-ai-preset-chip {
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            background: rgba(255, 255, 255, 0.08);
+            color: #f3f4f6;
+            border-radius: 999px;
+            padding: 4px 10px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .ef-ai-preset-chip:hover {
+            background: rgba(235, 99, 149, 0.35);
+            border-color: #eb6395;
+        }
+        .ef-ai-progress-bar {
+            width: 100%;
+            height: 6px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.12);
+            overflow: hidden;
+        }
+        .ef-ai-progress-fill {
+            width: 0%;
+            height: 100%;
+            background: linear-gradient(90deg, #eb6395, #fbbf24);
+            transition: width 0.2s ease;
+        }
+
+        /* 版本更新日誌輕提示卡 */
+        #ef-changelog-toast {
+            position: fixed;
+            left: 14px;
+            bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+            z-index: 2147483645;
+            width: min(340px, calc(100vw - 28px));
+            padding: 12px 14px;
+            border-radius: 14px;
+            background: rgba(20, 20, 28, 0.96);
+            border: 1px solid rgba(235, 99, 149, 0.6);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            color: #f3f4f6;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+        #ef-changelog-toast .ef-cl-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-weight: 700;
+            font-size: 13px;
+            color: #ffd1e1;
+            margin-bottom: 6px;
+        }
+        #ef-changelog-toast ul {
+            margin: 0;
+            padding-left: 16px;
+            color: #e5e7eb;
+        }
+        #ef-changelog-toast li {
+            margin-bottom: 3px;
+        }
+
         /* 全域輕提示 Toast */
         #ef-toast {
             position: fixed;
@@ -2982,6 +3399,15 @@
         if (isBlockedContent(normalizedItem.author, normalizedItem.title)) {
             return;
         }
+        if (config.feedSkipWatched && isVideoWatched(normalizedItem.src, normalizedItem.albumUrl)) {
+            return;
+        }
+        if (isVideoTooShort(normalizedItem.src)) {
+            return;
+        }
+        if (config.aiOnlyMatched && aiMatchedAlbumKeys.size > 0 && !aiMatchedAlbumKeys.has(normalizeAlbumKey(normalizedItem.albumUrl))) {
+            return;
+        }
 
         feedVideos.push(normalizedItem);
         const newIdx = feedVideos.length - 1;
@@ -3010,9 +3436,11 @@
 
         feedVideos.length = 0;
         for (const item of allDiscoveredVideos) {
-            if (!isBlockedContent(item.author, item.title)) {
-                feedVideos.push(item);
-            }
+            if (isBlockedContent(item.author, item.title)) continue;
+            if (config.feedSkipWatched && isVideoWatched(item.src, item.albumUrl)) continue;
+            if (isVideoTooShort(item.src)) continue;
+            if (config.aiOnlyMatched && aiMatchedAlbumKeys.size > 0 && !aiMatchedAlbumKeys.has(normalizeAlbumKey(item.albumUrl))) continue;
+            feedVideos.push(item);
         }
 
         if (feedMode === 'author' && currentBingeAuthor && blockedAuthorLowerSet.has(currentBingeAuthor.toLowerCase())) {
@@ -3546,6 +3974,7 @@
             card.dataset.efAlbumUrl = albumUrl;
             card.dataset.efTitle = fallbackTitle;
             card.dataset.efAuthor = fallbackAuthor;
+            applyCardWatchedState(card);
 
             const thumbElForShape = card.querySelector('img.album-thumbnail, img');
             if (thumbElForShape) {
@@ -4440,6 +4869,9 @@
             updatedAt: Date.now(),
         };
 
+        // 0) 標記此相簿與影片為「已看過」
+        markAsWatched(item.albumUrl, item.src);
+
         // 1) 更新「觀看紀錄」清單（同一個搜尋／列表保留最新一筆並置頂）
         watchHistory = [entry, ...watchHistory.filter((h) => h && h.routeKey !== routeKey)].slice(0, 80);
         saveWatchHistory();
@@ -4646,6 +5078,7 @@
                 </div>
                 <div class="ef-modal-tools">
                     <button id="ef-hist-clear" class="ef-small-btn danger" type="button">🗑️ 清空觀看紀錄</button>
+                    <button id="ef-hist-clear-watched" class="ef-small-btn" type="button">🧹 清除已看過標記</button>
                 </div>
                 <div id="ef-hist-list" class="ef-modal-body"></div>
             </div>
@@ -4656,6 +5089,14 @@
             if (e.target === modal) closeWatchHistoryModal();
         });
         modal.querySelector('#ef-hist-close').addEventListener('click', closeWatchHistoryModal);
+        modal.querySelector('#ef-hist-clear-watched').addEventListener('click', () => {
+            if (watchedAlbums.length === 0 && watchedVideos.length === 0) {
+                showToast('目前沒有已看過標記');
+                return;
+            }
+            if (!window.confirm(`確定要清除全部 ${watchedAlbums.length} 筆已看過標記嗎？`)) return;
+            clearWatchedRecords();
+        });
         modal.querySelector('#ef-hist-clear').addEventListener('click', () => {
             if (watchHistory.length === 0) return;
             if (!window.confirm(`確定要清空全部 ${watchHistory.length} 筆觀看紀錄嗎？`)) return;
@@ -5696,6 +6137,7 @@
 
     function openBlacklistModal() {
         createBlacklistModal();
+        createFollowModal();
         const modal = document.getElementById('ef-blacklist-modal');
         const host = getFullscreenElement() || document.body;
         if (modal && host && modal.parentElement !== host) {
@@ -5707,6 +6149,696 @@
 
     function closeBlacklistModal() {
         document.getElementById('ef-blacklist-modal')?.classList.remove('open');
+    }
+
+    // ==================== 12.5 追蹤作者管理與更新檢查彈窗 ====================
+    let isCheckingFollowUpdates = false;
+
+    function createFollowModal() {
+        if (document.getElementById('ef-follow-modal') || !document.body) return;
+        const modal = document.createElement('div');
+        modal.id = 'ef-follow-modal';
+        modal.className = 'ef-modal-backdrop';
+        modal.innerHTML = `
+            <div class="ef-modal-card">
+                <div class="ef-modal-head">
+                    <span id="ef-fl-title">⭐ 追蹤作者列表</span>
+                    <button id="ef-fl-close" class="ef-small-btn" type="button">✕ 關閉</button>
+                </div>
+                <div class="ef-modal-tools">
+                    <button id="ef-fl-check-updates" class="ef-small-btn primary" type="button">🔄 檢查作者新相簿</button>
+                    <button id="ef-fl-clear-new" class="ef-small-btn" type="button">✓ 全部標為已讀</button>
+                </div>
+                <div class="ef-modal-body">
+                    <div class="ef-input-row">
+                        <input id="ef-fl-input" class="ef-text-input" type="text" placeholder="輸入作者名稱（例如：username）...">
+                        <button id="ef-fl-add" class="ef-small-btn primary" type="button">＋ 追蹤</button>
+                    </div>
+                    <div id="ef-fl-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeFollowModal();
+        });
+        modal.querySelector('#ef-fl-close').addEventListener('click', closeFollowModal);
+
+        const input = modal.querySelector('#ef-fl-input');
+        const addHandler = () => {
+            const name = input.value.replace(/^@+/, '').trim();
+            if (!name) return;
+            if (!isAuthorFollowed(name)) {
+                toggleFollowAuthor(name, buildAuthorProfileUrl(name));
+            } else {
+                showToast(`@${name} 已在追蹤名單中`);
+            }
+            input.value = '';
+            renderFollowModal();
+        };
+        modal.querySelector('#ef-fl-add').addEventListener('click', addHandler);
+        input.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') addHandler();
+        });
+
+        modal.querySelector('#ef-fl-check-updates').addEventListener('click', checkFollowedAuthorsUpdates);
+        modal.querySelector('#ef-fl-clear-new').addEventListener('click', () => {
+            let changed = false;
+            followedAuthors.forEach((a) => {
+                if (a.hasNew) {
+                    a.hasNew = false;
+                    changed = true;
+                }
+            });
+            if (changed) {
+                saveFollowedAuthors();
+                renderFollowModal();
+                showToast('✓ 已清除所有新相簿提醒');
+            }
+        });
+    }
+
+    async function checkFollowedAuthorsUpdates() {
+        if (isCheckingFollowUpdates) return;
+        if (followedAuthors.length === 0) {
+            showToast('追蹤名單目前是空的');
+            return;
+        }
+        isCheckingFollowUpdates = true;
+        const btn = document.getElementById('ef-fl-check-updates');
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '⏳ 檢查更新中...';
+        }
+
+        let newCount = 0;
+        let checked = 0;
+        try {
+            for (const author of followedAuthors) {
+                const profileUrl = author.url || buildAuthorProfileUrl(author.name);
+                if (!profileUrl) continue;
+                try {
+                    const res = await fetch(profileUrl, { credentials: 'same-origin' });
+                    if (res.status === 429) {
+                        showToast('⚠️ 檢查過快遭網站限速，已暫停剩餘項目');
+                        break;
+                    }
+                    if (res.ok) {
+                        const html = await res.text();
+                        const doc = new DOMParser().parseFromString(html, 'text/html');
+                        const firstLink = doc.querySelector('.album a.album-link, .album a[href*="/a/"], div[id^="album-"] a[href*="/a/"]');
+                        const rawHref = firstLink?.getAttribute('href') || '';
+                        let latestId = '';
+                        if (rawHref) {
+                            try {
+                                latestId = new URL(rawHref, profileUrl).pathname;
+                            } catch (_) {}
+                        }
+                        if (latestId) {
+                            if (author.lastAlbumId && author.lastAlbumId !== latestId) {
+                                author.hasNew = true;
+                                newCount++;
+                            }
+                            author.lastAlbumId = latestId;
+                        }
+                        author.lastCheckedAt = Date.now();
+                        checked++;
+                    }
+                } catch (_) {}
+
+                if (btn) btn.textContent = `⏳ 檢查中 (${checked}/${followedAuthors.length})...`;
+                await new Promise((r) => setTimeout(r, 350));
+            }
+            saveFollowedAuthors();
+            renderFollowModal();
+            showToast(newCount > 0 ? `🆕 發現 ${newCount} 位作者有新相簿！` : `✅ 已檢查 ${checked} 位作者，目前皆為最新`);
+        } finally {
+            isCheckingFollowUpdates = false;
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '🔄 檢查作者新相簿';
+            }
+        }
+    }
+
+    function renderFollowModal() {
+        const titleEl = document.getElementById('ef-fl-title');
+        const listEl = document.getElementById('ef-fl-list');
+        if (!listEl) return;
+
+        const newCnt = followedAuthors.filter((a) => a.hasNew).length;
+        if (titleEl) {
+            titleEl.textContent = newCnt > 0
+                ? `⭐ 追蹤作者列表 (${followedAuthors.length}｜${newCnt} 有更新)`
+                : `⭐ 追蹤作者列表 (${followedAuthors.length})`;
+        }
+
+        if (followedAuthors.length === 0) {
+            listEl.innerHTML = `<div style="text-align:center;color:#9ca3af;padding:30px 12px;">尚未追蹤任何作者。<br>可在抖音模式點作者旁的「＋ 追蹤」，或在上方輸入作者名稱加入。</div>`;
+            return;
+        }
+
+        listEl.innerHTML = '';
+        // 有新相簿的排在最前面
+        const sorted = [...followedAuthors].sort((a, b) => (b.hasNew ? 1 : 0) - (a.hasNew ? 1 : 0) || (b.addedAt || 0) - (a.addedAt || 0));
+
+        sorted.forEach((author) => {
+            const row = document.createElement('div');
+            row.className = 'ef-fav-item';
+            const profileUrl = author.url || buildAuthorProfileUrl(author.name);
+            const checkedHint = author.lastCheckedAt
+                ? `上次檢查：${formatRelativeTime(author.lastCheckedAt)}`
+                : '尚未檢查更新';
+
+            row.innerHTML = `
+                <div class="ef-fav-info">
+                    <div class="ef-fav-title">
+                        @${escapeHtml(author.name)}
+                        ${author.hasNew ? '<span class="ef-follow-new-badge">NEW</span>' : ''}
+                    </div>
+                    <div class="ef-fav-meta">${escapeHtml(checkedHint)}</div>
+                </div>
+                <div class="ef-fav-item-actions">
+                    <button class="ef-small-btn primary ef-fl-binge" type="button">🎬 追片</button>
+                    <a class="ef-small-btn" href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener" style="text-decoration:none;">🔗</a>
+                    <button class="ef-small-btn danger ef-fl-del" type="button" title="取消追蹤">✕</button>
+                </div>
+            `;
+
+            const startBinge = () => {
+                if (author.hasNew) {
+                    author.hasNew = false;
+                    saveFollowedAuthors();
+                }
+                closeFollowModal();
+                if (!feedOpen) {
+                    openFeedMode('explore', 0);
+                }
+                openAuthorFeed(author.name, profileUrl);
+            };
+
+            row.querySelector('.ef-fl-binge').addEventListener('click', (e) => {
+                e.stopPropagation();
+                startBinge();
+            });
+            row.querySelector('.ef-fav-info').addEventListener('click', startBinge);
+            row.querySelector('.ef-fl-del').addEventListener('click', (e) => {
+                e.stopPropagation();
+                toggleFollowAuthor(author.name);
+            });
+            listEl.appendChild(row);
+        });
+    }
+
+    function openFollowModal() {
+        createFollowModal();
+        const modal = document.getElementById('ef-follow-modal');
+        const host = getFullscreenElement() || document.body;
+        if (modal && host && modal.parentElement !== host) {
+            host.appendChild(modal);
+        }
+        renderFollowModal();
+        modal?.classList.add('open');
+    }
+
+    function closeFollowModal() {
+        document.getElementById('ef-follow-modal')?.classList.remove('open');
+    }
+
+    // ==================== 12.8 本機 AI 畫面關鍵字偵測引擎（Transformers.js CLIP） ====================
+    const AI_ZH_TO_EN = {
+        '眼鏡': 'person wearing glasses',
+        '墨鏡': 'person wearing sunglasses',
+        '黑絲': 'black stockings',
+        '白絲': 'white stockings',
+        '絲襪': 'stockings',
+        '網襪': 'fishnet stockings',
+        '制服': 'school uniform',
+        '水手服': 'sailor uniform',
+        '女僕': 'maid outfit',
+        '兔女郎': 'bunny girl costume',
+        '泳裝': 'swimsuit',
+        '比基尼': 'bikini',
+        '內衣': 'lingerie',
+        '睡衣': 'pajamas',
+        '旗袍': 'cheongsam dress',
+        '和服': 'kimono',
+        '運動': 'sportswear',
+        '瑜珈': 'yoga pants',
+        '高跟鞋': 'high heels',
+        '戶外': 'outdoors',
+        '街頭': 'street outdoors',
+        '海邊': 'beach',
+        '車內': 'inside a car',
+        '浴室': 'bathroom shower',
+        '鏡子': 'mirror selfie',
+        '臥室': 'bedroom',
+        '床上': 'on a bed',
+        '沙發': 'on a sofa',
+        '辦公室': 'office',
+        '健身房': 'gym',
+        '紋身': 'tattoo on skin',
+        '刺青': 'tattoo on skin',
+        '貓耳': 'cat ears headband',
+        '雙馬尾': 'pigtails hairstyle',
+        '短髮': 'short hair',
+        '長髮': 'long hair',
+        '金髮': 'blonde hair',
+        '黑髮': 'black hair',
+        '口罩': 'wearing a face mask',
+        '自拍': 'selfie',
+    };
+
+    const AI_PRESET_TAGS = ['眼鏡', '黑絲', '白絲', '制服', '泳裝', '戶外', '車內', '浴室', '鏡子', '紋身', '貓耳', '高跟鞋'];
+    const AI_CONTRAST_LABELS = ['a plain normal photo', 'an empty background', 'a blurry dark scene'];
+
+    let aiClassifier = null;
+    let aiLoadingModel = false;
+    let aiScanning = false;
+    let aiStopRequested = false;
+    let aiScannedCount = 0;
+    let aiTotalCount = 0;
+    let aiMatchedCount = 0;
+    const aiResultCache = new Map(); // key: `${keywordsKey}||${imgUrl}` -> { matched, label, score }
+    const aiMatchedAlbumKeys = new Set();
+
+    function parseAiKeywordList(raw) {
+        return String(raw || '')
+            .split(/[,，、\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 12);
+    }
+
+    function translateAiKeywordToPrompt(kw) {
+        const clean = String(kw || '').trim();
+        const mapped = AI_ZH_TO_EN[clean];
+        return mapped ? `a photo of ${mapped}` : `a photo of ${clean}`;
+    }
+
+    function updateAiStatusUI(msg, progressPct = null) {
+        const statusEl = document.getElementById('ef-ai-status');
+        const fillEl = document.getElementById('ef-ai-progress-fill');
+        const runBtn = document.getElementById('ef-ai-run-btn');
+        const stopBtn = document.getElementById('ef-ai-stop-btn');
+        if (statusEl && msg !== null) statusEl.textContent = msg;
+        if (fillEl && progressPct !== null) {
+            fillEl.style.width = `${Math.max(0, Math.min(100, progressPct))}%`;
+        }
+        if (runBtn) {
+            runBtn.disabled = aiLoadingModel || aiScanning;
+            runBtn.textContent = aiLoadingModel
+                ? '⏳ 下載／載入模型中...'
+                : (aiScanning ? '🔍 掃描中...' : '🚀 開始掃描目前頁面封面');
+        }
+        if (stopBtn) {
+            stopBtn.style.display = aiScanning ? 'inline-block' : 'none';
+        }
+    }
+
+    async function ensureAiClassifierLoaded() {
+        if (aiClassifier) return aiClassifier;
+        if (aiLoadingModel) return null;
+        aiLoadingModel = true;
+        updateAiStatusUI('⏳ 首次載入本機 AI 視覺模型（約 150MB，載完會自動快取）...', 5);
+
+        try {
+            const transformers = await import('https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2');
+            if (transformers.env) {
+                transformers.env.allowLocalModels = false;
+                transformers.env.useBrowserCache = true;
+            }
+            aiClassifier = await transformers.pipeline(
+                'zero-shot-image-classification',
+                'Xenova/clip-vit-base-patch32',
+                {
+                    quantized: true,
+                    progress_callback: (p) => {
+                        if (p && typeof p.progress === 'number') {
+                            const pct = Math.round(p.progress);
+                            updateAiStatusUI(`⏳ 下載模型檔案：${p.file || 'CLIP'} (${pct}%)`, pct);
+                        }
+                    },
+                }
+            );
+            updateAiStatusUI('✅ 本機 AI 模型已就緒！', 100);
+            return aiClassifier;
+        } catch (err) {
+            updateAiStatusUI(`❌ 模型載入失敗：${err?.message || err}`, 0);
+            showToast('❌ AI 模型載入失敗，請確認網路或瀏覽器支援 WASM');
+            return null;
+        } finally {
+            aiLoadingModel = false;
+            updateAiStatusUI(null);
+        }
+    }
+
+    function fetchImageAsBlobUrl(imgUrl) {
+        return new Promise((resolve, reject) => {
+            if (!imgUrl) {
+                reject(new Error('empty url'));
+                return;
+            }
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                resolve({ url: imgUrl, revoke: false });
+                return;
+            }
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: imgUrl,
+                responseType: 'blob',
+                timeout: 15000,
+                onload: (res) => {
+                    if (res.status >= 200 && res.status < 300 && res.response) {
+                        const blobUrl = URL.createObjectURL(res.response);
+                        resolve({ url: blobUrl, revoke: true });
+                    } else {
+                        reject(new Error(`HTTP ${res.status}`));
+                    }
+                },
+                onerror: () => reject(new Error('network error')),
+                ontimeout: () => reject(new Error('timeout')),
+            });
+        });
+    }
+
+    function setCardAiBadge(card, result) {
+        if (!card) return;
+        const container = card.querySelector('.album-thumbnail-container') || card;
+        let badge = container.querySelector('.ef-ai-badge');
+        if (!result || !result.matched) {
+            card.dataset.efAiMatched = '';
+            card.classList.remove('ef-ai-matched-card');
+            if (badge) badge.remove();
+            return;
+        }
+        card.dataset.efAiMatched = '1';
+        card.classList.add('ef-ai-matched-card');
+        if (!badge) {
+            if (window.getComputedStyle(container).position === 'static') {
+                container.style.position = 'relative';
+            }
+            badge = document.createElement('div');
+            badge.className = 'ef-ai-badge';
+            container.appendChild(badge);
+        }
+        badge.textContent = `🎯 ${result.label} ${Math.round(result.score * 100)}%`;
+    }
+
+    function clearAllAiBadges() {
+        aiMatchedAlbumKeys.clear();
+        document.querySelectorAll('.album[data-ef-processed], div[id^="album-"][data-ef-processed]').forEach((card) => {
+            setCardAiBadge(card, null);
+            applyElementVisibility(card);
+        });
+    }
+
+    async function classifyImageWithKeywords(imgUrl, keywords) {
+        const keywordsKey = keywords.join('|').toLowerCase();
+        const cacheKey = `${keywordsKey}||${imgUrl}`;
+        const threshold = Math.max(0.35, Math.min(0.95, (Number(config.aiThreshold) || 60) / 100));
+
+        if (aiResultCache.has(cacheKey)) {
+            const cached = aiResultCache.get(cacheKey);
+            return { ...cached, matched: cached.score >= threshold };
+        }
+
+        const classifier = await ensureAiClassifierLoaded();
+        if (!classifier) return null;
+
+        const promptToDisplay = new Map();
+        const candidateLabels = [];
+        for (const kw of keywords) {
+            const prompt = translateAiKeywordToPrompt(kw);
+            if (!promptToDisplay.has(prompt)) {
+                promptToDisplay.set(prompt, kw);
+                candidateLabels.push(prompt);
+            }
+        }
+        const allLabels = [...candidateLabels, ...AI_CONTRAST_LABELS];
+
+        let imgHandle = null;
+        try {
+            imgHandle = await fetchImageAsBlobUrl(imgUrl);
+            const outputs = await classifier(imgHandle.url, allLabels);
+            let bestLabel = '';
+            let bestScore = 0;
+            if (Array.isArray(outputs)) {
+                for (const item of outputs) {
+                    if (promptToDisplay.has(item.label) && item.score > bestScore) {
+                        bestScore = item.score;
+                        bestLabel = promptToDisplay.get(item.label);
+                    }
+                }
+            }
+            const rec = { label: bestLabel, score: bestScore };
+            aiResultCache.set(cacheKey, rec);
+            return { ...rec, matched: bestScore >= threshold };
+        } catch (_) {
+            return { label: '', score: 0, matched: false };
+        } finally {
+            if (imgHandle && imgHandle.revoke) {
+                try { URL.revokeObjectURL(imgHandle.url); } catch (_) {}
+            }
+        }
+    }
+
+    function getCardCoverUrl(card) {
+        const thumbImg = card.querySelector('img.album-thumbnail, img');
+        const rawThumb = thumbImg
+            ? (thumbImg.dataset.src || thumbImg.getAttribute('data-src') || thumbImg.currentSrc || thumbImg.getAttribute('src'))
+            : null;
+        return rawThumb ? resolveUrl(rawThumb, window.location.href) : '';
+    }
+
+    async function runAiScanOnCurrentPage() {
+        const keywords = parseAiKeywordList(config.aiKeywords);
+        if (keywords.length === 0) {
+            showToast('請先輸入至少一個關鍵字（例如：眼鏡、黑絲）');
+            return;
+        }
+        if (aiScanning || aiLoadingModel) return;
+
+        const classifier = await ensureAiClassifierLoaded();
+        if (!classifier) return;
+
+        const cards = Array.from(document.querySelectorAll('.album[data-ef-processed], div[id^="album-"][data-ef-processed]')).filter(
+            (c) => c.dataset.efAdBlocked !== '1' && c.dataset.efBlocked !== '1'
+        );
+
+        if (cards.length === 0) {
+            showToast('目前頁面沒有可掃描的相簿封面');
+            return;
+        }
+
+        aiScanning = true;
+        aiStopRequested = false;
+        aiScannedCount = 0;
+        aiTotalCount = cards.length;
+        aiMatchedCount = 0;
+        aiMatchedAlbumKeys.clear();
+        updateAiStatusUI(`🔍 開始偵測 0 / ${aiTotalCount}（關鍵字：${keywords.join('、')}）`, 0);
+
+        try {
+            for (const card of cards) {
+                if (aiStopRequested) break;
+
+                // 優先檢查封面圖，若有已快取的豎屏影片縮圖則一併比對取最高分
+                const urlsToCheck = [];
+                const coverUrl = getCardCoverUrl(card);
+                if (coverUrl) urlsToCheck.push(coverUrl);
+
+                const albumUrl = card.dataset.efAlbumUrl || '';
+                const albumKey = normalizeAlbumKey(albumUrl);
+                if (albumKey && albumCache[albumKey]?.videos?.length > 0) {
+                    const firstPoster = albumCache[albumKey].videos[0]?.poster;
+                    if (firstPoster && firstPoster !== coverUrl) {
+                        urlsToCheck.push(firstPoster);
+                    }
+                }
+
+                let bestRes = { label: '', score: 0, matched: false };
+                for (const u of urlsToCheck) {
+                    if (aiStopRequested) break;
+                    const r = await classifyImageWithKeywords(u, keywords);
+                    if (r && r.score > bestRes.score) bestRes = r;
+                    if (bestRes.matched) break;
+                }
+
+                setCardAiBadge(card, bestRes);
+                if (bestRes.matched) {
+                    aiMatchedCount++;
+                    if (albumKey) aiMatchedAlbumKeys.add(albumKey);
+                }
+                applyElementVisibility(card);
+
+                aiScannedCount++;
+                const pct = Math.round((aiScannedCount / Math.max(1, aiTotalCount)) * 100);
+                updateAiStatusUI(
+                    `🔍 掃描進度：${aiScannedCount} / ${aiTotalCount} · 🎯 命中 ${aiMatchedCount} 篇`,
+                    pct
+                );
+            }
+
+            if (config.aiOnlyMatched) {
+                syncBlocklistEffects();
+            }
+            updatePageDividers();
+            updateAiStatusUI(
+                aiStopRequested
+                    ? `⏹️ 已停止（已掃描 ${aiScannedCount} / ${aiTotalCount} · 🎯 命中 ${aiMatchedCount} 篇）`
+                    : `✅ 掃描完成！共掃描 ${aiScannedCount} 篇 · 🎯 命中 ${aiMatchedCount} 篇`,
+                aiStopRequested ? null : 100
+            );
+            showToast(`🤖 AI 掃描完成：命中 ${aiMatchedCount} 篇`);
+        } finally {
+            aiScanning = false;
+            aiStopRequested = false;
+            updateAiStatusUI(null);
+        }
+    }
+
+    function createAiModal() {
+        if (document.getElementById('ef-ai-modal') || !document.body) return;
+        const modal = document.createElement('div');
+        modal.id = 'ef-ai-modal';
+        modal.className = 'ef-modal-backdrop';
+        modal.innerHTML = `
+            <div class="ef-modal-card">
+                <div class="ef-modal-head">
+                    <span>🤖 本機 AI 畫面關鍵字偵測</span>
+                    <button id="ef-ai-close" class="ef-small-btn" type="button">✕ 關閉</button>
+                </div>
+                <div class="ef-modal-body">
+                    <div class="ef-cloud-hint">
+                        透過瀏覽器本機開源 CLIP 模型比對封面與影片縮圖（不經外部伺服器、不擋成人內容）。首次執行需下載約 150MB 模型並自動快取。
+                    </div>
+                    <div>
+                        <div class="ef-section-title">🔎 偵測關鍵字（支援中／英文，可用逗號分隔多個）</div>
+                        <div class="ef-input-row">
+                            <input id="ef-ai-kw-input" class="ef-text-input" type="text" placeholder="例如：眼鏡, 黑絲, outdoor, car...">
+                            <button id="ef-ai-kw-clear" class="ef-small-btn" type="button">清空</button>
+                        </div>
+                        <div id="ef-ai-presets" class="ef-chip-list"></div>
+                    </div>
+                    <div class="ef-cloud-box">
+                        <div class="ef-size-head">
+                            <span>🎯 命中信心門檻（越高越嚴格）</span>
+                            <span id="ef-ai-thresh-val" style="color:#f9a8d4;font-weight:700;">60%</span>
+                        </div>
+                        <input id="ef-ai-thresh-rng" type="range" min="40" max="90" step="5" value="60" style="width:100%;accent-color:#eb6395;cursor:pointer;">
+                        <label class="ef-row">
+                            <span>只顯示 AI 命中項目（列表與抖音模式同步過濾）</span>
+                            <input type="checkbox" id="ef-ai-only-matched">
+                        </label>
+                    </div>
+                    <div class="ef-cloud-actions">
+                        <button id="ef-ai-run-btn" class="ef-small-btn primary" type="button" style="flex:1;padding:9px;">🚀 開始掃描目前頁面封面</button>
+                        <button id="ef-ai-stop-btn" class="ef-small-btn danger" type="button" style="display:none;padding:9px;">⏹️ 停止</button>
+                        <button id="ef-ai-clear-badges" class="ef-small-btn" type="button" style="padding:9px;">🧹 清除標記</button>
+                    </div>
+                    <div class="ef-ai-progress-bar"><div id="ef-ai-progress-fill" class="ef-ai-progress-fill"></div></div>
+                    <div id="ef-ai-status" class="ef-cloud-status-box">尚未開始掃描。輸入關鍵字後點擊「開始掃描目前頁面封面」。</div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeAiModal();
+        });
+        modal.querySelector('#ef-ai-close').addEventListener('click', closeAiModal);
+
+        const kwInput = modal.querySelector('#ef-ai-kw-input');
+        kwInput.addEventListener('input', () => {
+            config.aiKeywords = kwInput.value;
+            saveConfig();
+        });
+        kwInput.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') runAiScanOnCurrentPage();
+        });
+
+        modal.querySelector('#ef-ai-kw-clear').addEventListener('click', () => {
+            kwInput.value = '';
+            config.aiKeywords = '';
+            saveConfig();
+        });
+
+        const presetsBox = modal.querySelector('#ef-ai-presets');
+        AI_PRESET_TAGS.forEach((tag) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'ef-ai-preset-chip';
+            chip.textContent = `＋ ${tag}`;
+            chip.addEventListener('click', () => {
+                const cur = parseAiKeywordList(kwInput.value);
+                if (!cur.includes(tag)) {
+                    cur.push(tag);
+                    kwInput.value = cur.join(', ');
+                    config.aiKeywords = kwInput.value;
+                    saveConfig();
+                }
+            });
+            presetsBox.appendChild(chip);
+        });
+
+        const threshRng = modal.querySelector('#ef-ai-thresh-rng');
+        const threshVal = modal.querySelector('#ef-ai-thresh-val');
+        threshRng.addEventListener('input', () => {
+            config.aiThreshold = Number(threshRng.value) || 60;
+            threshVal.textContent = `${config.aiThreshold}%`;
+            saveConfig();
+        });
+
+        const onlyChk = modal.querySelector('#ef-ai-only-matched');
+        onlyChk.addEventListener('change', () => {
+            config.aiOnlyMatched = !!onlyChk.checked;
+            saveConfig();
+            applyAllFilters();
+            syncBlocklistEffects();
+            showToast(config.aiOnlyMatched ? '🎯 已開啟：只顯示 AI 命中項目' : '已恢復顯示全部項目');
+        });
+
+        modal.querySelector('#ef-ai-run-btn').addEventListener('click', runAiScanOnCurrentPage);
+        modal.querySelector('#ef-ai-stop-btn').addEventListener('click', () => {
+            aiStopRequested = true;
+            updateAiStatusUI('⏹️ 正在停止掃描...');
+        });
+        modal.querySelector('#ef-ai-clear-badges').addEventListener('click', () => {
+            clearAllAiBadges();
+            config.aiOnlyMatched = false;
+            onlyChk.checked = false;
+            saveConfig();
+            syncBlocklistEffects();
+            updateAiStatusUI('已清除所有 AI 命中標記', 0);
+            showToast('🧹 已清除 AI 命中標記');
+        });
+    }
+
+    function openAiModal() {
+        createAiModal();
+        const modal = document.getElementById('ef-ai-modal');
+        const host = getFullscreenElement() || document.body;
+        if (modal && host && modal.parentElement !== host) {
+            host.appendChild(modal);
+        }
+        const kwInput = modal.querySelector('#ef-ai-kw-input');
+        const threshRng = modal.querySelector('#ef-ai-thresh-rng');
+        const threshVal = modal.querySelector('#ef-ai-thresh-val');
+        const onlyChk = modal.querySelector('#ef-ai-only-matched');
+        if (kwInput) kwInput.value = config.aiKeywords || '';
+        if (threshRng) threshRng.value = String(Number(config.aiThreshold) || 60);
+        if (threshVal) threshVal.textContent = `${Number(config.aiThreshold) || 60}%`;
+        if (onlyChk) onlyChk.checked = !!config.aiOnlyMatched;
+        updateAiStatusUI(null);
+        modal?.classList.add('open');
+    }
+
+    function closeAiModal() {
+        document.getElementById('ef-ai-modal')?.classList.remove('open');
     }
 
     // ==================== 13. 點擊 @作者名 快速追片引擎 ====================
@@ -5759,6 +6891,7 @@
         if (profileLink) {
             profileLink.href = currentBingeAuthorUrl || buildAuthorProfileUrl(currentBingeAuthor);
         }
+        syncFollowButtons();
     }
 
     function addAuthorVideo(item, sid) {
@@ -6002,6 +7135,7 @@
     let feedLastScrollAt = 0;
     let feedUnloadTimer = null;
     let playAttemptToken = 0;
+    let shortSkipStreak = 0;
 
     function getActiveFeedList() {
         if (feedMode === 'favorites') return getFilteredFavorites(activeFavCategory);
@@ -6015,6 +7149,112 @@
 
     function hideUnmuteHint() {
         document.getElementById('ef-unmute-hint')?.classList.remove('show');
+    }
+
+    // 畫面旋轉 90° 與雙指縮放／平移狀態
+    const videoTransform = {
+        slideIndex: -1,
+        rotate: 0,
+        scale: 1,
+        tx: 0,
+        ty: 0,
+    };
+
+    function updateTransformResetPill() {
+        const btn = document.getElementById('ef-transform-reset-btn');
+        if (!btn) return;
+        const active = videoTransform.rotate !== 0 || videoTransform.scale > 1.01;
+        btn.classList.toggle('show', active && feedOpen);
+        if (active) {
+            const parts = [];
+            if (videoTransform.rotate !== 0) parts.push(`${videoTransform.rotate}°`);
+            if (videoTransform.scale > 1.01) parts.push(`${videoTransform.scale.toFixed(1)}x`);
+            btn.textContent = `🔄 ${parts.join(' · ')} 還原`;
+        }
+    }
+
+    function clampVideoPan(slide) {
+        if (!slide || videoTransform.scale <= 1.01) {
+            videoTransform.tx = 0;
+            videoTransform.ty = 0;
+            return;
+        }
+        const rect = slide.getBoundingClientRect();
+        const maxX = Math.max(0, ((rect.width || window.innerWidth) * (videoTransform.scale - 1)) / 2 + 40);
+        const maxY = Math.max(0, ((rect.height || window.innerHeight) * (videoTransform.scale - 1)) / 2 + 40);
+        videoTransform.tx = Math.max(-maxX, Math.min(maxX, videoTransform.tx));
+        videoTransform.ty = Math.max(-maxY, Math.min(maxY, videoTransform.ty));
+    }
+
+    function applyActiveVideoTransform(smooth = false) {
+        const slide = slideElements[activeSlideIndex];
+        const video = slide?.querySelector('video');
+        const scroller = document.getElementById('ef-feed-scroller');
+        if (!slide || !video) return;
+
+        videoTransform.slideIndex = activeSlideIndex;
+        clampVideoPan(slide);
+
+        const isRotated90 = videoTransform.rotate % 180 !== 0;
+        let fitScale = 1;
+        if (isRotated90 && video.videoWidth > 0 && video.videoHeight > 0) {
+            const rect = slide.getBoundingClientRect();
+            const cw = rect.width || window.innerWidth || 1;
+            const ch = rect.height || window.innerHeight || 1;
+            // 計算原本 object-fit: contain 的顯示寬高，旋轉 90° 後縮放至剛好塞滿畫面
+            const baseScale = Math.min(cw / video.videoWidth, ch / video.videoHeight);
+            const dispW = video.videoWidth * baseScale;
+            const dispH = video.videoHeight * baseScale;
+            if (dispW > 0 && dispH > 0) {
+                fitScale = Math.min(cw / dispH, ch / dispW);
+            }
+        }
+
+        const totalScale = videoTransform.scale * fitScale;
+        video.style.transition = smooth ? 'transform 0.2s ease' : 'none';
+        if (videoTransform.rotate === 0 && videoTransform.scale <= 1.01) {
+            video.style.transform = '';
+        } else {
+            video.style.transform = `translate3d(${videoTransform.tx.toFixed(1)}px, ${videoTransform.ty.toFixed(1)}px, 0) scale(${totalScale.toFixed(3)}) rotate(${videoTransform.rotate}deg)`;
+        }
+
+        if (scroller) {
+            scroller.classList.toggle('ef-zoom-locked', videoTransform.scale > 1.02);
+        }
+        updateTransformResetPill();
+    }
+
+    function resetActiveVideoTransform(silent = true) {
+        if (videoTransform.slideIndex >= 0 && slideElements[videoTransform.slideIndex]) {
+            const oldVideo = slideElements[videoTransform.slideIndex].querySelector('video');
+            if (oldVideo) {
+                oldVideo.style.transition = 'none';
+                oldVideo.style.transform = '';
+            }
+        }
+        const curVideo = slideElements[activeSlideIndex]?.querySelector('video');
+        if (curVideo) {
+            curVideo.style.transition = silent ? 'none' : 'transform 0.18s ease';
+            curVideo.style.transform = '';
+        }
+        videoTransform.slideIndex = activeSlideIndex;
+        videoTransform.rotate = 0;
+        videoTransform.scale = 1;
+        videoTransform.tx = 0;
+        videoTransform.ty = 0;
+        document.getElementById('ef-feed-scroller')?.classList.remove('ef-zoom-locked');
+        updateTransformResetPill();
+        if (!silent) showToast('🔄 已還原畫面方向與縮放');
+    }
+
+    function rotateActiveVideo() {
+        videoTransform.rotate = (videoTransform.rotate + 90) % 360;
+        if (videoTransform.rotate === 0 && videoTransform.scale <= 1.01) {
+            videoTransform.tx = 0;
+            videoTransform.ty = 0;
+        }
+        applyActiveVideoTransform(true);
+        showToast(videoTransform.rotate === 0 ? '🔄 畫面已還原 0°' : `🔄 畫面已旋轉 ${videoTransform.rotate}°`);
     }
 
     function tryRestoreTempMutedAudio() {
@@ -6305,8 +7545,11 @@
                     </div>
                 </div>
                 <div class="ef-topbar-group">
+                    <button id="ef-feed-skip-watched" class="ef-pill-btn${config.feedSkipWatched ? ' active' : ''}" type="button" title="抖音模式：開啟後自動略過已看過的影片">${config.feedSkipWatched ? '🆕 僅未看' : '✓ 含已看'}</button>
+                    <button id="ef-feed-min-dur" class="ef-pill-btn${config.minVideoDuration > 0 ? ' active' : ''}" type="button" title="點擊切換最短片長篩選（排除過短片段）">${formatMinDurationLabel(config.minVideoDuration)}</button>
                     <button id="ef-feed-grid-btn" class="ef-pill-btn" type="button" title="九宮格縮圖抽屜 (G)">⊞</button>
                     <button id="ef-feed-focus" class="ef-pill-btn" type="button" title="專注模式：隱藏所有按鈕 (H)">👁️</button>
+                    <button id="ef-feed-follow-list" class="ef-pill-btn" type="button" title="追蹤作者列表">⭐</button>
                     <button id="ef-feed-history" class="ef-pill-btn" type="button" title="觀看紀錄">📜</button>
                     <button id="ef-feed-manage-fav" class="ef-pill-btn" type="button" title="管理收藏清單">📋</button>
                 </div>
@@ -6316,12 +7559,14 @@
             <div id="ef-author-bar">
                 <span id="ef-author-bar-label">👤 追片中</span>
                 <div class="ef-author-bar-actions">
+                    <button id="ef-author-follow-btn" class="ef-author-bar-btn" type="button">⭐ 追蹤</button>
                     <a id="ef-author-profile-link" class="ef-author-bar-btn" href="#" target="_blank" rel="noopener">🔗 作者主頁</a>
                     <button id="ef-author-exit-btn" class="ef-author-bar-btn" type="button">↩ 返回探索</button>
                 </div>
             </div>
             <button id="ef-unmute-hint" type="button">🔇 瀏覽器暫時靜音 · 點一下恢復聲音</button>
             <button id="ef-feed-fullscreen" class="ef-pill-btn ef-fs-bottom-right" type="button" title="切換全螢幕 (F)">⛶</button>
+            <button id="ef-transform-reset-btn" type="button" title="還原旋轉與縮放">🔄 還原畫面</button>
             <button id="ef-focus-exit-btn" type="button" title="退出專注模式 (H)">👁️ 顯示按鈕</button>
             <div id="ef-speed-pill">⏩ ${LONG_PRESS_SPEED}x 倍速播放中</div>
             <div id="ef-feed-scroller">
@@ -6356,14 +7601,37 @@
             updateFeedCounter();
         });
 
+        overlay.querySelector('#ef-feed-skip-watched').addEventListener('click', () => {
+            config.feedSkipWatched = !config.feedSkipWatched;
+            saveConfig();
+            syncControlPanelInputs();
+            syncBlocklistEffects();
+            showToast(config.feedSkipWatched ? '🆕 抖音模式：已略過已看過的影片' : '✓ 抖音模式：顯示全部影片（含已看過）');
+        });
         overlay.querySelector('#ef-feed-grid-btn').addEventListener('click', toggleGridDrawer);
         overlay.querySelector('#ef-feed-close').addEventListener('click', closeFeedMode);
         overlay.querySelector('#ef-feed-fullscreen').addEventListener('click', toggleFullscreen);
         overlay.querySelector('#ef-feed-focus').addEventListener('click', () => setFocusMode(!feedFocusMode));
+        overlay.querySelector('#ef-transform-reset-btn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            resetActiveVideoTransform(false);
+        });
         overlay.querySelector('#ef-focus-exit-btn').addEventListener('click', () => setFocusMode(false));
         overlay.querySelector('#ef-tab-explore').addEventListener('click', () => switchFeedMode('explore'));
         overlay.querySelector('#ef-tab-fav').addEventListener('click', () => switchFeedMode('favorites'));
         overlay.querySelector('#ef-author-exit-btn').addEventListener('click', () => switchFeedMode('explore'));
+        overlay.querySelector('#ef-feed-min-dur').addEventListener('click', () => {
+            const idx = DURATION_STEPS.indexOf(Number(config.minVideoDuration) || 0);
+            config.minVideoDuration = DURATION_STEPS[(idx + 1) % DURATION_STEPS.length];
+            saveConfig();
+            syncControlPanelInputs();
+            syncBlocklistEffects();
+            showToast(config.minVideoDuration > 0 ? `⏱️ 已啟用：自動排除小於 ${config.minVideoDuration} 秒的短片` : '⏱️ 已關閉最短片長限制');
+        });
+        overlay.querySelector('#ef-feed-follow-list').addEventListener('click', openFollowModal);
+        overlay.querySelector('#ef-author-follow-btn').addEventListener('click', () => {
+            if (currentBingeAuthor) toggleFollowAuthor(currentBingeAuthor, currentBingeAuthorUrl);
+        });
         overlay.querySelector('#ef-feed-history').addEventListener('click', openWatchHistoryModal);
         overlay.querySelector('#ef-feed-manage-fav').addEventListener('click', openFavManager);
         overlay.querySelector('#ef-feed-tail-btn').addEventListener('click', () => {
@@ -6458,12 +7726,14 @@
             if (
                 document.getElementById('ef-fav-modal')?.classList.contains('open') ||
                 document.getElementById('ef-history-modal')?.classList.contains('open') ||
+                document.getElementById('ef-follow-modal')?.classList.contains('open') ||
                 document.getElementById('ef-cloud-modal')?.classList.contains('open') ||
                 document.getElementById('ef-blacklist-modal')?.classList.contains('open')
             ) {
                 if (e.key === 'Escape') {
                     closeFavManager();
                     closeWatchHistoryModal();
+                    closeFollowModal();
                     closeCloudSyncModal();
                     closeBlacklistModal();
                 }
@@ -6512,6 +7782,9 @@
             } else if (e.key === 'g' || e.key === 'G') {
                 e.preventDefault();
                 toggleGridDrawer();
+            } else if (e.key === 'o' || e.key === 'O') {
+                e.preventDefault();
+                rotateActiveVideo();
             }
         });
     }
@@ -6744,15 +8017,97 @@
             return true;
         };
 
+        // 雙指縮放（1x～3.5x）與放大後單指平移
+        let isPinching = false;
+        let pinchStartDist = 0;
+        let pinchStartScale = 1;
+        let pinchStartMidX = 0;
+        let pinchStartMidY = 0;
+        let pinchStartTx = 0;
+        let pinchStartTy = 0;
+        let isZoomPanning = false;
+        let panStartX = 0;
+        let panStartY = 0;
+        let panOriginTx = 0;
+        let panOriginTy = 0;
+
+        video.addEventListener(
+            'touchstart',
+            (e) => {
+                if (index !== activeSlideIndex) return;
+                if (e.touches && e.touches.length === 2) {
+                    isPinching = true;
+                    isZoomPanning = false;
+                    pointerDown = false;
+                    clearTimeout(longPressTimer);
+                    clearTimeout(singleTapTimer);
+                    if (dragAxis === 'x') endScrub(false);
+                    endLongPress();
+
+                    const [t1, t2] = [e.touches[0], e.touches[1]];
+                    pinchStartDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+                    pinchStartScale = videoTransform.scale;
+                    pinchStartMidX = (t1.clientX + t2.clientX) / 2;
+                    pinchStartMidY = (t1.clientY + t2.clientY) / 2;
+                    pinchStartTx = videoTransform.tx;
+                    pinchStartTy = videoTransform.ty;
+                } else if (e.touches && e.touches.length === 1 && videoTransform.scale > 1.02) {
+                    isZoomPanning = true;
+                    panStartX = e.touches[0].clientX;
+                    panStartY = e.touches[0].clientY;
+                    panOriginTx = videoTransform.tx;
+                    panOriginTy = videoTransform.ty;
+                }
+            },
+            { passive: true }
+        );
+
         video.addEventListener(
             'touchmove',
             (e) => {
+                if (isPinching && e.touches && e.touches.length === 2) {
+                    if (e.cancelable) e.preventDefault();
+                    const [t1, t2] = [e.touches[0], e.touches[1]];
+                    const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+                    const midX = (t1.clientX + t2.clientX) / 2;
+                    const midY = (t1.clientY + t2.clientY) / 2;
+
+                    videoTransform.scale = Math.max(1, Math.min(3.5, pinchStartScale * (dist / pinchStartDist)));
+                    videoTransform.tx = pinchStartTx + (midX - pinchStartMidX);
+                    videoTransform.ty = pinchStartTy + (midY - pinchStartMidY);
+                    applyActiveVideoTransform(false);
+                    return;
+                }
+                if (isZoomPanning && videoTransform.scale > 1.02 && e.touches && e.touches.length === 1) {
+                    if (e.cancelable) e.preventDefault();
+                    videoTransform.tx = panOriginTx + (e.touches[0].clientX - panStartX);
+                    videoTransform.ty = panOriginTy + (e.touches[0].clientY - panStartY);
+                    applyActiveVideoTransform(false);
+                    return;
+                }
                 if (dragAxis === 'x' && e.cancelable) {
                     e.preventDefault();
                 }
             },
             { passive: false }
         );
+
+        const handlePinchEnd = (e) => {
+            if (isPinching && (!e.touches || e.touches.length < 2)) {
+                isPinching = false;
+                if (videoTransform.scale <= 1.06) {
+                    videoTransform.scale = 1;
+                    videoTransform.tx = 0;
+                    videoTransform.ty = 0;
+                    applyActiveVideoTransform(true);
+                }
+            }
+            if (isZoomPanning && (!e.touches || e.touches.length === 0)) {
+                isZoomPanning = false;
+            }
+        };
+        video.addEventListener('touchend', handlePinchEnd, { passive: true });
+        video.addEventListener('touchcancel', handlePinchEnd, { passive: true });
 
         video.addEventListener('pointerdown', (e) => {
             if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -6782,7 +8137,7 @@
 
         video.addEventListener('pointermove', (e) => {
             if (!pointerDown || e.pointerId !== activePointerId) return;
-            if (isLongPressing) return;
+            if (isLongPressing || isPinching || videoTransform.scale > 1.02) return;
 
             const dx = e.clientX - startX;
             const dy = e.clientY - startY;
@@ -6969,6 +8324,10 @@
                             <span class="ef-action-label ef-lbl-loop">${config.feedAutoNext ? '連播' : '循環'}</span>
                         </div>
                         <div class="ef-action-wrap">
+                            <button class="ef-action-btn ef-btn-rotate" type="button" title="旋轉畫面 90° (O)">🔄</button>
+                            <span class="ef-action-label">旋轉90°</span>
+                        </div>
+                        <div class="ef-action-wrap">
                             <button class="ef-action-btn ef-btn-fit" type="button" title="切換畫面比例">${config.feedCoverMode ? '🔲' : '🖼️'}</button>
                             <span class="ef-action-label ef-lbl-fit">${config.feedCoverMode ? '滿版' : '完整'}</span>
                         </div>
@@ -6986,6 +8345,7 @@
                             <span>@${escapeHtml(cleanAuthor)}</span>
                             <span class="ef-slide-author-tag">${isCurrentBinge ? '主頁 ↗' : '追片 ▸'}</span>
                         </button>
+                        <button class="ef-slide-follow-btn ${isAuthorFollowed(cleanAuthor) ? 'is-followed' : ''}" data-author="${escapeHtml(cleanAuthor)}" type="button" title="追蹤／取消追蹤這位作者">${isAuthorFollowed(cleanAuthor) ? '★ 已追蹤' : '＋ 追蹤'}</button>
                     ` : ''}
                     <span class="ef-album-pos"></span>
                 </div>
@@ -7016,6 +8376,13 @@
                 }
             });
         }
+        const followBtn = slide.querySelector('.ef-slide-follow-btn');
+        if (followBtn) {
+            followBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                toggleFollowAuthor(cleanAuthor, item.authorUrl);
+            });
+        }
 
         video.addEventListener('ended', () => {
             if (!feedOpen || index !== activeSlideIndex) return;
@@ -7039,6 +8406,29 @@
         video.addEventListener('loadedmetadata', () => {
             video.playbackRate = config.playbackRate;
             timeText.textContent = `${formatTime(video.currentTime)} / ${formatTime(video.duration)}`;
+            if (Number.isFinite(video.duration) && video.duration > 0) {
+                saveVideoDuration(item.src, video.duration);
+                const minSec = Number(config.minVideoDuration) || 0;
+                if (
+                    feedOpen &&
+                    (feedMode === 'explore' || feedMode === 'author') &&
+                    minSec > 0 &&
+                    video.duration < minSec &&
+                    index === activeSlideIndex &&
+                    !feedIsTouching
+                ) {
+                    const list = getActiveFeedList();
+                    if (index + 1 < list.length && shortSkipStreak < 15) {
+                        shortSkipStreak++;
+                        video.pause();
+                        showToast(`⏩ 已略過過短片段 (${Math.round(video.duration)}秒 < ${minSec}秒)`);
+                        scrollToSlide(index + 1, 'auto');
+                        activateSlide(index + 1);
+                    }
+                } else if (index === activeSlideIndex && video.duration >= minSec) {
+                    shortSkipStreak = 0;
+                }
+            }
         });
 
         video.addEventListener('play', () => {
@@ -7111,6 +8501,10 @@
         slide.querySelector('.ef-btn-loop').addEventListener('click', (e) => {
             e.stopPropagation();
             toggleFeedAutoNext();
+        });
+        slide.querySelector('.ef-btn-rotate').addEventListener('click', (e) => {
+            e.stopPropagation();
+            rotateActiveVideo();
         });
         slide.querySelector('.ef-btn-fit').addEventListener('click', (e) => {
             e.stopPropagation();
@@ -7212,6 +8606,9 @@
     }
 
     function activateSlide(index) {
+        if (videoTransform.slideIndex !== index && (videoTransform.rotate !== 0 || videoTransform.scale > 1.01)) {
+            resetActiveVideoTransform(true);
+        }
         activeSlideIndex = index;
         const myToken = ++playAttemptToken;
         closeAllSideMoreMenus();
@@ -7536,6 +8933,7 @@
         closeCategoryPicker();
         closeAllSideMoreMenus();
         hideUnmuteHint();
+        resetActiveVideoTransform(true);
         feedOpen = false;
         pendingSkipAlbumUrl = null;
         pauseAllFeedVideos();
@@ -7906,7 +9304,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '4.6.1',
+            version: '5.0.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -7916,6 +9314,10 @@
             blockedKeywords: [...blockedKeywords],
             customHiddenSelectors: [...customHiddenSelectors],
             watchHistory: watchHistory.map((h) => ({ ...h })),
+            resumeBookmarks: loadResumeBookmarks(),
+            watchedAlbums: [...watchedAlbums],
+            watchedVideos: [...watchedVideos],
+            followedAuthors: followedAuthors.map((a) => ({ ...a })),
         };
     }
 
@@ -7954,7 +9356,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '4.6.1',
+            version: '5.0.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -7990,6 +9392,20 @@
         setChk('ef-chk-photos', config.hidePhotos);
         setChk('ef-chk-infinite', config.autoNextPage);
         setChk('ef-chk-deep', config.deepScan);
+        setChk('ef-chk-hide-watched', config.hideWatched);
+        setChk('ef-chk-feed-skip-watched', config.feedSkipWatched);
+        const skipPill = document.getElementById('ef-feed-skip-watched');
+        if (skipPill) {
+            skipPill.classList.toggle('active', !!config.feedSkipWatched);
+            skipPill.textContent = config.feedSkipWatched ? '🆕 僅未看' : '✓ 含已看';
+        }
+        const durSel = document.getElementById('ef-sel-min-duration');
+        if (durSel) durSel.value = String(Number(config.minVideoDuration) || 0);
+        const durPill = document.getElementById('ef-feed-min-dur');
+        if (durPill) {
+            durPill.classList.toggle('active', (Number(config.minVideoDuration) || 0) > 0);
+            durPill.textContent = formatMinDurationLabel(config.minVideoDuration);
+        }
 
         const panel = document.getElementById('ef-panel');
         const toggleIcon = document.getElementById('ef-toggle-icon');
@@ -8064,6 +9480,9 @@
                     'feedAutoNext',
                     'feedCoverMode',
                     'cleanCardUi',
+                    'hideWatched',
+                    'feedSkipWatched',
+                    'aiOnlyMatched',
                 ];
 
                 boolKeys.forEach((k) => {
@@ -8084,6 +9503,20 @@
                 const cSize = Number(parsed.config.coverSize);
                 if (cSize === 0 || (Number.isFinite(cSize) && cSize >= 18 && cSize <= 50)) {
                     config.coverSize = Math.round(cSize);
+                    configRestored = true;
+                }
+                const minDur = Number(parsed.config.minVideoDuration);
+                if (Number.isFinite(minDur) && minDur >= 0 && minDur <= 300) {
+                    config.minVideoDuration = Math.round(minDur);
+                    configRestored = true;
+                }
+                if (typeof parsed.config.aiKeywords === 'string') {
+                    config.aiKeywords = parsed.config.aiKeywords;
+                    configRestored = true;
+                }
+                const aiTh = Number(parsed.config.aiThreshold);
+                if (Number.isFinite(aiTh) && aiTh >= 40 && aiTh <= 90) {
+                    config.aiThreshold = Math.round(aiTh);
                     configRestored = true;
                 }
                 if (configRestored) saveConfig();
@@ -8208,6 +9641,88 @@
                         saveWatchHistory();
                     }
                 }
+            }
+
+            // 4.6) 合併或重建斷點續刷頁碼
+            if (isObj && parsed.resumeBookmarks && typeof parsed.resumeBookmarks === 'object' && !Array.isArray(parsed.resumeBookmarks)) {
+                const nextMap = replace ? {} : loadResumeBookmarks();
+                for (const [k, v] of Object.entries(parsed.resumeBookmarks)) {
+                    if (!k || !v || typeof v !== 'object') continue;
+                    const existing = nextMap[k];
+                    if (!existing || (Number(v.updatedAt) || 0) > (Number(existing.updatedAt) || 0)) {
+                        nextMap[k] = v;
+                    }
+                }
+                const sorted = Object.entries(nextMap).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+                GM_setValue(RESUME_STORAGE_KEY, Object.fromEntries(sorted.slice(0, 40)));
+            }
+
+            // 4.7) 合併或重建「已看過」紀錄
+            if (isObj && (Array.isArray(parsed.watchedAlbums) || Array.isArray(parsed.watchedVideos))) {
+                if (replace) {
+                    watchedAlbums = Array.isArray(parsed.watchedAlbums)
+                        ? Array.from(new Set(parsed.watchedAlbums.map((s) => String(s || '').trim()).filter(Boolean))).slice(0, 1500)
+                        : [];
+                    watchedVideos = Array.isArray(parsed.watchedVideos)
+                        ? Array.from(new Set(parsed.watchedVideos.map((s) => String(s || '').trim()).filter(Boolean))).slice(0, 2000)
+                        : [];
+                } else {
+                    if (Array.isArray(parsed.watchedAlbums)) {
+                        for (const a of parsed.watchedAlbums) {
+                            const s = String(a || '').trim();
+                            if (s && !watchedAlbumSet.has(s)) watchedAlbums.push(s);
+                        }
+                        watchedAlbums = watchedAlbums.slice(0, 1500);
+                    }
+                    if (Array.isArray(parsed.watchedVideos)) {
+                        for (const v of parsed.watchedVideos) {
+                            const s = String(v || '').trim();
+                            if (s && !watchedVideoSet.has(s)) watchedVideos.push(s);
+                        }
+                        watchedVideos = watchedVideos.slice(0, 2000);
+                    }
+                }
+                watchedAlbumSet = new Set(watchedAlbums);
+                watchedVideoSet = new Set(watchedVideos);
+                saveWatchedData();
+                document.querySelectorAll('[data-ef-processed]').forEach(applyCardWatchedState);
+            }
+
+            // 4.8) 合併或重建追蹤作者列表
+            if (isObj && Array.isArray(parsed.followedAuthors)) {
+                if (replace) {
+                    followedAuthors = parsed.followedAuthors
+                        .filter((a) => a && typeof a.name === 'string' && a.name.trim())
+                        .map((a) => ({
+                            name: a.name.replace(/^@+/, '').trim(),
+                            url: a.url || buildAuthorProfileUrl(a.name),
+                            addedAt: Number(a.addedAt) || Date.now(),
+                            lastAlbumId: String(a.lastAlbumId || ''),
+                            lastCheckedAt: Number(a.lastCheckedAt) || 0,
+                            hasNew: !!a.hasNew,
+                        }))
+                        .slice(0, 300);
+                    saveFollowedAuthors();
+                } else {
+                    let flAdded = 0;
+                    for (const a of parsed.followedAuthors) {
+                        const clean = String(a?.name || '').replace(/^@+/, '').trim();
+                        if (clean && !followedAuthorLowerSet.has(clean.toLowerCase())) {
+                            followedAuthors.push({
+                                name: clean,
+                                url: a.url || buildAuthorProfileUrl(clean),
+                                addedAt: Number(a.addedAt) || Date.now(),
+                                lastAlbumId: String(a.lastAlbumId || ''),
+                                lastCheckedAt: Number(a.lastCheckedAt) || 0,
+                                hasNew: !!a.hasNew,
+                            });
+                            followedAuthorLowerSet.add(clean.toLowerCase());
+                            flAdded++;
+                        }
+                    }
+                    if (flAdded > 0) saveFollowedAuthors();
+                }
+                syncFollowButtons();
             }
         } finally {
             isRestoringFromCloud = prevRestoring;
@@ -9223,6 +10738,40 @@
         document.getElementById('ef-cloud-modal')?.classList.remove('open');
     }
 
+    async function autoCheckCloudUpdatesOnLoad() {
+        if (cloudBusy || isRestoringFromCloud || !cloudConfig.autoSync) return;
+        const provider = cloudConfig.activeProvider;
+        if (!hasCloudCredentials(provider)) return;
+
+        // 2 分鐘冷卻，避免每次換頁頻繁請求雲端 API
+        try {
+            const lastCheck = Number(sessionStorage.getItem('ef_cloud_auto_pull_ts') || 0);
+            if (Date.now() - lastCheck < 120000) return;
+            sessionStorage.setItem('ef_cloud_auto_pull_ts', String(Date.now()));
+        } catch (_) {}
+
+        cloudBusy = true;
+        try {
+            const remote = await cloudFetchRemote(provider);
+            if (!remote.exists || !remote.data) return;
+            if (remote.updatedAt > (cloudConfig.lastSyncAt || 0) + 3000) {
+                const res = importJsonBackupOrFavorites(remote.data, { replace: false, fromCloud: true, silent: true });
+                if (res.ok) {
+                    cloudConfig.lastSyncAt = Math.max(remote.updatedAt, Date.now());
+                    cloudConfig.lastSyncProvider = provider;
+                    cloudConfig.lastSyncNote = `進頁自動同步完成（收藏 +${res.favAdded}）`;
+                    saveCloudConfig();
+                    updateCloudStatusUI(cloudConfig.lastSyncNote);
+                    showToast(`☁️ 已自動從雲端同步最新資料`);
+                }
+            }
+        } catch (_) {
+            // 背景靜默檢查失敗時不打擾使用者
+        } finally {
+            cloudBusy = false;
+        }
+    }
+
     // ==================== 15.6 收藏管理視窗（含搜尋與批次分類） ====================
     let modalFavSearch = '';
     let favBatchMode = false;
@@ -9671,6 +11220,12 @@
         const type = el.dataset.efType;
         let shouldHide = el.dataset.efBlocked === '1';
 
+        if (!shouldHide && config.hideWatched && el.dataset.efWatched === '1') {
+            shouldHide = true;
+        }
+        if (!shouldHide && config.aiOnlyMatched && aiMatchedAlbumKeys.size > 0 && el.dataset.efAiMatched !== '1') {
+            shouldHide = true;
+        }
         if (!shouldHide && config.onlyVertical) {
             if (type === 'horizontal' || type === 'pending') shouldHide = true;
             if (type === 'photo' && config.hidePhotos) shouldHide = true;
@@ -9694,6 +11249,7 @@
         const feedBtn = document.getElementById('ef-open-feed-btn');
         const favBtn = document.getElementById('ef-open-fav-btn');
         const histBtn = document.getElementById('ef-open-hist-btn');
+        const followBtn = document.getElementById('ef-open-follow-btn');
         const blBtn = document.getElementById('ef-open-bl-btn');
         const hrBtn = document.getElementById('ef-open-hr-btn');
 
@@ -9701,6 +11257,7 @@
         if (feedBtn) feedBtn.textContent = `🎬 抖音滑動模式 (${feedVideos.length})`;
         if (favBtn) favBtn.textContent = `❤️ 收藏 (${favorites.length})`;
         if (histBtn) histBtn.textContent = `📜 觀看紀錄 (${watchHistory.length})`;
+        if (followBtn) followBtn.textContent = `⭐ 追蹤 (${followedAuthors.length})`;
         if (blBtn) blBtn.textContent = `🚫 黑名單 (${blTotal})`;
         if (hrBtn) hrBtn.textContent = `管理 (${customHiddenSelectors.length})`;
         updateFeedCounter();
@@ -9744,7 +11301,11 @@
                     <button id="ef-open-fav-btn" class="ef-panel-btn ef-panel-subbtn" type="button">❤️ 收藏 (${favorites.length})</button>
                     <button id="ef-open-hist-btn" class="ef-panel-btn ef-panel-subbtn" type="button">📜 觀看紀錄 (${watchHistory.length})</button>
                 </div>
-                <button id="ef-open-bl-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🚫 黑名單 (${blTotal})</button>
+                <div class="ef-btn-grid">
+                    <button id="ef-open-follow-btn" class="ef-panel-btn ef-panel-subbtn" type="button">⭐ 追蹤 (${followedAuthors.length})</button>
+                    <button id="ef-open-bl-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🚫 黑名單 (${blTotal})</button>
+                </div>
+                ${!IS_ALBUM_PAGE ? `<button id="ef-open-ai-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🤖 AI 畫面關鍵字偵測</button>` : ''}
                 <div class="ef-btn-split">
                     <button id="ef-start-picker-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🎯 點選隱藏元件</button>
                     <button id="ef-open-hr-btn" class="ef-panel-btn ef-panel-subbtn" type="button">管理 (${customHiddenSelectors.length})</button>
@@ -9807,7 +11368,27 @@
                 <label class="ef-row">
                     <span>列表深度掃描</span>
                     <input type="checkbox" id="ef-chk-deep" ${config.deepScan ? 'checked' : ''}>
+                </label>
+                <label class="ef-row">
+                    <span>列表隱藏已看過</span>
+                    <input type="checkbox" id="ef-chk-hide-watched" ${config.hideWatched ? 'checked' : ''}>
                 </label>` : ''}
+                <label class="ef-row">
+                    <span>抖音略過已看過</span>
+                    <input type="checkbox" id="ef-chk-feed-skip-watched" ${config.feedSkipWatched ? 'checked' : ''}>
+                </label>
+                <label class="ef-row">
+                    <span>最短片長篩選</span>
+                    <select id="ef-sel-min-duration" class="ef-select">
+                        <option value="0" ${config.minVideoDuration === 0 ? 'selected' : ''}>不限</option>
+                        <option value="5" ${config.minVideoDuration === 5 ? 'selected' : ''}>≥ 5 秒</option>
+                        <option value="10" ${config.minVideoDuration === 10 ? 'selected' : ''}>≥ 10 秒</option>
+                        <option value="15" ${config.minVideoDuration === 15 ? 'selected' : ''}>≥ 15 秒</option>
+                        <option value="20" ${config.minVideoDuration === 20 ? 'selected' : ''}>≥ 20 秒</option>
+                        <option value="30" ${config.minVideoDuration === 30 ? 'selected' : ''}>≥ 30 秒</option>
+                        <option value="60" ${config.minVideoDuration === 60 ? 'selected' : ''}>≥ 60 秒</option>
+                    </select>
+                </label>
                 <div id="ef-stats">初始化中...</div>
             </div>
         `;
@@ -9824,6 +11405,8 @@
         panel.querySelector('#ef-open-feed-btn').addEventListener('click', () => openFeedMode('explore'));
         panel.querySelector('#ef-open-fav-btn').addEventListener('click', openFavManager);
         panel.querySelector('#ef-open-hist-btn').addEventListener('click', openWatchHistoryModal);
+        panel.querySelector('#ef-open-follow-btn').addEventListener('click', openFollowModal);
+        panel.querySelector('#ef-open-ai-btn')?.addEventListener('click', openAiModal);
         panel.querySelector('#ef-open-bl-btn').addEventListener('click', openBlacklistModal);
         panel.querySelector('#ef-start-picker-btn').addEventListener('click', startElementPicker);
         panel.querySelector('#ef-open-hr-btn').addEventListener('click', openHiddenRulesModal);
@@ -9928,7 +11511,62 @@
             });
         }
 
+        const hideWatchedChk = panel.querySelector('#ef-chk-hide-watched');
+        if (hideWatchedChk) {
+            hideWatchedChk.addEventListener('change', (e) => {
+                config.hideWatched = e.target.checked;
+                saveConfig();
+                applyAllFilters();
+                showToast(config.hideWatched ? '✓ 列表已隱藏看過的相簿' : '已恢復顯示看過的相簿');
+            });
+        }
+
+        const feedSkipWatchedChk = panel.querySelector('#ef-chk-feed-skip-watched');
+        if (feedSkipWatchedChk) {
+            feedSkipWatchedChk.addEventListener('change', (e) => {
+                config.feedSkipWatched = e.target.checked;
+                saveConfig();
+                syncControlPanelInputs();
+                syncBlocklistEffects();
+                showToast(config.feedSkipWatched ? '🆕 抖音模式：已略過已看過的影片' : '✓ 抖音模式：顯示全部影片');
+            });
+        }
+
+        const minDurSel = panel.querySelector('#ef-sel-min-duration');
+        if (minDurSel) {
+            minDurSel.addEventListener('change', (e) => {
+                config.minVideoDuration = Number(e.target.value) || 0;
+                saveConfig();
+                syncControlPanelInputs();
+                syncBlocklistEffects();
+                showToast(config.minVideoDuration > 0 ? `⏱️ 已設定排除小於 ${config.minVideoDuration} 秒的短片` : '⏱️ 已取消最短片長限制');
+            });
+        }
+
         updateStats();
+    }
+
+    function checkAndShowUpdateNotice() {
+        if (!document.body) return;
+        const lastSeen = String(GM_getValue(LAST_SEEN_VERSION_KEY, '') || '');
+        if (lastSeen === SCRIPT_VERSION) return;
+        GM_setValue(LAST_SEEN_VERSION_KEY, SCRIPT_VERSION);
+
+        if (document.getElementById('ef-changelog-toast')) return;
+        const card = document.createElement('div');
+        card.id = 'ef-changelog-toast';
+        card.innerHTML = `
+            <div class="ef-cl-head">
+                <span>🎉 已更新至 v${escapeHtml(SCRIPT_VERSION)}</span>
+                <button id="ef-cl-toast-close" class="ef-small-btn" type="button" style="padding:2px 8px;">知道了</button>
+            </div>
+            <ul>${CHANGELOG_SUMMARY.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
+        `;
+        document.body.appendChild(card);
+
+        const dismiss = () => card.remove();
+        card.querySelector('#ef-cl-toast-close').addEventListener('click', dismiss);
+        setTimeout(dismiss, 14000);
     }
 
     // ==================== 17. 啟動入口 ====================
@@ -9960,6 +11598,11 @@
         setupInfiniteScroll();
         initResumeBreakpoint();
         initCardPreview();
+        if (IS_ALBUM_PAGE) {
+            markAsWatched(window.location.href, '');
+        }
+        checkAndShowUpdateNotice();
+        setTimeout(autoCheckCloudUpdatesOnLoad, 2400);
 
         [600, 1600, 3200].forEach((ms) => setTimeout(() => {
             processSuggestedUsers();
