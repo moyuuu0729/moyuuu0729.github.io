@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.0.0
+// @version      5.1.0
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,14 +79,22 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.0.0';
+    const SCRIPT_VERSION = '5.1.0';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
+    const THEME_PRESET_COLORS = [
+        { name: '櫻花粉', hex: '#eb6395' },
+        { name: '電光藍', hex: '#3b82f6' },
+        { name: '賽博紫', hex: '#a855f7' },
+        { name: '翡翠綠', hex: '#10b981' },
+        { name: '琥珀金', hex: '#f59e0b' },
+        { name: '烈焰紅', hex: '#ef4444' },
+    ];
     const CHANGELOG_SUMMARY = [
-        '🤖 新增本機 AI 畫面關鍵字偵測（CLIP 模型，免 API Key、不審查）',
-        '🎯 支援中英文關鍵字比對封面與影片縮圖，命中顯示分數標籤',
-        '🔍 支援「只顯示 AI 命中項目」過濾列表與抖音模式影片',
+        '🗂️ 浮動豎屏工具改為 4 大分頁（常用 / 過濾 / 外觀 / 管理），介面更清爽',
+        '🎨 新增主題樣式（暗黑 / 毛玻璃 / 純黑 / 午夜紫）與 6 色＋自訂強調色',
+        '🛡️ 強化去廣告：自動偵測並移除網站最頂部整排外部廣告連結欄位',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -118,6 +126,9 @@
         aiKeywords: '',
         aiThreshold: 60,
         aiOnlyMatched: false,
+        panelTab: 'quick',
+        themeStyle: 'dark',
+        themeColor: '#eb6395',
     };
 
     const config = {
@@ -140,6 +151,9 @@
         aiKeywords: String(GM_getValue('aiKeywords', DEFAULT_CONFIG.aiKeywords) || ''),
         aiThreshold: Number(GM_getValue('aiThreshold', DEFAULT_CONFIG.aiThreshold)) || 60,
         aiOnlyMatched: !!GM_getValue('aiOnlyMatched', DEFAULT_CONFIG.aiOnlyMatched),
+        panelTab: String(GM_getValue('panelTab', DEFAULT_CONFIG.panelTab) || 'quick'),
+        themeStyle: String(GM_getValue('themeStyle', DEFAULT_CONFIG.themeStyle) || 'dark'),
+        themeColor: String(GM_getValue('themeColor', DEFAULT_CONFIG.themeColor) || '#eb6395'),
     };
 
     let isRestoringFromCloud = false;
@@ -610,6 +624,43 @@
             root.style.removeProperty('--ef-total-gap');
             root.style.removeProperty('--ef-card-pct');
         }
+
+        const accent = /^#[0-9a-f]{6}$/i.test(config.themeColor) ? config.themeColor : '#eb6395';
+        root.style.setProperty('--ef-accent', accent);
+        root.style.setProperty('--ef-accent-soft', `${accent}40`);
+        root.style.setProperty('--ef-accent-glow', `${accent}59`);
+
+        const styleMap = {
+            dark: {
+                panelBg: 'rgba(20, 20, 26, 0.94)',
+                panelBorder: 'rgba(255, 255, 255, 0.14)',
+                modalBg: '#16161d',
+                headerBg: 'rgba(255, 255, 255, 0.06)',
+            },
+            glass: {
+                panelBg: 'rgba(18, 20, 28, 0.68)',
+                panelBorder: 'rgba(255, 255, 255, 0.24)',
+                modalBg: 'rgba(20, 22, 32, 0.86)',
+                headerBg: 'rgba(255, 255, 255, 0.1)',
+            },
+            oled: {
+                panelBg: 'rgba(0, 0, 0, 0.96)',
+                panelBorder: 'rgba(255, 255, 255, 0.18)',
+                modalBg: '#060608',
+                headerBg: 'rgba(255, 255, 255, 0.05)',
+            },
+            midnight: {
+                panelBg: 'rgba(15, 23, 42, 0.94)',
+                panelBorder: 'rgba(148, 163, 184, 0.26)',
+                modalBg: '#0f172a',
+                headerBg: 'rgba(148, 163, 184, 0.12)',
+            },
+        };
+        const st = styleMap[config.themeStyle] || styleMap.dark;
+        root.style.setProperty('--ef-panel-bg', st.panelBg);
+        root.style.setProperty('--ef-panel-border', st.panelBorder);
+        root.style.setProperty('--ef-modal-bg', st.modalBg);
+        root.style.setProperty('--ef-header-bg', st.headerBg);
     }
 
     syncRootFeatureClasses();
@@ -963,6 +1014,47 @@
 
         processSuggestedUsers();
 
+        // 專門移除網站最頂部整排外部廣告／合作導流連結欄位（保留 Erome 主導覽列）
+        const cleanTopAdLinksBar = () => {
+            const coreNavPattern = /^\/(?:$|explore|search|login|register|upload|account|profile|a\/)/i;
+            const candidates = document.querySelectorAll('body > div, body > section, body > aside, header > div, nav > div, .navbar + div, #top-bar, .top-bar, .promo-bar, .top-links, .partner-links, [class*="top-ad"], [class*="promo"]');
+            candidates.forEach((el) => {
+                if (!el || el.nodeType !== 1 || isOurUiElement(el)) return;
+                if (el.id === 'albums' || el.id === 'page' || el.id === 'content' || el.querySelector('#albums, .album, .media-group, form[action*="search"], input[type="search"], input[name="q"]')) return;
+                const rect = el.getBoundingClientRect();
+                if (rect.height <= 0 || rect.height > 150 || rect.top > 180) return;
+
+                const links = Array.from(el.querySelectorAll('a[href]'));
+                if (links.length === 0) return;
+
+                let externalOrAdCount = 0;
+                let coreNavCount = 0;
+                for (const a of links) {
+                    const href = a.getAttribute('href') || a.href || '';
+                    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) continue;
+                    if (!isSameOriginUrl(href) || isAdUrl(href)) {
+                        externalOrAdCount++;
+                    } else {
+                        try {
+                            const p = new URL(href, window.location.href).pathname;
+                            if (/^\/(out|go|click|redirect|banner|promo|ad|ads|sponsor) /i.test(p)) {
+                                externalOrAdCount++;
+                            } else if (coreNavPattern.test(p)) {
+                                coreNavCount++;
+                            }
+                        } catch (_) {}
+                    }
+                }
+
+                // 若該頂部橫條幾乎都是外部／廣告導流連結且不含主站導覽，直接隱藏整個欄位
+                if (externalOrAdCount >= 1 && coreNavCount === 0 && externalOrAdCount >= Math.ceil(links.length * 0.5)) {
+                    el.dataset.efAdBlocked = '1';
+                    el.classList.add('ef-ad-hidden');
+                }
+            });
+        };
+        cleanTopAdLinksBar();
+
         const albumsContainer = getAlbumsContainer();
         if (albumsContainer) {
             Array.from(albumsContainer.children).forEach((child) => {
@@ -1265,6 +1357,32 @@
             color: #f3f4f6;
         }
 
+        /* 無縫遞補排版：不論是否調整封面大小，一律移除留空、clearfix 與空白佔位 */
+        .ef-grid-container {
+            display: flex !important;
+            flex-wrap: wrap !important;
+            align-items: flex-start !important;
+            align-content: flex-start !important;
+        }
+        .ef-grid-container::before,
+        .ef-grid-container::after,
+        .ef-grid-container > .clearfix,
+        .ef-grid-container > br,
+        .ef-grid-container > .ef-page-divider,
+        .ef-grid-container > :not(.album):not([id^="album-"]):not(.pagination) {
+            display: none !important;
+            content: none !important;
+        }
+        .ef-grid-container > .album,
+        .ef-grid-container > div[id^="album-"] {
+            float: none !important;
+            clear: none !important;
+        }
+        .ef-grid-container > .pagination {
+            flex: 0 0 100% !important;
+            grid-column: 1 / -1 !important;
+        }
+
         /* 自訂封面大小與多欄排列（1～4 欄，保持比例不變） */
         html.ef-grid-custom .ef-grid-container {
             display: grid !important;
@@ -1272,6 +1390,7 @@
                 var(--ef-grid-cols, 2),
                 minmax(0, calc((100% - var(--ef-total-gap, 10px)) * var(--ef-card-pct, 0.5)))
             ) !important;
+            grid-auto-flow: row dense !important;
             gap: var(--ef-grid-gap, 10px) !important;
             justify-content: center !important;
             align-items: start !important;
@@ -1279,13 +1398,6 @@
             box-sizing: border-box !important;
             margin-left: 0 !important;
             margin-right: 0 !important;
-        }
-        /* 移除 Bootstrap 假元素與 clearfix，避免佔用多餘空位 */
-        html.ef-grid-custom .ef-grid-container::before,
-        html.ef-grid-custom .ef-grid-container::after,
-        html.ef-grid-custom .ef-grid-container > .clearfix {
-            display: none !important;
-            content: none !important;
         }
         html.ef-grid-custom .ef-grid-container > .album,
         html.ef-grid-custom .ef-grid-container > div[id^="album-"] {
@@ -3128,6 +3240,116 @@
         }
         #ef-changelog-toast li {
             margin-bottom: 3px;
+        }
+
+        /* 浮動面板分類頁籤與主題樣式支援 */
+        :root {
+            --ef-accent: #eb6395;
+            --ef-accent-soft: rgba(235, 99, 149, 0.25);
+            --ef-accent-glow: rgba(235, 99, 149, 0.35);
+            --ef-panel-bg: rgba(20, 20, 26, 0.94);
+            --ef-panel-border: rgba(255, 255, 255, 0.14);
+            --ef-modal-bg: #16161d;
+            --ef-header-bg: rgba(255, 255, 255, 0.06);
+        }
+        #ef-panel {
+            background: var(--ef-panel-bg) !important;
+            border-color: var(--ef-panel-border) !important;
+        }
+        #ef-header {
+            background: var(--ef-header-bg) !important;
+        }
+        .ef-modal-card {
+            background: var(--ef-modal-bg) !important;
+        }
+        #ef-open-feed-btn,
+        .ef-card-play-btn {
+            background: var(--ef-accent) !important;
+            box-shadow: 0 3px 10px var(--ef-accent-glow) !important;
+        }
+        .ef-badge:not(.ef-scanning),
+        .ef-mode-tab.active,
+        .ef-fav-cat-pill.active,
+        .ef-cat-tab-btn.active,
+        .ef-small-btn.primary,
+        #ef-load-more-btn,
+        #ef-feed-tail button {
+            background: var(--ef-accent) !important;
+            border-color: var(--ef-accent) !important;
+        }
+        .ef-pill-btn.active,
+        .ef-action-btn.is-fav {
+            background: var(--ef-accent) !important;
+            border-color: var(--ef-accent) !important;
+        }
+        .ef-row input[type="checkbox"],
+        #ef-rng-cover-size,
+        .ef-fav-chk {
+            accent-color: var(--ef-accent) !important;
+        }
+        .ef-progress::-webkit-slider-thumb {
+            background: var(--ef-accent) !important;
+        }
+        .ef-panel-tabs {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 4px;
+            background: rgba(255, 255, 255, 0.06);
+            padding: 3px;
+            border-radius: 10px;
+        }
+        .ef-panel-tab {
+            border: none;
+            background: transparent;
+            color: #9ca3af;
+            border-radius: 7px;
+            padding: 5px 2px;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+        .ef-panel-tab.active {
+            background: var(--ef-accent);
+            color: #fff;
+        }
+        .ef-panel-pane {
+            display: none;
+            flex-direction: column;
+            gap: 7px;
+        }
+        .ef-panel-pane.active {
+            display: flex;
+        }
+        .ef-color-swatches {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .ef-color-dot {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            border: 2px solid rgba(255, 255, 255, 0.25);
+            cursor: pointer;
+            padding: 0;
+            transition: transform 0.12s ease, border-color 0.12s ease;
+        }
+        .ef-color-dot.active {
+            border-color: #fff;
+            transform: scale(1.16);
+            box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+        }
+        #ef-color-custom {
+            width: 24px;
+            height: 24px;
+            border: none;
+            border-radius: 50%;
+            background: transparent;
+            cursor: pointer;
+            padding: 0;
         }
 
         /* 全域輕提示 Toast */
@@ -9304,7 +9526,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.0.0',
+            version: '5.1.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9356,7 +9578,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.0.0',
+            version: '5.1.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -9411,6 +9633,16 @@
         const toggleIcon = document.getElementById('ef-toggle-icon');
         if (panel) panel.classList.toggle('collapsed', !!config.panelCollapsed);
         if (toggleIcon) toggleIcon.textContent = config.panelCollapsed ? '＋' : '－';
+
+        const themeStyleSel = document.getElementById('ef-sel-theme-style');
+        if (themeStyleSel) themeStyleSel.value = config.themeStyle || 'dark';
+        const customColorInput = document.getElementById('ef-color-custom');
+        if (customColorInput && /^#[0-9a-f]{6}$/i.test(config.themeColor)) {
+            customColorInput.value = config.themeColor;
+        }
+        document.querySelectorAll('.ef-color-dot[data-color]').forEach((dot) => {
+            dot.classList.toggle('active', dot.dataset.color.toLowerCase() === String(config.themeColor || '').toLowerCase());
+        });
 
         const overlay = document.getElementById('ef-feed-overlay');
         if (overlay) overlay.classList.toggle('cover-mode', !!config.feedCoverMode);
@@ -9517,6 +9749,14 @@
                 const aiTh = Number(parsed.config.aiThreshold);
                 if (Number.isFinite(aiTh) && aiTh >= 40 && aiTh <= 90) {
                     config.aiThreshold = Math.round(aiTh);
+                    configRestored = true;
+                }
+                if (['dark', 'glass', 'oled', 'midnight'].includes(parsed.config.themeStyle)) {
+                    config.themeStyle = parsed.config.themeStyle;
+                    configRestored = true;
+                }
+                if (typeof parsed.config.themeColor === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.config.themeColor)) {
+                    config.themeColor = parsed.config.themeColor;
                     configRestored = true;
                 }
                 if (configRestored) saveConfig();
@@ -11290,6 +11530,7 @@
         if (config.panelCollapsed) panel.classList.add('collapsed');
 
         const blTotal = blockedAuthors.length + blockedKeywords.length;
+        const activeTab = ['quick', 'filter', 'theme', 'manage'].includes(config.panelTab) ? config.panelTab : 'quick';
         panel.innerHTML = `
             <div id="ef-header" title="點擊展開或收合">
                 <span>📱 豎屏工具</span>
@@ -11297,98 +11538,140 @@
             </div>
             <div id="ef-body">
                 <button id="ef-open-feed-btn" class="ef-panel-btn" type="button">🎬 抖音滑動模式 (0)</button>
-                <div class="ef-btn-grid">
-                    <button id="ef-open-fav-btn" class="ef-panel-btn ef-panel-subbtn" type="button">❤️ 收藏 (${favorites.length})</button>
-                    <button id="ef-open-hist-btn" class="ef-panel-btn ef-panel-subbtn" type="button">📜 觀看紀錄 (${watchHistory.length})</button>
+
+                <div class="ef-panel-tabs">
+                    <button class="ef-panel-tab ${activeTab === 'quick' ? 'active' : ''}" data-tab="quick" type="button">⚡ 常用</button>
+                    <button class="ef-panel-tab ${activeTab === 'filter' ? 'active' : ''}" data-tab="filter" type="button">🔍 過濾</button>
+                    <button class="ef-panel-tab ${activeTab === 'theme' ? 'active' : ''}" data-tab="theme" type="button">🎨 外觀</button>
+                    <button class="ef-panel-tab ${activeTab === 'manage' ? 'active' : ''}" data-tab="manage" type="button">⚙️ 管理</button>
                 </div>
-                <div class="ef-btn-grid">
-                    <button id="ef-open-follow-btn" class="ef-panel-btn ef-panel-subbtn" type="button">⭐ 追蹤 (${followedAuthors.length})</button>
-                    <button id="ef-open-bl-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🚫 黑名單 (${blTotal})</button>
+
+                <!-- 分頁 1：常用功能 -->
+                <div class="ef-panel-pane ${activeTab === 'quick' ? 'active' : ''}" data-pane="quick">
+                    <div class="ef-btn-grid">
+                        <button id="ef-open-fav-btn" class="ef-panel-btn ef-panel-subbtn" type="button">❤️ 收藏 (${favorites.length})</button>
+                        <button id="ef-open-hist-btn" class="ef-panel-btn ef-panel-subbtn" type="button">📜 觀看紀錄 (${watchHistory.length})</button>
+                    </div>
+                    <div class="ef-btn-grid">
+                        <button id="ef-open-follow-btn" class="ef-panel-btn ef-panel-subbtn" type="button">⭐ 追蹤 (${followedAuthors.length})</button>
+                        <button id="ef-open-bl-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🚫 黑名單 (${blTotal})</button>
+                    </div>
+                    ${!IS_ALBUM_PAGE ? `<button id="ef-open-ai-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🤖 AI 畫面關鍵字偵測</button>` : ''}
                 </div>
-                ${!IS_ALBUM_PAGE ? `<button id="ef-open-ai-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🤖 AI 畫面關鍵字偵測</button>` : ''}
-                <div class="ef-btn-split">
-                    <button id="ef-start-picker-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🎯 點選隱藏元件</button>
-                    <button id="ef-open-hr-btn" class="ef-panel-btn ef-panel-subbtn" type="button">管理 (${customHiddenSelectors.length})</button>
+
+                <!-- 分頁 2：過濾與掃描 -->
+                <div class="ef-panel-pane ${activeTab === 'filter' ? 'active' : ''}" data-pane="filter">
+                    <label class="ef-row">
+                        <span>去除網站廣告</span>
+                        <input type="checkbox" id="ef-chk-adblock" ${config.blockAds ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
+                        <span>隱藏 Suggested users</span>
+                        <input type="checkbox" id="ef-chk-suggested" ${config.hideSuggestedUsers ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
+                        <span>只看豎屏影片</span>
+                        <input type="checkbox" id="ef-chk-vertical" ${config.onlyVertical ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
+                        <span>隱藏純圖片</span>
+                        <input type="checkbox" id="ef-chk-photos" ${config.hidePhotos ? 'checked' : ''}>
+                    </label>
+                    ${!IS_ALBUM_PAGE ? `
+                    <label class="ef-row">
+                        <span>列表隱藏已看過</span>
+                        <input type="checkbox" id="ef-chk-hide-watched" ${config.hideWatched ? 'checked' : ''}>
+                    </label>` : ''}
+                    <label class="ef-row">
+                        <span>抖音略過已看過</span>
+                        <input type="checkbox" id="ef-chk-feed-skip-watched" ${config.feedSkipWatched ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
+                        <span>最短片長篩選</span>
+                        <select id="ef-sel-min-duration" class="ef-select">
+                            <option value="0" ${config.minVideoDuration === 0 ? 'selected' : ''}>不限</option>
+                            <option value="5" ${config.minVideoDuration === 5 ? 'selected' : ''}>≥ 5 秒</option>
+                            <option value="10" ${config.minVideoDuration === 10 ? 'selected' : ''}>≥ 10 秒</option>
+                            <option value="15" ${config.minVideoDuration === 15 ? 'selected' : ''}>≥ 15 秒</option>
+                            <option value="20" ${config.minVideoDuration === 20 ? 'selected' : ''}>≥ 20 秒</option>
+                            <option value="30" ${config.minVideoDuration === 30 ? 'selected' : ''}>≥ 30 秒</option>
+                            <option value="60" ${config.minVideoDuration === 60 ? 'selected' : ''}>≥ 60 秒</option>
+                        </select>
+                    </label>
+                    ${!IS_ALBUM_PAGE ? `
+                    <label class="ef-row">
+                        <span>滑至網站底接下頁</span>
+                        <input type="checkbox" id="ef-chk-infinite" ${config.autoNextPage ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
+                        <span>列表深度掃描</span>
+                        <input type="checkbox" id="ef-chk-deep" ${config.deepScan ? 'checked' : ''}>
+                    </label>` : ''}
                 </div>
-                <div class="ef-btn-grid">
-                    <button id="ef-full-backup-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="打包備份所有開關、收藏、黑名單與隱藏規則">💾 完整備份</button>
-                    <button id="ef-full-restore-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="匯入備份檔還原設定與資料（亦相容舊版收藏 JSON）">📥 還原備份</button>
-                </div>
-                <button id="ef-open-cloud-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="GitHub Gist / Google Drive 雲端同步與自動備份">☁️ 雲端同步 (GitHub / Google)</button>
-                <label class="ef-row">
-                    <span>去除網站廣告</span>
-                    <input type="checkbox" id="ef-chk-adblock" ${config.blockAds ? 'checked' : ''}>
-                </label>
-                <label class="ef-row">
-                    <span>隱藏 Suggested users</span>
-                    <input type="checkbox" id="ef-chk-suggested" ${config.hideSuggestedUsers ? 'checked' : ''}>
-                </label>
-                ${!IS_ALBUM_PAGE ? `
-                <label class="ef-row">
-                    <span>精簡封面與標題</span>
-                    <input type="checkbox" id="ef-chk-clean-card" ${config.cleanCardUi ? 'checked' : ''}>
-                </label>` : ''}
-                <label class="ef-row">
-                    <span>只看豎屏影片</span>
-                    <input type="checkbox" id="ef-chk-vertical" ${config.onlyVertical ? 'checked' : ''}>
-                </label>
-                ${!IS_ALBUM_PAGE ? `
-                <label class="ef-row">
-                    <span>封面比例</span>
-                    <select id="ef-sel-cover-shape" class="ef-select">
-                        <option value="portrait" ${config.coverShape === 'portrait' ? 'selected' : ''}>直式長方 (2:3)</option>
-                        <option value="tall" ${config.coverShape === 'tall' ? 'selected' : ''}>滿屏直式 (9:16)</option>
-                        <option value="landscape" ${config.coverShape === 'landscape' ? 'selected' : ''}>橫式長方 (16:9)</option>
-                        <option value="original" ${config.coverShape === 'original' ? 'selected' : ''}>網站原樣</option>
-                    </select>
-                </label>
-                <div class="ef-size-control">
-                    <div class="ef-size-head">
-                        <span>封面大小</span>
-                        <div class="ef-size-head-right">
-                            <span id="ef-size-label"></span>
-                            <button id="ef-size-reset" class="ef-reset-mini" type="button">原樣</button>
+
+                <!-- 分頁 3：外觀與主題 -->
+                <div class="ef-panel-pane ${activeTab === 'theme' ? 'active' : ''}" data-pane="theme">
+                    <label class="ef-row">
+                        <span>主題樣式</span>
+                        <select id="ef-sel-theme-style" class="ef-select">
+                            <option value="dark" ${config.themeStyle === 'dark' ? 'selected' : ''}>深邃暗黑</option>
+                            <option value="glass" ${config.themeStyle === 'glass' ? 'selected' : ''}>毛玻璃透明</option>
+                            <option value="oled" ${config.themeStyle === 'oled' ? 'selected' : ''}>極簡純黑</option>
+                            <option value="midnight" ${config.themeStyle === 'midnight' ? 'selected' : ''}>午夜藍紫</option>
+                        </select>
+                    </label>
+                    <div class="ef-size-control">
+                        <div class="ef-size-head">
+                            <span>主題強調色</span>
+                        </div>
+                        <div class="ef-color-swatches">
+                            ${THEME_PRESET_COLORS.map((c) => `<button class="ef-color-dot ${String(config.themeColor).toLowerCase() === c.hex ? 'active' : ''}" data-color="${c.hex}" title="${c.name}" type="button" style="background:${c.hex};"></button>`).join('')}
+                            <input id="ef-color-custom" type="color" value="${/^#[0-9a-f]{6}$/i.test(config.themeColor) ? config.themeColor : '#eb6395'}" title="自訂主題顏色">
                         </div>
                     </div>
-                    <div class="ef-size-slider-row">
-                        <span>小</span>
-                        <input id="ef-rng-cover-size" type="range" min="18" max="50" step="1" value="${config.coverSize >= 18 && config.coverSize <= 50 ? config.coverSize : 50}">
-                        <span>大</span>
+                    ${!IS_ALBUM_PAGE ? `
+                    <label class="ef-row">
+                        <span>精簡封面與標題</span>
+                        <input type="checkbox" id="ef-chk-clean-card" ${config.cleanCardUi ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
+                        <span>封面比例</span>
+                        <select id="ef-sel-cover-shape" class="ef-select">
+                            <option value="portrait" ${config.coverShape === 'portrait' ? 'selected' : ''}>直式長方 (2:3)</option>
+                            <option value="tall" ${config.coverShape === 'tall' ? 'selected' : ''}>滿屏直式 (9:16)</option>
+                            <option value="landscape" ${config.coverShape === 'landscape' ? 'selected' : ''}>橫式長方 (16:9)</option>
+                            <option value="original" ${config.coverShape === 'original' ? 'selected' : ''}>網站原樣</option>
+                        </select>
+                    </label>
+                    <div class="ef-size-control">
+                        <div class="ef-size-head">
+                            <span>封面大小</span>
+                            <div class="ef-size-head-right">
+                                <span id="ef-size-label"></span>
+                                <button id="ef-size-reset" class="ef-reset-mini" type="button">原樣</button>
+                            </div>
+                        </div>
+                        <div class="ef-size-slider-row">
+                            <span>小</span>
+                            <input id="ef-rng-cover-size" type="range" min="18" max="50" step="1" value="${config.coverSize >= 18 && config.coverSize <= 50 ? config.coverSize : 50}">
+                            <span>大</span>
+                        </div>
+                    </div>` : ''}
+                </div>
+
+                <!-- 分頁 4：進階與備份管理 -->
+                <div class="ef-panel-pane ${activeTab === 'manage' ? 'active' : ''}" data-pane="manage">
+                    <div class="ef-btn-split">
+                        <button id="ef-start-picker-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🎯 點選隱藏元件</button>
+                        <button id="ef-open-hr-btn" class="ef-panel-btn ef-panel-subbtn" type="button">管理 (${customHiddenSelectors.length})</button>
                     </div>
-                </div>` : ''}
-                <label class="ef-row">
-                    <span>隱藏純圖片</span>
-                    <input type="checkbox" id="ef-chk-photos" ${config.hidePhotos ? 'checked' : ''}>
-                </label>
-                ${!IS_ALBUM_PAGE ? `
-                <label class="ef-row">
-                    <span>滑至網站底接下頁</span>
-                    <input type="checkbox" id="ef-chk-infinite" ${config.autoNextPage ? 'checked' : ''}>
-                </label>
-                <label class="ef-row">
-                    <span>列表深度掃描</span>
-                    <input type="checkbox" id="ef-chk-deep" ${config.deepScan ? 'checked' : ''}>
-                </label>
-                <label class="ef-row">
-                    <span>列表隱藏已看過</span>
-                    <input type="checkbox" id="ef-chk-hide-watched" ${config.hideWatched ? 'checked' : ''}>
-                </label>` : ''}
-                <label class="ef-row">
-                    <span>抖音略過已看過</span>
-                    <input type="checkbox" id="ef-chk-feed-skip-watched" ${config.feedSkipWatched ? 'checked' : ''}>
-                </label>
-                <label class="ef-row">
-                    <span>最短片長篩選</span>
-                    <select id="ef-sel-min-duration" class="ef-select">
-                        <option value="0" ${config.minVideoDuration === 0 ? 'selected' : ''}>不限</option>
-                        <option value="5" ${config.minVideoDuration === 5 ? 'selected' : ''}>≥ 5 秒</option>
-                        <option value="10" ${config.minVideoDuration === 10 ? 'selected' : ''}>≥ 10 秒</option>
-                        <option value="15" ${config.minVideoDuration === 15 ? 'selected' : ''}>≥ 15 秒</option>
-                        <option value="20" ${config.minVideoDuration === 20 ? 'selected' : ''}>≥ 20 秒</option>
-                        <option value="30" ${config.minVideoDuration === 30 ? 'selected' : ''}>≥ 30 秒</option>
-                        <option value="60" ${config.minVideoDuration === 60 ? 'selected' : ''}>≥ 60 秒</option>
-                    </select>
-                </label>
+                    <div class="ef-btn-grid">
+                        <button id="ef-full-backup-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="打包備份所有開關、收藏、黑名單與隱藏規則">💾 完整備份</button>
+                        <button id="ef-full-restore-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="匯入備份檔還原設定與資料（亦相容舊版收藏 JSON）">📥 還原備份</button>
+                    </div>
+                    <button id="ef-open-cloud-btn" class="ef-panel-btn ef-panel-subbtn" type="button" title="GitHub Gist / Google Drive 雲端同步與自動備份">☁️ 雲端同步 (GitHub / Google)</button>
+                </div>
+
                 <div id="ef-stats">初始化中...</div>
             </div>
         `;
@@ -11400,6 +11683,38 @@
             panel.classList.toggle('collapsed', config.panelCollapsed);
             panel.querySelector('#ef-toggle-icon').textContent = config.panelCollapsed ? '＋' : '－';
             saveConfig();
+        });
+
+        panel.querySelectorAll('.ef-panel-tab').forEach((tabBtn) => {
+            tabBtn.addEventListener('click', () => {
+                const target = tabBtn.dataset.tab || 'quick';
+                config.panelTab = target;
+                saveConfig();
+                panel.querySelectorAll('.ef-panel-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === target));
+                panel.querySelectorAll('.ef-panel-pane').forEach((p) => p.classList.toggle('active', p.dataset.pane === target));
+            });
+        });
+
+        panel.querySelector('#ef-sel-theme-style')?.addEventListener('change', (e) => {
+            config.themeStyle = e.target.value;
+            saveConfig();
+            syncRootFeatureClasses();
+            showToast('🎨 已切換主題樣式');
+        });
+
+        panel.querySelectorAll('.ef-color-dot[data-color]').forEach((dot) => {
+            dot.addEventListener('click', () => {
+                config.themeColor = dot.dataset.color;
+                saveConfig();
+                syncControlPanelInputs();
+                showToast(`🎨 已切換主題色：${dot.title}`);
+            });
+        });
+
+        panel.querySelector('#ef-color-custom')?.addEventListener('input', (e) => {
+            config.themeColor = e.target.value;
+            saveConfig();
+            syncControlPanelInputs();
         });
 
         panel.querySelector('#ef-open-feed-btn').addEventListener('click', () => openFeedMode('explore'));
