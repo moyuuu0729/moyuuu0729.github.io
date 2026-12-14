@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.6
+// @version      5.2.7
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.6';
+    const SCRIPT_VERSION = '5.2.7';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,8 +92,8 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '⬆️ 修正固定頂部導覽列位置（強制 top: 0 貼齊頁首，不再讓 Explore 跑去最上方）',
-        '🎞️ 徹底拆分標題與作者節點，標題超長只滾動標題、作者未超長保持靜止',
+        '📐 依導覽列實際高度動態收緊與 Explore 之間的距離，消除過大空白',
+        '🎞️ 改用 Range 精準量測文字真實寬度與扣除內距後的可視寬度，超長標題穩定跑馬燈、未超長作者靜止',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1103,11 +1103,28 @@
                 }
             });
 
-            // 徹底移除 <nav class="navbar"> 上方的任何廣告殘留底塊，讓 Logo 導覽列往上貼齊頂部
+            // 徹底移除 <nav class="navbar"> 上方的任何廣告殘留底塊，並依導覽列實際高度收緊與 Explore 之間的距離
             const mainNav = document.querySelector('nav.navbar, .navbar');
             if (mainNav) {
                 mainNav.style.setProperty('top', '0px', 'important');
                 mainNav.style.setProperty('margin-top', '0px', 'important');
+                mainNav.style.setProperty('margin-bottom', '0px', 'important');
+                const navStyle = window.getComputedStyle(mainNav);
+                const navH = Math.ceil(mainNav.getBoundingClientRect().height || 0);
+                const pageEl = document.getElementById('page') || document.querySelector('#content, main');
+                if (navStyle.position === 'fixed' && navH > 0) {
+                    document.body.style.setProperty('padding-top', `${navH}px`, 'important');
+                    if (pageEl) {
+                        pageEl.style.setProperty('margin-top', '0px', 'important');
+                        pageEl.style.setProperty('padding-top', '8px', 'important');
+                    }
+                } else if (navStyle.position !== 'fixed') {
+                    document.body.style.setProperty('padding-top', '0px', 'important');
+                    if (pageEl) {
+                        pageEl.style.setProperty('margin-top', '0px', 'important');
+                        pageEl.style.setProperty('padding-top', '8px', 'important');
+                    }
+                }
                 let prev = mainNav.previousElementSibling;
                 while (prev) {
                     const prevSibling = prev.previousElementSibling;
@@ -5709,19 +5726,32 @@
             el.appendChild(inner);
         }
 
-        // 強制以 inline-block + max-content 精準量測文字真實寬度
+        // 強制以 inline-block + max-content + Range 精準量測文字真實寬度與扣除內距後的可視寬度
         inner.style.setProperty('display', 'inline-block', 'important');
         inner.style.setProperty('width', 'max-content', 'important');
         inner.style.setProperty('max-width', 'none', 'important');
 
+        const elStyle = window.getComputedStyle(el);
+        const padX = (parseFloat(elStyle.paddingLeft) || 0) + (parseFloat(elStyle.paddingRight) || 0);
+        const elContentW = Math.floor((el.clientWidth || el.getBoundingClientRect().width || 0) - padX);
+
         const card = el.closest('.ef-album-card, .album, div[id^="album-"]');
-        const cardW = card ? Math.floor(card.getBoundingClientRect().width || card.clientWidth || 0) : 0;
-        const elW = Math.floor(el.getBoundingClientRect().width || el.clientWidth || 0);
-        const boxW = cardW > 0 && elW > 0 ? Math.min(elW, cardW) : (elW || cardW);
-        const textW = Math.ceil(Math.max(inner.getBoundingClientRect().width, inner.scrollWidth, el.scrollWidth));
+        const cardStyle = card ? window.getComputedStyle(card) : null;
+        const cardPadX = cardStyle ? ((parseFloat(cardStyle.paddingLeft) || 0) + (parseFloat(cardStyle.paddingRight) || 0)) : 0;
+        const cardContentW = card ? Math.floor((card.clientWidth || card.getBoundingClientRect().width || 0) - cardPadX) : 0;
+
+        const boxW = elContentW > 0 && cardContentW > 0 ? Math.min(elContentW, cardContentW) : (elContentW || cardContentW);
+
+        let rangeW = 0;
+        try {
+            const range = document.createRange();
+            range.selectNodeContents(inner);
+            rangeW = range.getBoundingClientRect().width || 0;
+        } catch (_) {}
+        const textW = Math.ceil(Math.max(rangeW, inner.getBoundingClientRect().width || 0, inner.scrollWidth || 0));
         const overflow = textW - boxW;
 
-        if (overflow > 2 && boxW > 0) {
+        if (overflow > 6 && boxW > 0) {
             el.classList.add('ef-marquee-on');
             if (runAnimation) {
                 const shift = -(overflow + 14);
@@ -9762,7 +9792,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.6',
+            version: '5.2.7',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9814,7 +9844,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.6',
+            version: '5.2.7',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
