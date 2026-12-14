@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.3
+// @version      5.2.4
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.3';
+    const SCRIPT_VERSION = '5.2.4';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,9 +92,8 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🛡️ 全面封鎖所有 /o/ 導流廣告連結與頂部 .navbar .sp 非選單廣告項',
-        '🎞️ 改用 Web Animations API 驅動預覽跑馬燈，不依賴 CSS 變數動畫',
-        '🏷️ 浮動面板標題顯示目前版本號，方便確認更新生效',
+        '🧹 廣告隱藏後自動偵測並移除殘留的空白底塊／背景外框',
+        '🎞️ 修復跑馬燈 CSS 衝突與寬度量測（強制 max-content），預覽封面時穩定滾動標題與作者',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1057,6 +1056,55 @@
             }
         });
 
+        // 清除廣告文字／連結被隱藏後殘留的空白背景底塊（往上最多收合 4 層空外框）
+        const isEmptyAfterAdHide = (box) => {
+            if (!box || box.nodeType !== 1) return false;
+            if (box === document.body || box === document.documentElement || isOurUiElement(box)) return false;
+            if (['NAV', 'HEADER', 'MAIN', 'FOOTER', 'BODY', 'HTML'].includes(box.tagName)) return false;
+            if (['albums', 'page', 'content', 'app-navbar-collapse'].includes(box.id)) return false;
+            if (box.classList.contains('container') || box.classList.contains('navbar') || box.classList.contains('col-sm-12') || box.classList.contains('row')) return false;
+            if (box.querySelector('.album, .navbar-logo, #menu-orientation, #nav-sign-in, .navbar-toggle, form, input, .pagination, .media-group')) return false;
+
+            const isNodeHidden = (n) => {
+                if (!n || n.nodeType !== 1) return true;
+                if (n.dataset.efAdBlocked === '1' || n.classList.contains('ef-ad-hidden') || n.style.display === 'none') return true;
+                try {
+                    const st = window.getComputedStyle(n);
+                    return st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0';
+                } catch (_) {
+                    return false;
+                }
+            };
+
+            const walkHasVisible = (node) => {
+                for (const ch of node.childNodes) {
+                    if (ch.nodeType === 3) {
+                        if ((ch.nodeValue || '').trim().length > 0) return true;
+                    } else if (ch.nodeType === 1) {
+                        if (isNodeHidden(ch)) continue;
+                        if (['IMG', 'VIDEO', 'SVG', 'CANVAS', 'INPUT', 'BUTTON'].includes(ch.tagName)) return true;
+                        if (walkHasVisible(ch)) return true;
+                    }
+                }
+                return false;
+            };
+            return !walkHasVisible(box);
+        };
+
+        const collapseEmptyAdWrappers = () => {
+            document.querySelectorAll('[data-ef-ad-blocked="1"], a[href*="/o/"], a.cams, #live_cam').forEach((adEl) => {
+                let p = adEl.parentElement;
+                let depth = 0;
+                while (p && depth < 4) {
+                    if (!isEmptyAfterAdHide(p)) break;
+                    hideAdNodeHard(p);
+                    p = p.parentElement;
+                    depth++;
+                }
+            });
+        };
+        collapseEmptyAdWrappers();
+
         // 專門移除網站最頂部整排外部廣告／合作導流連結欄位（保留 Erome 主導覽列）
         const cleanTopAdLinksBar = () => {
             const coreNavPattern = /^\/(?:$|explore|search|login|register|upload|account|profile|a\/)/i;
@@ -1224,6 +1272,8 @@
                 }
             }
         });
+
+        collapseEmptyAdWrappers();
     }
 
     let adCleanTimer = null;
@@ -1545,51 +1595,41 @@
             display: none !important;
         }
 
-        /* 未開啟精簡模式：標題與作者皆只佔一行，超出自動啟動跑馬燈，其餘不變 */
+        /* 未開啟精簡模式：標題與作者皆只佔一行，未預覽時靜止、預覽時由 JS 驅動跑馬燈 */
+        .ef-album-card .album-informations,
+        .ef-album-card .album-title,
+        .ef-album-card .album-user {
+            max-width: 100% !important;
+            min-width: 0 !important;
+            overflow: hidden !important;
+        }
         .ef-album-card .ef-clean-title,
         .ef-album-card .ef-clean-author {
             display: block !important;
             width: 100% !important;
             max-width: 100% !important;
+            min-width: 0 !important;
             box-sizing: border-box !important;
             overflow: hidden !important;
             white-space: nowrap !important;
             text-overflow: ellipsis !important;
+            -webkit-line-clamp: unset !important;
+            -webkit-box-orient: initial !important;
         }
         .ef-album-card .ef-marquee-inner {
             display: inline !important;
             white-space: nowrap !important;
+            max-width: none !important;
+            overflow: visible !important;
         }
-        /* 僅在開啟封面預覽（.ef-card-previewing）時啟動跑馬燈，未預覽時靜止 */
         .ef-album-card.ef-card-previewing .ef-marquee-on {
             text-overflow: clip !important;
         }
         .ef-album-card.ef-card-previewing .ef-marquee-on > .ef-marquee-inner {
             display: inline-block !important;
+            width: max-content !important;
+            max-width: none !important;
             will-change: transform;
-            animation: efTitleMarquee var(--ef-marquee-dur, 6s) linear infinite;
-        }
-        @keyframes efTitleMarquee {
-            0%, 12% {
-                transform: translateX(0);
-                opacity: 1;
-            }
-            78%, 90% {
-                transform: translateX(var(--ef-marquee-shift, 0px));
-                opacity: 1;
-            }
-            95% {
-                transform: translateX(var(--ef-marquee-shift, 0px));
-                opacity: 0;
-            }
-            96% {
-                transform: translateX(0);
-                opacity: 0;
-            }
-            100% {
-                transform: translateX(0);
-                opacity: 1;
-            }
         }
 
         /* 開啟「精簡封面與標題」：只顯示封面（保留封面上的 豎屏×幾 與 開刷 按鈕），並維持上下與左右一致的縫隙 */
@@ -5576,6 +5616,42 @@
 
     let activeMarqueeAnims = [];
 
+    function ensureCardMarqueeTargets(card) {
+        if (!card) return [];
+        const wrapTarget = (el, roleClass) => {
+            if (!el) return;
+            el.classList.add(roleClass);
+            if (!el.querySelector('.ef-marquee-inner')) {
+                const cleanText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                if (cleanText) {
+                    const innerSpan = document.createElement('span');
+                    innerSpan.className = 'ef-marquee-inner';
+                    innerSpan.textContent = cleanText;
+                    el.textContent = '';
+                    el.appendChild(innerSpan);
+                }
+            }
+        };
+
+        if (!card.querySelector('.ef-clean-title')) {
+            const rawTitleEl = card.querySelector('.album-title');
+            const titleEl = rawTitleEl
+                ? (rawTitleEl.tagName === 'A' ? rawTitleEl : (rawTitleEl.querySelector('a[href*="/a/"]') || rawTitleEl))
+                : Array.from(card.querySelectorAll('a[href*="/a/"]')).find(
+                    (a) => !a.closest('.ef-cover-box, .album-thumbnail-container') && !a.querySelector('img') && (a.textContent || '').trim().length > 0
+                );
+            wrapTarget(titleEl, 'ef-clean-title');
+        }
+        if (!card.querySelector('.ef-clean-author')) {
+            const rawAuthorEl = card.querySelector('.album-user');
+            const authorEl = rawAuthorEl
+                ? (rawAuthorEl.tagName === 'A' ? rawAuthorEl : (rawAuthorEl.querySelector('a[href]') || rawAuthorEl))
+                : null;
+            wrapTarget(authorEl, 'ef-clean-author');
+        }
+        return Array.from(card.querySelectorAll('.ef-clean-title, .ef-clean-author'));
+    }
+
     function updateElementMarquee(el, runAnimation = false) {
         if (!el || !el.isConnected) return;
         let inner = el.querySelector('.ef-marquee-inner');
@@ -5589,10 +5665,15 @@
             el.appendChild(inner);
         }
 
-        // 先暫時以 inline-block 精準量測文字實際寬度與外框可視寬度
-        const prevDisplay = inner.style.display;
+        // 強制以 inline-block + max-content 精準量測文字真實寬度
         inner.style.setProperty('display', 'inline-block', 'important');
-        const boxW = Math.floor(el.getBoundingClientRect().width || el.clientWidth || 0);
+        inner.style.setProperty('width', 'max-content', 'important');
+        inner.style.setProperty('max-width', 'none', 'important');
+
+        const card = el.closest('.ef-album-card, .album, div[id^="album-"]');
+        const cardW = card ? Math.floor(card.getBoundingClientRect().width || card.clientWidth || 0) : 0;
+        const elW = Math.floor(el.getBoundingClientRect().width || el.clientWidth || 0);
+        const boxW = cardW > 0 && elW > 0 ? Math.min(elW, cardW) : (elW || cardW);
         const textW = Math.ceil(Math.max(inner.getBoundingClientRect().width, inner.scrollWidth, el.scrollWidth));
         const overflow = textW - boxW;
 
@@ -5602,10 +5683,12 @@
                 const shift = -(overflow + 14);
                 const durMs = Math.max(3200, Math.min(18000, Math.round(overflow * 28 + 2000)));
                 el.style.setProperty('text-overflow', 'clip', 'important');
-                inner.style.setProperty('display', 'inline-block', 'important');
                 inner.style.setProperty('will-change', 'transform');
+
+                let rafId = 0;
+                let anim = null;
                 if (typeof inner.animate === 'function') {
-                    const anim = inner.animate(
+                    anim = inner.animate(
                         [
                             { transform: 'translateX(0px)', opacity: 1, offset: 0 },
                             { transform: 'translateX(0px)', opacity: 1, offset: 0.12 },
@@ -5617,19 +5700,33 @@
                         ],
                         { duration: durMs, iterations: Infinity, easing: 'linear' }
                     );
-                    activeMarqueeAnims.push({ anim, el, inner });
                 } else {
-                    inner.style.setProperty('--ef-marquee-shift', `${shift}px`);
-                    inner.style.setProperty('--ef-marquee-dur', `${(durMs / 1000).toFixed(2)}s`);
+                    const startTs = performance.now();
+                    const step = (now) => {
+                        const p = ((now - startTs) % durMs) / durMs;
+                        let x = 0;
+                        let op = 1;
+                        if (p < 0.12) x = 0;
+                        else if (p < 0.82) x = shift * ((p - 0.12) / 0.7);
+                        else if (p < 0.92) x = shift;
+                        else if (p < 0.96) { x = shift; op = 0; }
+                        else { x = 0; op = 0; }
+                        inner.style.transform = `translateX(${x.toFixed(1)}px)`;
+                        inner.style.opacity = String(op);
+                        rafId = requestAnimationFrame(step);
+                    };
+                    rafId = requestAnimationFrame(step);
                 }
+                activeMarqueeAnims.push({ anim, getRaf: () => rafId, el, inner });
                 return;
             }
         } else {
             el.classList.remove('ef-marquee-on');
         }
 
-        if (prevDisplay) inner.style.display = prevDisplay;
-        else inner.style.removeProperty('display');
+        inner.style.removeProperty('display');
+        inner.style.removeProperty('width');
+        inner.style.removeProperty('max-width');
     }
 
     function refreshAllCardMarquees() {
@@ -5644,17 +5741,26 @@
         if (!card) return;
         activePreviewCard = card;
         card.classList.add('ef-card-previewing');
-        const targets = card.querySelectorAll('.ef-clean-title, .ef-clean-author');
+        const targets = ensureCardMarqueeTargets(card);
         targets.forEach((el) => updateElementMarquee(el, true));
     }
 
     function stopTitleMarquee() {
-        activeMarqueeAnims.forEach(({ anim, el, inner }) => {
-            try { anim.cancel(); } catch (_) {}
+        activeMarqueeAnims.forEach(({ anim, getRaf, el, inner }) => {
+            if (anim) {
+                try { anim.cancel(); } catch (_) {}
+            }
+            if (getRaf) {
+                const id = getRaf();
+                if (id) cancelAnimationFrame(id);
+            }
             if (el) el.style.removeProperty('text-overflow');
             if (inner) {
                 inner.style.removeProperty('display');
+                inner.style.removeProperty('width');
+                inner.style.removeProperty('max-width');
                 inner.style.removeProperty('transform');
+                inner.style.removeProperty('opacity');
                 inner.style.removeProperty('will-change');
             }
         });
@@ -5843,7 +5949,7 @@
 
     function attachCardPreview(card, meta) {
         if (IS_ALBUM_PAGE) return;
-        const container = card.querySelector('.album-thumbnail-container') || card;
+        const container = card.querySelector('.ef-cover-box') || card.querySelector('.album-thumbnail-container') || card;
         if (container.dataset.efPreviewBound === '1') return;
         container.dataset.efPreviewBound = '1';
 
@@ -9612,7 +9718,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.3',
+            version: '5.2.4',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9664,7 +9770,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.3',
+            version: '5.2.4',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
