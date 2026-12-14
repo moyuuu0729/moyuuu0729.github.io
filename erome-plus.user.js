@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.11
+// @version      5.2.12
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.11';
+    const SCRIPT_VERSION = '5.2.12';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🎞️ 跑馬燈改為只要文字寬度超出可視框（> 0px）即啟動滾動，不放過任何微幅截斷的標題或作者',
+        '🎚️ 浮動面板「外觀」分頁新增「跑馬燈速度」滑桿（0.4x～2.5x），可即時自由調慢或調快並支援備份同步',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -118,6 +118,7 @@
         coverShape: 'portrait',
         coverSize: 0, // 0=網站原樣, 18~50=單張寬度占比（自動排 2~4 欄）
         cleanCardUi: true,
+        marqueeSpeed: 1.0,
         hideWatched: false,
         feedSkipWatched: false,
         minVideoDuration: 0,
@@ -143,6 +144,7 @@
         coverShape: GM_getValue('coverShape', DEFAULT_CONFIG.coverShape),
         coverSize: Number(GM_getValue('coverSize', DEFAULT_CONFIG.coverSize)) || 0,
         cleanCardUi: GM_getValue('cleanCardUi', DEFAULT_CONFIG.cleanCardUi),
+        marqueeSpeed: Number(GM_getValue('marqueeSpeed', DEFAULT_CONFIG.marqueeSpeed)) || 1.0,
         hideWatched: GM_getValue('hideWatched', DEFAULT_CONFIG.hideWatched),
         feedSkipWatched: GM_getValue('feedSkipWatched', DEFAULT_CONFIG.feedSkipWatched),
         minVideoDuration: Number(GM_getValue('minVideoDuration', DEFAULT_CONFIG.minVideoDuration)) || 0,
@@ -1612,7 +1614,8 @@
             align-items: center;
             gap: 5px;
         }
-        #ef-size-label {
+        #ef-size-label,
+        #ef-marquee-speed-label {
             color: #f9a8d4;
             font-weight: 700;
             font-size: 11px;
@@ -1633,7 +1636,8 @@
             font-size: 11px;
             color: #9ca3af;
         }
-        #ef-rng-cover-size {
+        #ef-rng-cover-size,
+        #ef-rng-marquee-speed {
             flex: 1;
             accent-color: #eb6395;
             cursor: pointer;
@@ -3415,6 +3419,7 @@
         }
         .ef-row input[type="checkbox"],
         #ef-rng-cover-size,
+        #ef-rng-marquee-speed,
         .ef-fav-chk {
             accent-color: var(--ef-accent) !important;
         }
@@ -5807,7 +5812,9 @@
             el.classList.add('ef-marquee-on');
             if (runAnimation) {
                 const shift = -(overflow + 14);
-                const durMs = Math.max(3200, Math.min(18000, Math.round(overflow * 28 + 2000)));
+                const speedMult = Math.max(0.4, Math.min(2.5, Number(config.marqueeSpeed) || 1.0));
+                const baseDurMs = Math.max(3200, Math.min(18000, Math.round(overflow * 28 + 2000)));
+                const durMs = Math.max(1200, Math.round(baseDurMs / speedMult));
                 el.style.setProperty('text-overflow', 'clip', 'important');
                 inner.style.setProperty('will-change', 'transform');
 
@@ -9855,7 +9862,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.11',
+            version: '5.2.12',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9907,7 +9914,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.11',
+            version: '5.2.12',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -9929,6 +9936,14 @@
         if (sizeSlider) sizeSlider.value = String(m.active ? m.size : 50);
         if (sizeLabel) sizeLabel.textContent = m.active ? `${m.size}% · ${m.cols}欄` : '原樣';
         if (sizeReset) sizeReset.style.display = m.active ? 'inline-block' : 'none';
+
+        const mqSpeedSlider = document.getElementById('ef-rng-marquee-speed');
+        const mqSpeedLabel = document.getElementById('ef-marquee-speed-label');
+        const mqSpeedReset = document.getElementById('ef-marquee-speed-reset');
+        const mqSpeedVal = Math.max(0.4, Math.min(2.5, Number(config.marqueeSpeed) || 1.0));
+        if (mqSpeedSlider) mqSpeedSlider.value = mqSpeedVal.toFixed(1);
+        if (mqSpeedLabel) mqSpeedLabel.textContent = `${mqSpeedVal.toFixed(1)}x`;
+        if (mqSpeedReset) mqSpeedReset.style.display = Math.abs(mqSpeedVal - 1.0) > 0.01 ? 'inline-block' : 'none';
 
         syncRootFeatureClasses();
 
@@ -10055,6 +10070,11 @@
                 const rate = Number(parsed.config.playbackRate);
                 if (Number.isFinite(rate) && rate >= 0.25 && rate <= 4.0) {
                     config.playbackRate = rate;
+                    configRestored = true;
+                }
+                const mqSpeed = Number(parsed.config.marqueeSpeed);
+                if (Number.isFinite(mqSpeed) && mqSpeed >= 0.4 && mqSpeed <= 2.5) {
+                    config.marqueeSpeed = Math.round(mqSpeed * 10) / 10;
                     configRestored = true;
                 }
                 if (['portrait', 'tall', 'landscape', 'original'].includes(parsed.config.coverShape)) {
@@ -11985,6 +12005,20 @@
                             <input id="ef-rng-cover-size" type="range" min="18" max="50" step="1" value="${config.coverSize >= 18 && config.coverSize <= 50 ? config.coverSize : 50}">
                             <span>大</span>
                         </div>
+                    </div>
+                    <div class="ef-size-control">
+                        <div class="ef-size-head">
+                            <span>跑馬燈速度</span>
+                            <div class="ef-size-head-right">
+                                <span id="ef-marquee-speed-label">${(Math.max(0.4, Math.min(2.5, Number(config.marqueeSpeed) || 1.0))).toFixed(1)}x</span>
+                                <button id="ef-marquee-speed-reset" class="ef-reset-mini" type="button" style="${Math.abs((Number(config.marqueeSpeed) || 1.0) - 1.0) > 0.01 ? '' : 'display:none;'}">預設</button>
+                            </div>
+                        </div>
+                        <div class="ef-size-slider-row">
+                            <span>慢</span>
+                            <input id="ef-rng-marquee-speed" type="range" min="0.4" max="2.5" step="0.1" value="${(Math.max(0.4, Math.min(2.5, Number(config.marqueeSpeed) || 1.0))).toFixed(1)}">
+                            <span>快</span>
+                        </div>
                     </div>` : ''}
                 </div>
 
@@ -12131,6 +12165,35 @@
                 syncRootFeatureClasses();
                 if (sizeSlider) sizeSlider.value = '50';
                 updateSizeLabel();
+                requestAnimationFrame(refreshAllCardMarquees);
+            });
+        }
+
+        const mqSpeedSlider = panel.querySelector('#ef-rng-marquee-speed');
+        const mqSpeedResetBtn = panel.querySelector('#ef-marquee-speed-reset');
+        const updateMarqueeSpeedLabel = () => {
+            const lbl = document.getElementById('ef-marquee-speed-label');
+            const val = Math.max(0.4, Math.min(2.5, Number(config.marqueeSpeed) || 1.0));
+            if (lbl) lbl.textContent = `${val.toFixed(1)}x`;
+            if (mqSpeedResetBtn) mqSpeedResetBtn.style.display = Math.abs(val - 1.0) > 0.01 ? 'inline-block' : 'none';
+        };
+        updateMarqueeSpeedLabel();
+
+        if (mqSpeedSlider) {
+            mqSpeedSlider.addEventListener('input', (e) => {
+                config.marqueeSpeed = Math.round(Number(e.target.value) * 10) / 10;
+                saveConfig();
+                updateMarqueeSpeedLabel();
+                if (activePreviewCard) startTitleMarquee(activePreviewCard);
+            });
+        }
+        if (mqSpeedResetBtn) {
+            mqSpeedResetBtn.addEventListener('click', () => {
+                config.marqueeSpeed = 1.0;
+                saveConfig();
+                if (mqSpeedSlider) mqSpeedSlider.value = '1.0';
+                updateMarqueeSpeedLabel();
+                if (activePreviewCard) startTitleMarquee(activePreviewCard);
             });
         }
 
