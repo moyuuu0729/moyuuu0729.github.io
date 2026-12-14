@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.5
+// @version      5.2.6
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.5';
+    const SCRIPT_VERSION = '5.2.6';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,8 +92,8 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '⬆️ 徹底移除頂部廣告殘留底塊與上方留白，讓 Logo 導覽列直接往上貼齊',
-        '🎞️ 標題與作者改為獨立兩行各自跑馬燈（預覽時分別依各自長度獨立滾動）',
+        '⬆️ 修正固定頂部導覽列位置（強制 top: 0 貼齊頁首，不再讓 Explore 跑去最上方）',
+        '🎞️ 徹底拆分標題與作者節點，標題超長只滾動標題、作者未超長保持靜止',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1106,6 +1106,8 @@
             // 徹底移除 <nav class="navbar"> 上方的任何廣告殘留底塊，讓 Logo 導覽列往上貼齊頂部
             const mainNav = document.querySelector('nav.navbar, .navbar');
             if (mainNav) {
+                mainNav.style.setProperty('top', '0px', 'important');
+                mainNav.style.setProperty('margin-top', '0px', 'important');
                 let prev = mainNav.previousElementSibling;
                 while (prev) {
                     const prevSibling = prev.previousElementSibling;
@@ -1403,13 +1405,12 @@
             padding: 0 !important;
             overflow: hidden !important;
         }
-        /* 移除頂部廣告底塊後，強制讓 Logo 導覽列往上貼齊頁首 */
-        html.ef-adblock-on body,
-        html.ef-adblock-on #page,
+        /* 移除頂部廣告底塊後，強制讓固定 Logo 導覽列貼齊 top: 0，避免 Explore 內容跑到導覽列上方 */
         html.ef-adblock-on nav.navbar,
+        html.ef-adblock-on .navbar-fixed-top,
         html.ef-adblock-on .navbar-static-top {
+            top: 0 !important;
             margin-top: 0 !important;
-            padding-top: 0 !important;
         }
 
         html, body, footer, .footer, #ef-infinite-sentinel {
@@ -4336,36 +4337,10 @@
                 });
             }
 
-            // 2) 標題與作者：單行顯示，超出寬度自動啟動跑馬燈
-            const wrapSingleLineMarquee = (el, roleClass) => {
-                if (!el) return;
-                el.classList.add(roleClass);
-                if (!el.querySelector('.ef-marquee-inner')) {
-                    const cleanText = (el.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (cleanText) {
-                        const innerSpan = document.createElement('span');
-                        innerSpan.className = 'ef-marquee-inner';
-                        innerSpan.textContent = cleanText;
-                        el.textContent = '';
-                        el.appendChild(innerSpan);
-                    }
-                }
-                requestAnimationFrame(() => updateElementMarquee(el));
-            };
-
-            const rawTitleEl = card.querySelector('.album-title');
-            const titleEl = rawTitleEl
-                ? (rawTitleEl.tagName === 'A' ? rawTitleEl : (rawTitleEl.querySelector('a[href*="/a/"]') || rawTitleEl))
-                : Array.from(card.querySelectorAll('a[href*="/a/"]')).find(
-                    (a) => !a.querySelector('img') && (a.textContent || '').trim().length > 0
-                );
-            wrapSingleLineMarquee(titleEl, 'ef-clean-title');
-
-            const rawAuthorEl = card.querySelector('.album-user');
-            const authorTextTarget = rawAuthorEl
-                ? (rawAuthorEl.tagName === 'A' ? rawAuthorEl : (rawAuthorEl.querySelector('a[href]') || rawAuthorEl))
-                : null;
-            wrapSingleLineMarquee(authorTextTarget, 'ef-clean-author');
+            // 2) 標題與作者：先徹底拆開成兩個獨立節點，再各自單行顯示與獨立跑馬燈
+            ensureCardMarqueeTargets(card).forEach((el) => {
+                requestAnimationFrame(() => updateElementMarquee(el, false));
+            });
 
             // 3) 標記封面以外的所有區塊為 .ef-clean-hide（開啟「精簡封面與標題」時只留封面與按鈕）
             if (coverArea) {
@@ -5671,11 +5646,15 @@
 
     function ensureCardMarqueeTargets(card) {
         if (!card) return [];
-        const wrapTarget = (el, roleClass) => {
+        const wrapTarget = (el, roleClass, stripSelector = '') => {
             if (!el) return;
             el.classList.add(roleClass);
-            if (!el.querySelector('.ef-marquee-inner')) {
-                const cleanText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!el.querySelector(':scope > .ef-marquee-inner')) {
+                const clone = el.cloneNode(true);
+                if (stripSelector) {
+                    clone.querySelectorAll(stripSelector).forEach((n) => n.remove());
+                }
+                const cleanText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
                 if (cleanText) {
                     const innerSpan = document.createElement('span');
                     innerSpan.className = 'ef-marquee-inner';
@@ -5686,22 +5665,34 @@
             }
         };
 
-        if (!card.querySelector('.ef-clean-title')) {
-            const rawTitleEl = card.querySelector('.album-title');
-            const titleEl = rawTitleEl
+        const rawAuthorEl = card.querySelector('.album-user, .album-author, .album-username');
+        const rawTitleEl = card.querySelector('.album-title');
+        let titleEl = card.querySelector('.ef-clean-title');
+        if (!titleEl) {
+            titleEl = rawTitleEl
                 ? (rawTitleEl.tagName === 'A' ? rawTitleEl : (rawTitleEl.querySelector('a[href*="/a/"]') || rawTitleEl))
                 : Array.from(card.querySelectorAll('a[href*="/a/"]')).find(
                     (a) => !a.closest('.ef-cover-box, .album-thumbnail-container') && !a.querySelector('img') && (a.textContent || '').trim().length > 0
                 );
-            wrapTarget(titleEl, 'ef-clean-title');
         }
-        if (!card.querySelector('.ef-clean-author')) {
-            const rawAuthorEl = card.querySelector('.album-user');
-            const authorEl = rawAuthorEl
-                ? (rawAuthorEl.tagName === 'A' ? rawAuthorEl : (rawAuthorEl.querySelector('a[href]') || rawAuthorEl))
-                : null;
+
+        // 若作者節點原本包在標題節點裡面，先把它移出到標題正後方成為獨立兄弟行，避免兩者混在一起跑馬燈
+        if (titleEl && rawAuthorEl && titleEl !== rawAuthorEl && titleEl.contains(rawAuthorEl)) {
+            titleEl.insertAdjacentElement('afterend', rawAuthorEl);
+        }
+
+        if (titleEl) {
+            wrapTarget(titleEl, 'ef-clean-title', '.album-user, .album-author, .album-username, .album-views, .album-videos');
+        }
+
+        let authorEl = card.querySelector('.ef-clean-author');
+        if (!authorEl && rawAuthorEl && rawAuthorEl !== titleEl) {
+            authorEl = rawAuthorEl.tagName === 'A' ? rawAuthorEl : (rawAuthorEl.querySelector('a[href]') || rawAuthorEl);
+        }
+        if (authorEl && authorEl !== titleEl) {
             wrapTarget(authorEl, 'ef-clean-author');
         }
+
         return Array.from(card.querySelectorAll('.ef-clean-title, .ef-clean-author'));
     }
 
@@ -9771,7 +9762,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.5',
+            version: '5.2.6',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9823,7 +9814,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.5',
+            version: '5.2.6',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
