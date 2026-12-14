@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      4.5.0
+// @version      4.5.1
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -5585,6 +5585,8 @@
     let feedIsTouching = false;
     let feedProgrammaticScrolling = false;
     let feedScrollSettleTimer = null;
+    let feedLastScrollAt = 0;
+    let feedUnloadTimer = null;
     let playAttemptToken = 0;
 
     function getActiveFeedList() {
@@ -5813,6 +5815,31 @@
         }
     }
 
+    function getClosestSlideIndex(scroller) {
+        if (!scroller) return 0;
+        const st = scroller.scrollTop;
+        let bestIdx = 0;
+        let bestDist = Infinity;
+
+        for (let i = 0; i < slideElements.length; i++) {
+            const el = slideElements[i];
+            if (!el) continue;
+            const d = Math.abs(el.offsetTop - st);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        const tail = document.getElementById('ef-feed-tail');
+        if (tail) {
+            const tailDist = Math.abs(tail.offsetTop - st);
+            if (tailDist < bestDist) {
+                bestIdx = slideElements.length;
+            }
+        }
+        return bestIdx;
+    }
+
     function onFeedScrollSettled() {
         clearTimeout(feedScrollSettleTimer);
         feedScrollSettleTimer = null;
@@ -5822,11 +5849,7 @@
         const scroller = document.getElementById('ef-feed-scroller');
         if (!scroller) return;
 
-        const h = scroller.clientHeight || window.innerHeight || 0;
-        if (h <= 0) return;
-
-        const maxIdx = slideElements.length;
-        const targetIdx = Math.max(0, Math.min(Math.round(scroller.scrollTop / h), maxIdx));
+        const targetIdx = getClosestSlideIndex(scroller);
 
         if (targetIdx >= slideElements.length) {
             closeAllSideMoreMenus();
@@ -5953,6 +5976,7 @@
                 feedIsTouching = true;
                 feedProgrammaticScrolling = false;
                 clearTimeout(feedScrollSettleTimer);
+                clearTimeout(feedUnloadTimer);
             },
             { passive: true }
         );
@@ -5960,7 +5984,7 @@
         const handleTouchEnd = () => {
             feedIsTouching = false;
             clearTimeout(feedScrollSettleTimer);
-            feedScrollSettleTimer = setTimeout(onFeedScrollSettled, 130);
+            feedScrollSettleTimer = setTimeout(onFeedScrollSettled, 220);
         };
         scroller.addEventListener('touchend', handleTouchEnd, { passive: true });
         scroller.addEventListener('touchcancel', handleTouchEnd, { passive: true });
@@ -5969,18 +5993,19 @@
             'scroll',
             () => {
                 if (!feedOpen) return;
-                const h = scroller.clientHeight || window.innerHeight || 1;
-                const exactIdx = scroller.scrollTop / h;
+                feedLastScrollAt = Date.now();
+                clearTimeout(feedUnloadTimer);
 
-                // 離開原本影片超過 35% 時先暫停舊影片，不修改 src 避免打斷捲動吸附
-                if (!feedProgrammaticScrolling && Math.abs(exactIdx - activeSlideIndex) > 0.35) {
+                const curEl = slideElements[activeSlideIndex];
+                const h = scroller.clientHeight || window.innerHeight || 1;
+                if (!feedProgrammaticScrolling && curEl && Math.abs(scroller.scrollTop - curEl.offsetTop) > h * 0.35) {
                     pauseSlideVideoOnly(activeSlideIndex);
                 }
 
                 clearTimeout(feedScrollSettleTimer);
                 feedScrollSettleTimer = setTimeout(
                     onFeedScrollSettled,
-                    feedIsTouching ? 240 : (feedProgrammaticScrolling ? 200 : 120)
+                    feedIsTouching ? 280 : (feedProgrammaticScrolling ? 240 : 180)
                 );
             },
             { passive: true }
@@ -5992,18 +6017,20 @@
             }
         });
 
-        // 視窗旋轉或高度變化時，自動對齊回目前正在看的影片，避免 scroll-snap 亂飄
+        // 僅在「確實停止滑動一段時間」後才於視窗旋轉/高度變化時對齊，避免手機往上滑喚出網址列觸發 resize 把畫面拉回舊影片
         let feedResizeTimer = null;
         window.addEventListener('resize', () => {
             if (!feedOpen || feedIsTouching) return;
+            if (Date.now() - feedLastScrollAt < 600) return;
             clearTimeout(feedResizeTimer);
             feedResizeTimer = setTimeout(() => {
                 if (!feedOpen || feedIsTouching) return;
-                const h = scroller.clientHeight || window.innerHeight || 0;
-                if (h > 0) {
-                    scroller.scrollTop = activeSlideIndex * h;
+                if (Date.now() - feedLastScrollAt < 450) return;
+                const targetEl = slideElements[activeSlideIndex];
+                if (targetEl && Math.abs(scroller.scrollTop - targetEl.offsetTop) > 4) {
+                    scroller.scrollTop = targetEl.offsetTop;
                 }
-            }, 80);
+            }, 180);
         });
 
         window.addEventListener('keydown', (e) => {
@@ -6778,6 +6805,7 @@
         updateFeedCounter();
         updateAlbumPositionBadge(index);
 
+        clearTimeout(feedUnloadTimer);
         slideElements.forEach((slide, i) => {
             if (!slide) return;
             const video = slide.querySelector('video');
@@ -6789,17 +6817,27 @@
                     video.setAttribute('src', video.dataset.src);
                     video.preload = i === index ? 'auto' : 'metadata';
                 }
-            } else if (dist > 3 && video.getAttribute('src')) {
-                video.pause();
-                delete video.dataset.efTempMuted;
-                video.removeAttribute('src');
-                video.load();
             }
 
             if (i !== index && !video.paused) {
                 video.pause();
             }
         });
+
+        // 延後至完全靜止再釋放遠端影片記憶體，避免滑動途中呼叫 video.load() 干擾 scroll-snap
+        feedUnloadTimer = setTimeout(() => {
+            if (!feedOpen || feedIsTouching || Date.now() - feedLastScrollAt < 350) return;
+            slideElements.forEach((slide, i) => {
+                if (!slide || Math.abs(i - activeSlideIndex) <= 4) return;
+                const video = slide.querySelector('video');
+                if (video && video.getAttribute('src')) {
+                    video.pause();
+                    delete video.dataset.efTempMuted;
+                    video.removeAttribute('src');
+                    video.load();
+                }
+            });
+        }, 450);
 
         const currentSlide = slideElements[index];
         if (currentSlide) {
@@ -6859,10 +6897,11 @@
         const scroller = document.getElementById('ef-feed-scroller');
         if (!scroller) return;
         const clamped = Math.max(0, Math.min(targetIndex, slideElements.length));
+        const targetEl = clamped < slideElements.length
+            ? slideElements[clamped]
+            : document.getElementById('ef-feed-tail');
         const h = scroller.clientHeight || window.innerHeight || 0;
-        if (h <= 0) return;
-
-        const targetTop = clamped * h;
+        const targetTop = targetEl ? targetEl.offsetTop : (clamped * h);
         clearTimeout(feedScrollSettleTimer);
 
         if (behavior === 'auto' || behavior === 'instant') {
@@ -6874,7 +6913,7 @@
             feedScrollSettleTimer = setTimeout(() => {
                 feedProgrammaticScrolling = false;
                 onFeedScrollSettled();
-            }, 360);
+            }, 380);
         }
     }
 
@@ -7067,6 +7106,7 @@
 
     function closeFeedMode() {
         clearTimeout(feedScrollSettleTimer);
+        clearTimeout(feedUnloadTimer);
         playAttemptToken++;
         feedIsTouching = false;
         feedProgrammaticScrolling = false;
@@ -7445,7 +7485,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '4.5.0',
+            version: '4.5.1',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -7492,7 +7532,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '4.5.0',
+            version: '4.5.1',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
