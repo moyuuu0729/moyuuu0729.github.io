@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.0
+// @version      5.2.1
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.0';
+    const SCRIPT_VERSION = '5.2.1';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,9 +92,9 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🛡️ 精準移除頂部導覽列廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF）',
-        '✨ 預設隱藏封面左下角觀看數與右下角影片數，標題與作者單行超長自動跑馬燈',
-        '🖼️ 開啟「精簡封面與標題」後改為純封面模式（僅保留封面、豎屏×幾與開刷按鈕）',
+        '🛡️ 徹底隱藏頂部導覽列所有廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF）',
+        '📐 精簡封面模式補齊上下卡片間距，與左右縫隙一致',
+        '🎞️ 標題與作者跑馬燈改為僅在開啟封面預覽時滾動，未預覽時靜止',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1007,6 +1007,10 @@
         if (!config.blockAds) {
             document.querySelectorAll('[data-ef-ad-blocked="1"]').forEach((el) => {
                 el.classList.remove('ef-ad-hidden');
+                if (el.dataset.efInlineHide === '1') {
+                    el.style.removeProperty('display');
+                    delete el.dataset.efInlineHide;
+                }
             });
             return;
         }
@@ -1014,15 +1018,31 @@
 
         processSuggestedUsers();
 
-        // 專門移除網站最頂部導覽列內的廣告連結（LIVE SEX / AI GF NUDES / /o/menu-* 等）
-        document.querySelectorAll('.navbar .sp, #live_cam, .navbar a[href*="/o/"], .navbar a.cams').forEach((el) => {
+        // 專門移除網站最頂部導覽列內的廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF / /o/menu-*）
+        const navAdTextRe = /^(?:live\s*sex|ai\s*gf\s*nudes|ai\s*cum\s*slut|ai\s*jerk\s*off|cams?)$/i;
+        document.querySelectorAll('nav.navbar .sp, .navbar .sp, #live_cam, nav.navbar a[href*="/o/"], nav.navbar a.cams').forEach((el) => {
             if (!el || el.nodeType !== 1 || isOurUiElement(el)) return;
             const target = el.classList.contains('sp') || el.id === 'live_cam'
                 ? el
                 : (el.closest('.sp') || el);
-            if (target.id === 'live_cam' || target.querySelector('a[href*="/o/"], a.cams') || el.matches('a[href*="/o/"], a.cams')) {
+            // 排除性向選單（Orientation dropdown）
+            if (target.classList.contains('dropdown') || target.classList.contains('sign-in') || target.querySelector('#menu-orientation')) return;
+
+            const linkEl = target.tagName === 'A' ? target : target.querySelector('a');
+            const href = linkEl ? (linkEl.getAttribute('href') || linkEl.href || '') : '';
+            const text = (linkEl?.textContent || target.textContent || '').replace(/\s+/g, ' ').trim();
+
+            if (
+                target.id === 'live_cam' ||
+                /\/o\/menu-/i.test(href) ||
+                /\/o\//i.test(href) ||
+                linkEl?.classList.contains('cams') ||
+                navAdTextRe.test(text)
+            ) {
                 target.dataset.efAdBlocked = '1';
+                target.dataset.efInlineHide = '1';
                 target.classList.add('ef-ad-hidden');
+                target.style.setProperty('display', 'none', 'important');
             }
         });
 
@@ -1527,10 +1547,11 @@
             display: inline !important;
             white-space: nowrap !important;
         }
-        .ef-album-card .ef-marquee-on {
+        /* 僅在開啟封面預覽（.ef-card-previewing）時啟動跑馬燈，未預覽時靜止 */
+        .ef-album-card.ef-card-previewing .ef-marquee-on {
             text-overflow: clip !important;
         }
-        .ef-album-card .ef-marquee-on > .ef-marquee-inner {
+        .ef-album-card.ef-card-previewing .ef-marquee-on > .ef-marquee-inner {
             display: inline-block !important;
             will-change: transform;
             animation: efTitleMarquee var(--ef-marquee-dur, 6s) linear infinite;
@@ -1558,7 +1579,7 @@
             }
         }
 
-        /* 開啟「精簡封面與標題」：只顯示封面（保留封面上的 豎屏×幾 與 開刷 按鈕），其餘全部去掉 */
+        /* 開啟「精簡封面與標題」：只顯示封面（保留封面上的 豎屏×幾 與 開刷 按鈕），並維持上下與左右一致的縫隙 */
         html.ef-clean-card .ef-album-card .ef-clean-hide,
         html.ef-clean-card .ef-album-card .album-informations,
         html.ef-clean-card .ef-album-card .album-title,
@@ -1569,7 +1590,15 @@
         html.ef-clean-card .ef-album-card .user-avatar {
             display: none !important;
         }
-        html.ef-clean-card .ef-album-card {
+        html.ef-clean-card:not(.ef-grid-custom) .ef-grid-container {
+            row-gap: 10px !important;
+        }
+        html.ef-clean-card:not(.ef-grid-custom) .ef-grid-container > .ef-album-card {
+            margin-bottom: 0 !important;
+            padding-bottom: 0 !important;
+        }
+        html.ef-clean-card.ef-grid-custom .ef-grid-container > .ef-album-card {
+            margin-bottom: 0 !important;
             padding-bottom: 0 !important;
         }
 
@@ -5554,20 +5583,7 @@
         if (!card) return;
         activePreviewCard = card;
         card.classList.add('ef-card-previewing');
-
-        const titleEl = card.querySelector('.ef-clean-title');
-        const inner = titleEl?.querySelector('.ef-marquee-inner');
-        if (!titleEl || !inner) return;
-
-        // 計算實際超出寬度，只有字數超過一行才啟動跑馬燈
-        const overflow = Math.ceil(Math.max(titleEl.scrollWidth, inner.scrollWidth) - titleEl.clientWidth);
-        if (overflow > 4) {
-            const shift = -(overflow + 10);
-            const dur = Math.max(3.6, Math.min(20, overflow / 42 + 2.4));
-            inner.style.setProperty('--ef-marquee-shift', `${shift}px`);
-            inner.style.setProperty('--ef-marquee-dur', `${dur.toFixed(2)}s`);
-            card.classList.add('ef-marquee-active');
-        }
+        card.querySelectorAll('.ef-clean-title, .ef-clean-author').forEach(updateElementMarquee);
     }
 
     function stopTitleMarquee() {
@@ -9524,7 +9540,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.0',
+            version: '5.2.1',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9576,7 +9592,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.0',
+            version: '5.2.1',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
