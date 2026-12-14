@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      4.5.1
+// @version      4.6.1
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -379,7 +379,7 @@
     function isOurUiElement(el) {
         if (!el || el.nodeType !== 1) return false;
         return !!el.closest(
-            '#ef-panel, #ef-feed-overlay, #ef-fav-modal, #ef-cloud-modal, #ef-cat-picker-modal, #ef-fav-cat-bar, #ef-blacklist-modal, #ef-hidden-rules-modal, #ef-picker-bar, #ef-picker-highlight, #ef-toast, #ef-infinite-sentinel, .ef-page-divider, .ef-card-play-btn, #ef-resume-bar, .ef-preview-wrap, .ef-preview-video'
+            '#ef-panel, #ef-feed-overlay, #ef-fav-modal, #ef-history-modal, #ef-cloud-modal, #ef-cat-picker-modal, #ef-fav-cat-bar, #ef-blacklist-modal, #ef-hidden-rules-modal, #ef-picker-bar, #ef-picker-highlight, #ef-toast, #ef-infinite-sentinel, .ef-page-divider, .ef-card-play-btn, #ef-resume-bar, .ef-preview-wrap, .ef-preview-video'
         );
     }
 
@@ -3541,6 +3541,8 @@
 
             card.dataset.efProcessed = '1';
             if (!card.dataset.efPage) card.dataset.efPage = '1';
+            if (!card.dataset.efPageUrl) card.dataset.efPageUrl = INITIAL_NORMALIZED_URL;
+            if (!card.dataset.efRealPage) card.dataset.efRealPage = String(getCurrentPageNumber(INITIAL_NORMALIZED_URL));
             card.dataset.efAlbumUrl = albumUrl;
             card.dataset.efTitle = fallbackTitle;
             card.dataset.efAuthor = fallbackAuthor;
@@ -4241,6 +4243,8 @@
                 uniqueCards.forEach((rawCard) => {
                     const imported = document.importNode(rawCard, true);
                     imported.dataset.efPage = String(thisPageNum);
+                    imported.dataset.efPageUrl = finalUrl;
+                    imported.dataset.efRealPage = String(getCurrentPageNumber(finalUrl));
 
                     imported.querySelectorAll('img').forEach((img) => {
                         const ds = img.getAttribute('data-src');
@@ -4318,8 +4322,34 @@
         return result;
     }
 
-    // ==================== 10.5 斷點續刷（記住上次頁碼） ====================
+    // ==================== 10.5 斷點續刷 + 觀看紀錄 + 卡片邊框標註 ====================
     const RESUME_STORAGE_KEY = 'ef_page_bookmarks_v1';
+    const WATCH_HISTORY_KEY = 'ef_watch_history_v1';
+    const PENDING_RESUME_ACTION_KEY = 'ef_pending_resume_action_v1';
+
+    let watchHistory = loadArrayValue(WATCH_HISTORY_KEY);
+    let pendingResumeAction = null;
+    let pendingResumeHandled = false;
+
+    function saveWatchHistory() {
+        GM_setValue(WATCH_HISTORY_KEY, watchHistory.slice(0, 80));
+        markLocalDataDirty();
+    }
+
+    function getCurrentListLabel(urlStr = window.location.href) {
+        try {
+            const u = new URL(urlStr, window.location.origin);
+            const q = (u.searchParams.get('q') || '').trim();
+            if (q) return `🔍 搜尋：${q}`;
+            const path = u.pathname.replace(/\/+$/, '') || '/';
+            if (path === '/' || path === '/explore') return '🏠 首頁探索';
+            if (path.startsWith('/search')) return '🔍 搜尋結果';
+            const cleanPath = decodeURIComponent(path.replace(/^\//, ''));
+            return `📂 ${cleanPath}`;
+        } catch (_) {
+            return document.title || 'Erome 列表';
+        }
+    }
 
     function getResumeRouteKey(urlStr = window.location.href) {
         try {
@@ -4344,16 +4374,21 @@
         }
     }
 
-    function saveResumeBookmark(urlStr) {
+    function saveResumeBookmark(urlStr, extra = null) {
         if (IS_ALBUM_PAGE || !urlStr) return;
         const realPage = getCurrentPageNumber(urlStr);
-        if (realPage <= 1) return;
+        const hasVideoMeta = !!(extra && (extra.albumUrl || extra.videoSrc));
+        if (realPage <= 1 && !hasVideoMeta) return;
 
         const key = getResumeRouteKey(urlStr);
         const map = loadResumeBookmarks();
+        const prev = map[key] || {};
         map[key] = {
+            ...prev,
             page: realPage,
             url: normalizePageUrl(urlStr) || urlStr,
+            listTitle: getCurrentListLabel(urlStr),
+            ...(extra || {}),
             updatedAt: Date.now(),
         };
 
@@ -4368,6 +4403,342 @@
             delete map[key];
             GM_setValue(RESUME_STORAGE_KEY, map);
         }
+    }
+
+    function recordWatchHistory(item, slideIdx) {
+        if (!item || !item.src || feedMode !== 'explore') return;
+
+        // 找出這部影片所屬卡片的實際頁碼與頁面網址
+        let pageUrl = lastFetchedPageUrl || INITIAL_NORMALIZED_URL;
+        let realPage = getCurrentPageNumber(pageUrl);
+        if (item.albumUrl) {
+            const cards = document.querySelectorAll('.album[data-ef-album-url], div[id^="album-"][data-ef-album-url]');
+            for (const c of cards) {
+                if (c.dataset.efAlbumUrl === item.albumUrl) {
+                    if (c.dataset.efPageUrl) pageUrl = c.dataset.efPageUrl;
+                    if (c.dataset.efRealPage) realPage = Number(c.dataset.efRealPage) || realPage;
+                    break;
+                }
+            }
+        }
+
+        const routeKey = getResumeRouteKey(window.location.href);
+        const listTitle = getCurrentListLabel(window.location.href);
+        const clipNumber = slideIdx + 1;
+
+        const entry = {
+            routeKey,
+            listTitle,
+            pageUrl: normalizePageUrl(pageUrl) || pageUrl,
+            page: realPage,
+            clipIndex: clipNumber,
+            albumUrl: item.albumUrl || window.location.href,
+            videoSrc: item.src,
+            videoTitle: item.title || 'Erome 影片',
+            poster: item.poster || '',
+            author: String(item.author || '').replace(/^@+/, '').trim(),
+            updatedAt: Date.now(),
+        };
+
+        // 1) 更新「觀看紀錄」清單（同一個搜尋／列表保留最新一筆並置頂）
+        watchHistory = [entry, ...watchHistory.filter((h) => h && h.routeKey !== routeKey)].slice(0, 80);
+        saveWatchHistory();
+
+        // 2) 同步更新該列表的斷點續刷資料（讓上次刷到第幾頁能精準標註這一部）
+        if (!IS_ALBUM_PAGE) {
+            saveResumeBookmark(entry.pageUrl, {
+                albumUrl: entry.albumUrl,
+                videoSrc: entry.videoSrc,
+                videoTitle: entry.videoTitle,
+                clipIndex: entry.clipIndex,
+                poster: entry.poster,
+                author: entry.author,
+            });
+        }
+
+        updateStats();
+        if (document.getElementById('ef-history-modal')?.classList.contains('open')) {
+            renderWatchHistoryModal();
+        }
+    }
+
+    function formatRelativeTime(ts) {
+        const diffMin = Math.max(1, Math.round((Date.now() - (ts || Date.now())) / 60000));
+        if (diffMin < 60) return `${diffMin} 分鐘前`;
+        if (diffMin < 1440) return `${Math.floor(diffMin / 60)} 小時前`;
+        return `${Math.floor(diffMin / 1440)} 天前`;
+    }
+
+    function highlightAlbumCardOnPage(albumUrl, clipIndex = 0) {
+        if (!albumUrl) return false;
+        const cards = document.querySelectorAll('.album, div[id^="album-"]');
+        let matchedCard = null;
+        for (const c of cards) {
+            const cUrl = c.dataset.efAlbumUrl || resolveUrl(c.querySelector('a.album-link, a[href*="/a/"]')?.getAttribute('href') || '', window.location.href);
+            if (cUrl === albumUrl) {
+                matchedCard = c;
+                break;
+            }
+        }
+        if (!matchedCard) return false;
+
+        document.querySelectorAll('.ef-resume-highlight').forEach((el) => {
+            el.classList.remove('ef-resume-highlight');
+            el.querySelector('.ef-resume-pin-tag')?.remove();
+        });
+
+        matchedCard.classList.remove('ef-hidden');
+        matchedCard.classList.add('ef-resume-highlight');
+        const container = matchedCard.querySelector('.album-thumbnail-container') || matchedCard;
+        if (window.getComputedStyle(container).position === 'static') {
+            container.style.position = 'relative';
+        }
+        const tag = document.createElement('div');
+        tag.className = 'ef-resume-pin-tag';
+        tag.textContent = clipIndex > 0 ? `🔖 上次看到這裡 · 第 ${clipIndex} 部` : '🔖 上次看到這裡';
+        container.appendChild(tag);
+
+        setTimeout(() => {
+            matchedCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 120);
+        showToast(clipIndex > 0 ? `🔖 已標註上次看到的第 ${clipIndex} 部影片` : '🔖 已標註上次看到的影片');
+        return true;
+    }
+
+    async function launchFeedAtRecordedVideo(record) {
+        if (!record) return false;
+        const { albumUrl, videoSrc, clipIndex } = record;
+
+        // 1) 若已在影片池中，直接開啟抖音模式跳到該影片
+        let targetIdx = videoSrc ? feedVideos.findIndex((v) => v.src === videoSrc) : -1;
+        if (targetIdx === -1 && albumUrl) {
+            targetIdx = feedVideos.findIndex((v) => v.albumUrl === albumUrl);
+        }
+        if (targetIdx !== -1) {
+            openFeedMode('explore', targetIdx);
+            showToast(`🎬 已接續播放第 ${clipIndex || targetIdx + 1} 部`);
+            return true;
+        }
+
+        // 2) 若尚未掃描到，尋找頁面上對應的相簿卡片並優先掃描後開啟
+        if (albumUrl) {
+            const cards = document.querySelectorAll('.album, div[id^="album-"]');
+            for (const card of cards) {
+                const cUrl = card.dataset.efAlbumUrl || resolveUrl(card.querySelector('a.album-link, a[href*="/a/"]')?.getAttribute('href') || '', window.location.href);
+                if (cUrl === albumUrl) {
+                    let cacheId = '';
+                    try { cacheId = new URL(albumUrl).pathname; } catch (_) {}
+                    showToast('⏳ 正在定位上次觀看的影片並開啟抖音模式...');
+                    if (inFlightScans.has(albumUrl)) {
+                        await inFlightScans.get(albumUrl);
+                    } else {
+                        await inspectAlbumVerticalVideos({
+                            card,
+                            albumUrl,
+                            cacheId,
+                            fallbackTitle: card.dataset.efTitle || 'Erome 相簿',
+                            fallbackAuthor: card.dataset.efAuthor || '',
+                            fallbackAuthorUrl: buildAuthorProfileUrl(card.dataset.efAuthor || ''),
+                            priority: true,
+                        });
+                    }
+                    targetIdx = videoSrc ? feedVideos.findIndex((v) => v.src === videoSrc) : -1;
+                    if (targetIdx === -1) targetIdx = feedVideos.findIndex((v) => v.albumUrl === albumUrl);
+                    if (targetIdx !== -1) {
+                        openFeedMode('explore', targetIdx);
+                        showToast(`🎬 已接續播放第 ${clipIndex || targetIdx + 1} 部`);
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    function executeResumeAction(record, mode = 'highlight') {
+        if (!record) return;
+        const targetUrl = normalizePageUrl(record.pageUrl || record.url) || (record.pageUrl || record.url);
+        const curUrl = normalizePageUrl(window.location.href);
+
+        // 若已經在目標頁面，直接執行不重整
+        if (targetUrl && curUrl === targetUrl) {
+            if (mode === 'feed') {
+                launchFeedAtRecordedVideo(record).then((ok) => {
+                    if (!ok) openFeedMode('explore', 0);
+                });
+            } else {
+                if (feedOpen) closeFeedMode();
+                if (!highlightAlbumCardOnPage(record.albumUrl, record.clipIndex)) {
+                    showToast('已位於該頁面');
+                }
+            }
+            return;
+        }
+
+        // 跨頁跳轉：先寫入待執行動作，再導向目標頁
+        try {
+            GM_setValue(PENDING_RESUME_ACTION_KEY, {
+                mode,
+                targetUrl,
+                albumUrl: record.albumUrl || '',
+                videoSrc: record.videoSrc || '',
+                videoTitle: record.videoTitle || '',
+                clipIndex: Number(record.clipIndex) || 0,
+                ts: Date.now(),
+            });
+        } catch (_) {}
+        if (targetUrl) {
+            window.location.href = targetUrl;
+        }
+    }
+
+    function tryConsumePendingResumeAction() {
+        if (pendingResumeHandled) return;
+        if (!pendingResumeAction) {
+            try {
+                const raw = GM_getValue(PENDING_RESUME_ACTION_KEY, null);
+                if (!raw || typeof raw !== 'object' || Date.now() - (raw.ts || 0) > 60000) {
+                    return;
+                }
+                pendingResumeAction = raw;
+            } catch (_) {
+                return;
+            }
+        }
+
+        const act = pendingResumeAction;
+        if (!act.albumUrl && !act.videoSrc) {
+            pendingResumeHandled = true;
+            try { GM_setValue(PENDING_RESUME_ACTION_KEY, null); } catch (_) {}
+            return;
+        }
+
+        if (act.mode === 'highlight') {
+            if (highlightAlbumCardOnPage(act.albumUrl, act.clipIndex)) {
+                pendingResumeHandled = true;
+                pendingResumeAction = null;
+                try { GM_setValue(PENDING_RESUME_ACTION_KEY, null); } catch (_) {}
+            }
+        } else if (act.mode === 'feed') {
+            pendingResumeHandled = true;
+            pendingResumeAction = null;
+            try { GM_setValue(PENDING_RESUME_ACTION_KEY, null); } catch (_) {}
+            launchFeedAtRecordedVideo(act).then((ok) => {
+                if (!ok) {
+                    openFeedMode('explore', 0);
+                    showToast('已開啟抖音模式（原記錄影片可能已移頁）');
+                }
+            });
+        }
+    }
+
+    function createWatchHistoryModal() {
+        if (document.getElementById('ef-history-modal') || !document.body) return;
+        const modal = document.createElement('div');
+        modal.id = 'ef-history-modal';
+        modal.className = 'ef-modal-backdrop';
+        modal.innerHTML = `
+            <div class="ef-modal-card">
+                <div class="ef-modal-head">
+                    <span id="ef-hist-title">📜 觀看紀錄</span>
+                    <button id="ef-hist-close" class="ef-small-btn" type="button">✕ 關閉</button>
+                </div>
+                <div class="ef-modal-tools">
+                    <button id="ef-hist-clear" class="ef-small-btn danger" type="button">🗑️ 清空觀看紀錄</button>
+                </div>
+                <div id="ef-hist-list" class="ef-modal-body"></div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeWatchHistoryModal();
+        });
+        modal.querySelector('#ef-hist-close').addEventListener('click', closeWatchHistoryModal);
+        modal.querySelector('#ef-hist-clear').addEventListener('click', () => {
+            if (watchHistory.length === 0) return;
+            if (!window.confirm(`確定要清空全部 ${watchHistory.length} 筆觀看紀錄嗎？`)) return;
+            watchHistory = [];
+            saveWatchHistory();
+            updateStats();
+            renderWatchHistoryModal();
+            showToast('🗑️ 已清空觀看紀錄');
+        });
+    }
+
+    function renderWatchHistoryModal() {
+        const titleEl = document.getElementById('ef-hist-title');
+        const listEl = document.getElementById('ef-hist-list');
+        if (!listEl) return;
+        if (titleEl) titleEl.textContent = `📜 觀看紀錄 (${watchHistory.length})`;
+
+        if (watchHistory.length === 0) {
+            listEl.innerHTML = `<div style="text-align:center;color:#9ca3af;padding:36px 12px;">尚無觀看紀錄。<br>搜尋或瀏覽列表後開啟「抖音滑動模式」觀看影片，系統會自動記下搜尋標題、頁碼與第幾部。</div>`;
+            return;
+        }
+
+        listEl.innerHTML = '';
+        watchHistory.forEach((rec, idx) => {
+            const row = document.createElement('div');
+            row.className = 'ef-fav-item';
+            const posText = `第 ${Number(rec.page) || 1} 頁 · 第 ${Number(rec.clipIndex) || 1} 部`;
+            row.innerHTML = `
+                ${rec.poster
+                    ? `<img class="ef-fav-thumb" src="${escapeHtml(rec.poster)}" alt="" loading="lazy">`
+                    : `<div class="ef-fav-thumb" style="display:flex;align-items:center;justify-content:center;font-size:20px;">🎬</div>`}
+                <div class="ef-fav-info">
+                    <div class="ef-fav-title" style="color:#f9a8d4;">${escapeHtml(rec.listTitle || 'Erome 列表')}</div>
+                    <div class="ef-fav-title" style="font-size:12px;margin-top:2px;">${escapeHtml(rec.videoTitle || 'Erome 影片')}</div>
+                    <div class="ef-fav-meta">${escapeHtml(posText)}${rec.author ? ` · @${escapeHtml(rec.author)}` : ''} · ${escapeHtml(formatRelativeTime(rec.updatedAt))}</div>
+                    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                        <button class="ef-small-btn ef-hist-go-page" type="button">📄 頁面標註</button>
+                        <button class="ef-small-btn primary ef-hist-go-feed" type="button">🎬 抖音續刷</button>
+                    </div>
+                </div>
+                <div class="ef-fav-item-actions">
+                    <button class="ef-small-btn danger ef-hist-del" type="button" title="移除這筆紀錄">✕</button>
+                </div>
+            `;
+
+            row.querySelector('.ef-hist-go-page').addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeWatchHistoryModal();
+                executeResumeAction(rec, 'highlight');
+            });
+            row.querySelector('.ef-hist-go-feed').addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeWatchHistoryModal();
+                executeResumeAction(rec, 'feed');
+            });
+            row.querySelector('.ef-fav-thumb').addEventListener('click', () => {
+                closeWatchHistoryModal();
+                executeResumeAction(rec, 'feed');
+            });
+            row.querySelector('.ef-hist-del').addEventListener('click', (e) => {
+                e.stopPropagation();
+                watchHistory.splice(idx, 1);
+                saveWatchHistory();
+                updateStats();
+                renderWatchHistoryModal();
+            });
+            listEl.appendChild(row);
+        });
+    }
+
+    function openWatchHistoryModal() {
+        createWatchHistoryModal();
+        const modal = document.getElementById('ef-history-modal');
+        const host = getFullscreenElement() || document.body;
+        if (modal && host && modal.parentElement !== host) {
+            host.appendChild(modal);
+        }
+        renderWatchHistoryModal();
+        modal?.classList.add('open');
+    }
+
+    function closeWatchHistoryModal() {
+        document.getElementById('ef-history-modal')?.classList.remove('open');
     }
 
     function initResumeBreakpoint() {
@@ -4404,6 +4775,7 @@
             #ef-resume-bar .ef-rb-actions {
                 display: flex;
                 align-items: center;
+                flex-wrap: wrap;
                 gap: 6px;
             }
             #ef-resume-bar button {
@@ -4418,15 +4790,50 @@
                 white-space: nowrap;
             }
             #ef-resume-bar .ef-rb-go {
+                background: rgba(245, 158, 11, 0.28);
+                border-color: rgba(251, 191, 36, 0.75);
+                color: #fef3c7;
+            }
+            #ef-resume-bar .ef-rb-feed {
                 background: linear-gradient(135deg, #eb6395, #ff4d79);
                 border-color: transparent;
             }
+
+            /* 頁面標註上次看到的卡片：醒目發光邊框與標籤 */
+            .ef-resume-highlight {
+                outline: 3px solid #fbbf24 !important;
+                outline-offset: 2px !important;
+                border-radius: 12px !important;
+                box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.28), 0 0 24px rgba(235, 99, 149, 0.65) !important;
+                animation: efResumePulse 1.6s ease-in-out 3;
+            }
+            @keyframes efResumePulse {
+                0%, 100% { box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.28), 0 0 20px rgba(235, 99, 149, 0.6); }
+                50% { box-shadow: 0 0 0 7px rgba(251, 191, 36, 0.55), 0 0 32px rgba(235, 99, 149, 0.9); }
+            }
+            .ef-resume-pin-tag {
+                position: absolute;
+                left: 8px;
+                bottom: 8px;
+                z-index: 26;
+                padding: 3px 9px;
+                border-radius: 999px;
+                font-size: 11px;
+                font-weight: 800;
+                color: #111827;
+                background: linear-gradient(135deg, #fde047, #fbbf24);
+                box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+                pointer-events: none;
+            }
         `);
+
+        // 先檢查是否有剛跨頁跳轉過來的「標註」或「直接開抖音」待執行任務
+        tryConsumePendingResumeAction();
 
         const curPage = getCurrentPageNumber(window.location.href);
         const routeKey = getResumeRouteKey(window.location.href);
 
-        // 若已位於第 2 頁以上，順手更新斷點紀錄，不顯示跳轉條
+        // 若已位於第 2 頁以上，順手更新斷點頁碼，不顯示頂部跳轉條
         if (curPage > 1) {
             saveResumeBookmark(window.location.href);
             return;
@@ -4434,22 +4841,24 @@
 
         const map = loadResumeBookmarks();
         const saved = map[routeKey];
-        if (!saved || !saved.url || Number(saved.page) <= 1) return;
+        if (!saved || !saved.url) return;
+        const hasVideoPos = !!(saved.albumUrl || saved.videoSrc);
+        if (Number(saved.page) <= 1 && !hasVideoPos) return;
 
-        const diffMin = Math.max(1, Math.round((Date.now() - (saved.updatedAt || Date.now())) / 60000));
-        const timeHint = diffMin < 60
-            ? `${diffMin} 分鐘前`
-            : diffMin < 1440
-                ? `${Math.floor(diffMin / 60)} 小時前`
-                : `${Math.floor(diffMin / 1440)} 天前`;
+        const timeHint = formatRelativeTime(saved.updatedAt);
+        const clipHint = Number(saved.clipIndex) > 0 ? `第 ${Number(saved.clipIndex)} 部` : '';
+        const labelText = clipHint
+            ? `🔖 上次看到第 ${Number(saved.page) || 1} 頁・${clipHint}（${timeHint}）`
+            : `🔖 上次刷到第 ${Number(saved.page) || 1} 頁（${timeHint}）`;
 
         if (document.getElementById('ef-resume-bar')) return;
         const bar = document.createElement('div');
         bar.id = 'ef-resume-bar';
         bar.innerHTML = `
-            <span class="ef-rb-text">🔖 上次刷到第 ${Number(saved.page)} 頁（${timeHint}）</span>
+            <span class="ef-rb-text">${escapeHtml(labelText)}</span>
             <div class="ef-rb-actions">
-                <button class="ef-rb-go" type="button">🚀 跳至第 ${Number(saved.page)} 頁</button>
+                <button class="ef-rb-go" type="button">📄 跳至第 ${Number(saved.page) || 1} 頁${hasVideoPos ? '並標註' : ''}</button>
+                <button class="ef-rb-feed" type="button">🎬 直接開抖音續刷</button>
                 <button class="ef-rb-clear" type="button" title="清除此列表斷點">清除</button>
                 <button class="ef-rb-close" type="button" title="暫時關閉">✕</button>
             </div>
@@ -4457,7 +4866,12 @@
         document.body.appendChild(bar);
 
         bar.querySelector('.ef-rb-go').addEventListener('click', () => {
-            window.location.href = saved.url;
+            bar.remove();
+            executeResumeAction(saved, 'highlight');
+        });
+        bar.querySelector('.ef-rb-feed').addEventListener('click', () => {
+            bar.remove();
+            executeResumeAction(saved, 'feed');
         });
         bar.querySelector('.ef-rb-clear').addEventListener('click', () => {
             clearResumeBookmark(routeKey);
@@ -5893,6 +6307,7 @@
                 <div class="ef-topbar-group">
                     <button id="ef-feed-grid-btn" class="ef-pill-btn" type="button" title="九宮格縮圖抽屜 (G)">⊞</button>
                     <button id="ef-feed-focus" class="ef-pill-btn" type="button" title="專注模式：隱藏所有按鈕 (H)">👁️</button>
+                    <button id="ef-feed-history" class="ef-pill-btn" type="button" title="觀看紀錄">📜</button>
                     <button id="ef-feed-manage-fav" class="ef-pill-btn" type="button" title="管理收藏清單">📋</button>
                 </div>
             </div>
@@ -5949,6 +6364,7 @@
         overlay.querySelector('#ef-tab-explore').addEventListener('click', () => switchFeedMode('explore'));
         overlay.querySelector('#ef-tab-fav').addEventListener('click', () => switchFeedMode('favorites'));
         overlay.querySelector('#ef-author-exit-btn').addEventListener('click', () => switchFeedMode('explore'));
+        overlay.querySelector('#ef-feed-history').addEventListener('click', openWatchHistoryModal);
         overlay.querySelector('#ef-feed-manage-fav').addEventListener('click', openFavManager);
         overlay.querySelector('#ef-feed-tail-btn').addEventListener('click', () => {
             if (feedMode === 'explore') {
@@ -6041,11 +6457,13 @@
             }
             if (
                 document.getElementById('ef-fav-modal')?.classList.contains('open') ||
+                document.getElementById('ef-history-modal')?.classList.contains('open') ||
                 document.getElementById('ef-cloud-modal')?.classList.contains('open') ||
                 document.getElementById('ef-blacklist-modal')?.classList.contains('open')
             ) {
                 if (e.key === 'Escape') {
                     closeFavManager();
+                    closeWatchHistoryModal();
                     closeCloudSyncModal();
                     closeBlacklistModal();
                 }
@@ -6804,6 +7222,9 @@
 
         updateFeedCounter();
         updateAlbumPositionBadge(index);
+        if (feedMode === 'explore' && feedVideos[index]) {
+            recordWatchHistory(feedVideos[index], index);
+        }
 
         clearTimeout(feedUnloadTimer);
         slideElements.forEach((slide, i) => {
@@ -7485,7 +7906,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '4.5.1',
+            version: '4.6.1',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -7494,6 +7915,7 @@
             blockedAuthors: [...blockedAuthors],
             blockedKeywords: [...blockedKeywords],
             customHiddenSelectors: [...customHiddenSelectors],
+            watchHistory: watchHistory.map((h) => ({ ...h })),
         };
     }
 
@@ -7532,7 +7954,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '4.5.1',
+            version: '4.6.1',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -7763,6 +8185,29 @@
                     } catch (_) {}
                 }
                 if (ruleAdded > 0 || replace) saveCustomHiddenSelectors();
+            }
+
+            // 4.5) 合併或重建觀看紀錄
+            if (isObj && Array.isArray(parsed.watchHistory)) {
+                if (replace) {
+                    watchHistory = parsed.watchHistory.filter((h) => h && h.routeKey).slice(0, 80);
+                    saveWatchHistory();
+                } else {
+                    const existingKeys = new Set(watchHistory.map((h) => h.routeKey));
+                    let histAdded = 0;
+                    for (const h of parsed.watchHistory) {
+                        if (h && h.routeKey && !existingKeys.has(h.routeKey)) {
+                            watchHistory.push(h);
+                            existingKeys.add(h.routeKey);
+                            histAdded++;
+                        }
+                    }
+                    if (histAdded > 0) {
+                        watchHistory.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+                        watchHistory = watchHistory.slice(0, 80);
+                        saveWatchHistory();
+                    }
+                }
             }
         } finally {
             isRestoringFromCloud = prevRestoring;
@@ -9248,12 +9693,14 @@
         const statsEl = document.getElementById('ef-stats');
         const feedBtn = document.getElementById('ef-open-feed-btn');
         const favBtn = document.getElementById('ef-open-fav-btn');
+        const histBtn = document.getElementById('ef-open-hist-btn');
         const blBtn = document.getElementById('ef-open-bl-btn');
         const hrBtn = document.getElementById('ef-open-hr-btn');
 
         const blTotal = blockedAuthors.length + blockedKeywords.length;
         if (feedBtn) feedBtn.textContent = `🎬 抖音滑動模式 (${feedVideos.length})`;
         if (favBtn) favBtn.textContent = `❤️ 收藏 (${favorites.length})`;
+        if (histBtn) histBtn.textContent = `📜 觀看紀錄 (${watchHistory.length})`;
         if (blBtn) blBtn.textContent = `🚫 黑名單 (${blTotal})`;
         if (hrBtn) hrBtn.textContent = `管理 (${customHiddenSelectors.length})`;
         updateFeedCounter();
@@ -9295,8 +9742,9 @@
                 <button id="ef-open-feed-btn" class="ef-panel-btn" type="button">🎬 抖音滑動模式 (0)</button>
                 <div class="ef-btn-grid">
                     <button id="ef-open-fav-btn" class="ef-panel-btn ef-panel-subbtn" type="button">❤️ 收藏 (${favorites.length})</button>
-                    <button id="ef-open-bl-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🚫 黑名單 (${blTotal})</button>
+                    <button id="ef-open-hist-btn" class="ef-panel-btn ef-panel-subbtn" type="button">📜 觀看紀錄 (${watchHistory.length})</button>
                 </div>
+                <button id="ef-open-bl-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🚫 黑名單 (${blTotal})</button>
                 <div class="ef-btn-split">
                     <button id="ef-start-picker-btn" class="ef-panel-btn ef-panel-subbtn" type="button">🎯 點選隱藏元件</button>
                     <button id="ef-open-hr-btn" class="ef-panel-btn ef-panel-subbtn" type="button">管理 (${customHiddenSelectors.length})</button>
@@ -9375,6 +9823,7 @@
 
         panel.querySelector('#ef-open-feed-btn').addEventListener('click', () => openFeedMode('explore'));
         panel.querySelector('#ef-open-fav-btn').addEventListener('click', openFavManager);
+        panel.querySelector('#ef-open-hist-btn').addEventListener('click', openWatchHistoryModal);
         panel.querySelector('#ef-open-bl-btn').addEventListener('click', openBlacklistModal);
         panel.querySelector('#ef-start-picker-btn').addEventListener('click', startElementPicker);
         panel.querySelector('#ef-open-hr-btn').addEventListener('click', openHiddenRulesModal);
@@ -9502,6 +9951,7 @@
                 processAlbumPage();
             } else {
                 processListingPage();
+                tryConsumePendingResumeAction();
             }
             updateStats();
         };
