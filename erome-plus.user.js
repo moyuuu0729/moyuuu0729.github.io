@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.1
+// @version      5.2.2
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.1';
+    const SCRIPT_VERSION = '5.2.2';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,9 +92,8 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🛡️ 徹底隱藏頂部導覽列所有廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF）',
-        '📐 精簡封面模式補齊上下卡片間距，與左右縫隙一致',
-        '🎞️ 標題與作者跑馬燈改為僅在開啟封面預覽時滾動，未預覽時靜止',
+        '🛡️ 修復去廣告 CSS 相容性（移除 :has() 避免整段規則失效），徹底隱藏頂部 AI 廣告連結',
+        '🎞️ 修復標題與作者跑馬燈寬度計算，開啟封面預覽時穩定滾動完整文字',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1043,6 +1042,12 @@
                 target.dataset.efInlineHide = '1';
                 target.classList.add('ef-ad-hidden');
                 target.style.setProperty('display', 'none', 'important');
+                if (linkEl && linkEl !== target) {
+                    linkEl.dataset.efAdBlocked = '1';
+                    linkEl.dataset.efInlineHide = '1';
+                    linkEl.classList.add('ef-ad-hidden');
+                    linkEl.style.setProperty('display', 'none', 'important');
+                }
             }
         });
 
@@ -1259,9 +1264,8 @@
 
         /* 零閃爍隱藏廣告 */
         html.ef-adblock-on #live_cam,
-        html.ef-adblock-on .navbar .sp:has(> a[href*="/o/"]),
-        html.ef-adblock-on .navbar .sp:has(> a.cams),
         html.ef-adblock-on .navbar a[href*="/o/"],
+        html.ef-adblock-on .navbar a.cams,
         html.ef-adblock-on .ef-ad-hidden,
         html.ef-adblock-on ins,
         html.ef-adblock-on .ad,
@@ -1538,7 +1542,9 @@
         .ef-album-card .ef-clean-title,
         .ef-album-card .ef-clean-author {
             display: block !important;
+            width: 100% !important;
             max-width: 100% !important;
+            box-sizing: border-box !important;
             overflow: hidden !important;
             white-space: nowrap !important;
             text-overflow: ellipsis !important;
@@ -5562,10 +5568,12 @@
         if (!el || !el.isConnected) return;
         const inner = el.querySelector('.ef-marquee-inner');
         if (!inner) return;
-        const overflow = Math.ceil(Math.max(el.scrollWidth, inner.scrollWidth) - el.clientWidth);
-        if (overflow > 4 && el.clientWidth > 0) {
-            const shift = -(overflow + 10);
-            const dur = Math.max(3.6, Math.min(20, overflow / 38 + 2.4));
+        const boxW = el.clientWidth || el.getBoundingClientRect().width;
+        const textW = Math.max(el.scrollWidth, inner.scrollWidth, inner.getBoundingClientRect().width);
+        const overflow = Math.ceil(textW - boxW);
+        if (overflow > 3 && boxW > 0) {
+            const shift = -(overflow + 12);
+            const dur = Math.max(3.6, Math.min(20, overflow / 36 + 2.4));
             inner.style.setProperty('--ef-marquee-shift', `${shift}px`);
             inner.style.setProperty('--ef-marquee-dur', `${dur.toFixed(2)}s`);
             el.classList.add('ef-marquee-on');
@@ -9540,7 +9548,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.1',
+            version: '5.2.2',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9592,7 +9600,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.1',
+            version: '5.2.2',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
