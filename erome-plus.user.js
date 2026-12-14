@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.1.0
+// @version      5.2.0
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.1.0';
+    const SCRIPT_VERSION = '5.2.0';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,9 +92,9 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🗂️ 浮動豎屏工具改為 4 大分頁（常用 / 過濾 / 外觀 / 管理），介面更清爽',
-        '🎨 新增主題樣式（暗黑 / 毛玻璃 / 純黑 / 午夜紫）與 6 色＋自訂強調色',
-        '🛡️ 強化去廣告：自動偵測並移除網站最頂部整排外部廣告連結欄位',
+        '🛡️ 精準移除頂部導覽列廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF）',
+        '✨ 預設隱藏封面左下角觀看數與右下角影片數，標題與作者單行超長自動跑馬燈',
+        '🖼️ 開啟「精簡封面與標題」後改為純封面模式（僅保留封面、豎屏×幾與開刷按鈕）',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1014,6 +1014,18 @@
 
         processSuggestedUsers();
 
+        // 專門移除網站最頂部導覽列內的廣告連結（LIVE SEX / AI GF NUDES / /o/menu-* 等）
+        document.querySelectorAll('.navbar .sp, #live_cam, .navbar a[href*="/o/"], .navbar a.cams').forEach((el) => {
+            if (!el || el.nodeType !== 1 || isOurUiElement(el)) return;
+            const target = el.classList.contains('sp') || el.id === 'live_cam'
+                ? el
+                : (el.closest('.sp') || el);
+            if (target.id === 'live_cam' || target.querySelector('a[href*="/o/"], a.cams') || el.matches('a[href*="/o/"], a.cams')) {
+                target.dataset.efAdBlocked = '1';
+                target.classList.add('ef-ad-hidden');
+            }
+        });
+
         // 專門移除網站最頂部整排外部廣告／合作導流連結欄位（保留 Erome 主導覽列）
         const cleanTopAdLinksBar = () => {
             const coreNavPattern = /^\/(?:$|explore|search|login|register|upload|account|profile|a\/)/i;
@@ -1226,6 +1238,10 @@
         }
 
         /* 零閃爍隱藏廣告 */
+        html.ef-adblock-on #live_cam,
+        html.ef-adblock-on .navbar .sp:has(> a[href*="/o/"]),
+        html.ef-adblock-on .navbar .sp:has(> a.cams),
+        html.ef-adblock-on .navbar a[href*="/o/"],
         html.ef-adblock-on .ef-ad-hidden,
         html.ef-adblock-on ins,
         html.ef-adblock-on .ad,
@@ -1485,86 +1501,42 @@
             margin: 0;
         }
 
-        /* 精簡封面與優化標題（徹底隱藏頭像／作者／角標，改為單行＋預覽跑馬燈） */
-        html.ef-clean-card .ef-clean-hide,
-        html.ef-clean-card .ef-album-card .album-bottom-left,
-        html.ef-clean-card .ef-album-card .album-bottom-right,
-        html.ef-clean-card .ef-album-card .album-views,
-        html.ef-clean-card .ef-album-card .album-videos,
-        html.ef-clean-card .ef-album-card .album-images,
-        html.ef-clean-card .ef-album-card .album-photos,
-        html.ef-clean-card .ef-album-card .album-counts,
-        html.ef-clean-card .ef-album-card .album-stats,
-        html.ef-clean-card .ef-album-card .album-user,
-        html.ef-clean-card .ef-album-card .album-author,
-        html.ef-clean-card .ef-album-card .album-username,
-        html.ef-clean-card .ef-album-card .album-avatar,
-        html.ef-clean-card .ef-album-card .user-avatar,
-        html.ef-clean-card .ef-album-card .album-informations img,
-        html.ef-clean-card .ef-album-card .album-informations .rounded-circle,
-        html.ef-clean-card .ef-album-card .album-informations [class*="avatar"] {
+        /* 常駐隱藏封面左下角觀看數與右下角影片／圖片數 */
+        .ef-album-card .ef-cover-stat-hide,
+        .ef-album-card .album-bottom-left,
+        .ef-album-card .album-bottom-right,
+        .ef-album-card .album-views,
+        .ef-album-card .album-videos,
+        .ef-album-card .album-images,
+        .ef-album-card .album-photos,
+        .ef-album-card .album-counts,
+        .ef-album-card .album-stats {
             display: none !important;
         }
 
-        /* 解除網站原本標題外層的固定高度與左右縮排（解決字體被蓋住一半） */
-        html.ef-clean-card .ef-album-card .album-informations,
-        html.ef-clean-card .ef-album-card .ef-clean-title-wrap {
+        /* 未開啟精簡模式：標題與作者皆只佔一行，超出自動啟動跑馬燈，其餘不變 */
+        .ef-album-card .ef-clean-title,
+        .ef-album-card .ef-clean-author {
             display: block !important;
-            width: 100% !important;
             max-width: 100% !important;
-            height: auto !important;
-            min-height: 0 !important;
-            max-height: none !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            overflow: visible !important;
-            background: transparent !important;
-        }
-        html.ef-clean-card .ef-album-card .album-informations {
-            padding: 6px 2px 2px !important;
-        }
-
-        /* 一般模式：高對比單行顯示（超出以 ... 收尾，絕不截半字） */
-        html.ef-clean-card .ef-album-card .ef-clean-title {
-            display: block !important;
-            width: 100% !important;
-            max-width: 100% !important;
-            height: auto !important;
-            min-height: 0 !important;
-            max-height: none !important;
-            margin: 0 !important;
-            padding: 2px 0 !important;
             overflow: hidden !important;
             white-space: nowrap !important;
             text-overflow: ellipsis !important;
-            color: #f8fafc !important;
-            font-size: 13.5px !important;
-            font-weight: 600 !important;
-            line-height: 1.5 !important;
-            letter-spacing: 0.01em !important;
-            text-decoration: none !important;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
         }
-        html.ef-clean-card .ef-album-card .ef-clean-title:hover {
-            color: #f9a8d4 !important;
-        }
-        html.ef-clean-card .ef-album-card .ef-marquee-inner {
+        .ef-album-card .ef-marquee-inner {
             display: inline !important;
             white-space: nowrap !important;
         }
-
-        /* 預覽影片模式：文字過長時自動啟動跑馬燈顯示完整標題 */
-        html.ef-clean-card .ef-album-card.ef-card-previewing.ef-marquee-active .ef-clean-title {
+        .ef-album-card .ef-marquee-on {
             text-overflow: clip !important;
-            color: #ffd1e1 !important;
         }
-        html.ef-clean-card .ef-album-card.ef-card-previewing.ef-marquee-active .ef-marquee-inner {
+        .ef-album-card .ef-marquee-on > .ef-marquee-inner {
             display: inline-block !important;
             will-change: transform;
             animation: efTitleMarquee var(--ef-marquee-dur, 6s) linear infinite;
         }
         @keyframes efTitleMarquee {
-            0%, 10% {
+            0%, 12% {
                 transform: translateX(0);
                 opacity: 1;
             }
@@ -1586,12 +1558,19 @@
             }
         }
 
-        /* 3～4 欄緊湊排列時同步微調單行字級 */
-        html.ef-clean-card.ef-grid-compact .ef-album-card .ef-clean-title {
-            font-size: 12.5px !important;
+        /* 開啟「精簡封面與標題」：只顯示封面（保留封面上的 豎屏×幾 與 開刷 按鈕），其餘全部去掉 */
+        html.ef-clean-card .ef-album-card .ef-clean-hide,
+        html.ef-clean-card .ef-album-card .album-informations,
+        html.ef-clean-card .ef-album-card .album-title,
+        html.ef-clean-card .ef-album-card .album-user,
+        html.ef-clean-card .ef-album-card .album-author,
+        html.ef-clean-card .ef-album-card .album-username,
+        html.ef-clean-card .ef-album-card .album-avatar,
+        html.ef-clean-card .ef-album-card .user-avatar {
+            display: none !important;
         }
-        html.ef-clean-card.ef-grid-cols-4 .ef-album-card .ef-clean-title {
-            font-size: 11.5px !important;
+        html.ef-clean-card .ef-album-card {
+            padding-bottom: 0 !important;
         }
 
         /* 卡片標籤與「從此篇直接開刷」按鈕 */
@@ -4211,56 +4190,55 @@
 
             card.classList.add('ef-album-card');
 
-            // 1) 隱藏封面上的左下角觀看次數與右下角圖片／影片數量
+            // 1) 常駐隱藏封面上的左下角觀看次數與右下角圖片／影片數量
             const coverArea = card.querySelector('.ef-cover-box') || card.querySelector('.album-thumbnail-container');
             if (coverArea) {
                 coverArea.querySelectorAll('div, span, p, small').forEach((el) => {
                     if (isOurUiElement(el)) return;
                     if (el.classList.contains('ef-badge') || el.classList.contains('ef-preview-wrap') || el.classList.contains('ef-preview-status')) return;
                     if (el.querySelector('img.album-thumbnail, .ef-cover-img, video, .ef-badge, .ef-card-play-btn, .ef-preview-wrap')) return;
-                    el.classList.add('ef-clean-hide');
+                    el.classList.add('ef-cover-stat-hide');
                 });
             }
 
-            // 2) 精準鎖定標題連結本體，並往上把同層所有非封面兄弟節點（圓形頭像、作者名等）一律隱藏
+            // 2) 標題與作者：單行顯示，超出寬度自動啟動跑馬燈
+            const wrapSingleLineMarquee = (el, roleClass) => {
+                if (!el) return;
+                el.classList.add(roleClass);
+                if (!el.querySelector('.ef-marquee-inner')) {
+                    const cleanText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (cleanText) {
+                        const innerSpan = document.createElement('span');
+                        innerSpan.className = 'ef-marquee-inner';
+                        innerSpan.textContent = cleanText;
+                        el.textContent = '';
+                        el.appendChild(innerSpan);
+                    }
+                }
+                requestAnimationFrame(() => updateElementMarquee(el));
+            };
+
             const rawTitleEl = card.querySelector('.album-title');
             const titleEl = rawTitleEl
                 ? (rawTitleEl.tagName === 'A' ? rawTitleEl : (rawTitleEl.querySelector('a[href*="/a/"]') || rawTitleEl))
                 : Array.from(card.querySelectorAll('a[href*="/a/"]')).find(
                     (a) => !a.querySelector('img') && (a.textContent || '').trim().length > 0
                 );
+            wrapSingleLineMarquee(titleEl, 'ef-clean-title');
 
-            if (titleEl) {
-                titleEl.classList.add('ef-clean-title');
+            const rawAuthorEl = card.querySelector('.album-user');
+            const authorTextTarget = rawAuthorEl
+                ? (rawAuthorEl.tagName === 'A' ? rawAuthorEl : (rawAuthorEl.querySelector('a[href]') || rawAuthorEl))
+                : null;
+            wrapSingleLineMarquee(authorTextTarget, 'ef-clean-author');
 
-                // 若標題內夾帶頭像圖示先隱藏，再把純文字包進跑馬燈節點
-                if (!titleEl.querySelector('.ef-marquee-inner')) {
-                    titleEl.querySelectorAll('img, svg, [class*="avatar"]').forEach((el) => el.classList.add('ef-clean-hide'));
-                    const cleanText = (titleEl.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (cleanText) {
-                        const innerSpan = document.createElement('span');
-                        innerSpan.className = 'ef-marquee-inner';
-                        innerSpan.textContent = cleanText;
-                        titleEl.textContent = '';
-                        titleEl.appendChild(innerSpan);
-                    }
-                }
-
-                // 由標題逐層往上走到 card，只保留「封面分支」與「標題分支」，其餘頭像與作者一律隱藏
-                let curNode = titleEl;
-                while (curNode && curNode !== card) {
-                    const parentNode = curNode.parentElement;
-                    if (!parentNode) break;
-                    Array.from(parentNode.children).forEach((sib) => {
-                        if (sib === curNode || isOurUiElement(sib)) return;
-                        if (coverArea && (sib === coverArea || sib.contains(coverArea) || coverArea.contains(sib))) return;
-                        sib.classList.add('ef-clean-hide');
-                    });
-                    if (parentNode !== card) {
-                        parentNode.classList.add('ef-clean-title-wrap');
-                    }
-                    curNode = parentNode;
-                }
+            // 3) 標記封面以外的所有區塊為 .ef-clean-hide（開啟「精簡封面與標題」時只留封面與按鈕）
+            if (coverArea) {
+                Array.from(card.children).forEach((ch) => {
+                    if (isOurUiElement(ch)) return;
+                    if (ch === coverArea || ch.contains(coverArea) || coverArea.contains(ch)) return;
+                    ch.classList.add('ef-clean-hide');
+                });
             }
 
             const cacheId = new URL(albumUrl).pathname;
@@ -5550,6 +5528,26 @@
     let activePreviewWrap = null;
     let activePreviewContainer = null;
     let activePreviewCard = null;
+
+    function updateElementMarquee(el) {
+        if (!el || !el.isConnected) return;
+        const inner = el.querySelector('.ef-marquee-inner');
+        if (!inner) return;
+        const overflow = Math.ceil(Math.max(el.scrollWidth, inner.scrollWidth) - el.clientWidth);
+        if (overflow > 4 && el.clientWidth > 0) {
+            const shift = -(overflow + 10);
+            const dur = Math.max(3.6, Math.min(20, overflow / 38 + 2.4));
+            inner.style.setProperty('--ef-marquee-shift', `${shift}px`);
+            inner.style.setProperty('--ef-marquee-dur', `${dur.toFixed(2)}s`);
+            el.classList.add('ef-marquee-on');
+        } else {
+            el.classList.remove('ef-marquee-on');
+        }
+    }
+
+    function refreshAllCardMarquees() {
+        document.querySelectorAll('.ef-album-card .ef-clean-title, .ef-album-card .ef-clean-author').forEach(updateElementMarquee);
+    }
 
     function startTitleMarquee(card) {
         stopTitleMarquee();
@@ -9526,7 +9524,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.1.0',
+            version: '5.2.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9578,7 +9576,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.1.0',
+            version: '5.2.0',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -11750,6 +11748,7 @@
                 config.cleanCardUi = e.target.checked;
                 saveConfig();
                 syncRootFeatureClasses();
+                if (!config.cleanCardUi) requestAnimationFrame(refreshAllCardMarquees);
             });
         }
 
@@ -11791,6 +11790,7 @@
                 saveConfig();
                 syncRootFeatureClasses();
                 updateSizeLabel();
+                requestAnimationFrame(refreshAllCardMarquees);
             });
         }
         if (sizeResetBtn) {
