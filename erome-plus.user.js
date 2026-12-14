@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.7
+// @version      5.2.8
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.7';
+    const SCRIPT_VERSION = '5.2.8';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,8 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '📐 依導覽列實際高度動態收緊與 Explore 之間的距離，消除過大空白',
-        '🎞️ 改用 Range 精準量測文字真實寬度與扣除內距後的可視寬度，超長標題穩定跑馬燈、未超長作者靜止',
+        '🎞️ 修復部分超長標題與作者未觸發跑馬燈：改用 Canvas + Range 雙重精準測寬、降低溢出門檻至 >1px 並強化作者節點偵測',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -5661,6 +5660,28 @@
 
     let activeMarqueeAnims = [];
 
+    let marqueeMeasureCtx = null;
+
+    function measureTextPixelWidth(el, text) {
+        if (!text) return 0;
+        try {
+            if (!marqueeMeasureCtx) {
+                marqueeMeasureCtx = document.createElement('canvas').getContext('2d');
+            }
+            if (!marqueeMeasureCtx) return 0;
+            const st = window.getComputedStyle(el);
+            const fontStr = st.font && st.font.trim()
+                ? st.font
+                : `${st.fontStyle || 'normal'} ${st.fontVariant || 'normal'} ${st.fontWeight || '400'} ${st.fontSize || '14px'} ${st.fontFamily || 'sans-serif'}`;
+            marqueeMeasureCtx.font = fontStr;
+            const baseW = marqueeMeasureCtx.measureText(text).width || 0;
+            const ls = parseFloat(st.letterSpacing) || 0;
+            return baseW + (ls > 0 ? ls * Math.max(0, text.length - 1) : 0);
+        } catch (_) {
+            return 0;
+        }
+    }
+
     function ensureCardMarqueeTargets(card) {
         if (!card) return [];
         const wrapTarget = (el, roleClass, stripSelector = '') => {
@@ -5682,7 +5703,6 @@
             }
         };
 
-        const rawAuthorEl = card.querySelector('.album-user, .album-author, .album-username');
         const rawTitleEl = card.querySelector('.album-title');
         let titleEl = card.querySelector('.ef-clean-title');
         if (!titleEl) {
@@ -5693,13 +5713,23 @@
                 );
         }
 
+        const rawAuthorEl =
+            card.querySelector('.album-user, .album-author, .album-username, .user-name') ||
+            Array.from(card.querySelectorAll('a[href]')).find((a) => {
+                if (a === titleEl || a.contains(titleEl) || titleEl?.contains(a)) return false;
+                if (a.closest('.ef-cover-box, .album-thumbnail-container')) return false;
+                if (a.querySelector('img')) return false;
+                const href = a.getAttribute('href') || '';
+                return href && !/\/a\//i.test(href) && (a.textContent || '').trim().length > 0;
+            });
+
         // 若作者節點原本包在標題節點裡面，先把它移出到標題正後方成為獨立兄弟行，避免兩者混在一起跑馬燈
         if (titleEl && rawAuthorEl && titleEl !== rawAuthorEl && titleEl.contains(rawAuthorEl)) {
             titleEl.insertAdjacentElement('afterend', rawAuthorEl);
         }
 
         if (titleEl) {
-            wrapTarget(titleEl, 'ef-clean-title', '.album-user, .album-author, .album-username, .album-views, .album-videos');
+            wrapTarget(titleEl, 'ef-clean-title', '.album-user, .album-author, .album-username, .user-name, .album-views, .album-videos');
         }
 
         let authorEl = card.querySelector('.ef-clean-author');
@@ -5726,21 +5756,37 @@
             el.appendChild(inner);
         }
 
-        // 強制以 inline-block + max-content + Range 精準量測文字真實寬度與扣除內距後的可視寬度
+        // 強制行內樣式避免被原站 CSS 覆蓋（確保 block 裁切盒 + nowrap 不換行）
+        el.style.setProperty('display', 'block', 'important');
+        el.style.setProperty('width', '100%', 'important');
+        el.style.setProperty('max-width', '100%', 'important');
+        el.style.setProperty('overflow', 'hidden', 'important');
+        el.style.setProperty('white-space', 'nowrap', 'important');
+        el.style.setProperty('text-overflow', 'clip', 'important');
+
         inner.style.setProperty('display', 'inline-block', 'important');
+        inner.style.setProperty('white-space', 'nowrap', 'important');
         inner.style.setProperty('width', 'max-content', 'important');
         inner.style.setProperty('max-width', 'none', 'important');
 
-        const elStyle = window.getComputedStyle(el);
-        const padX = (parseFloat(elStyle.paddingLeft) || 0) + (parseFloat(elStyle.paddingRight) || 0);
-        const elContentW = Math.floor((el.clientWidth || el.getBoundingClientRect().width || 0) - padX);
+        const getContentWidth = (node) => {
+            if (!node) return 0;
+            const st = window.getComputedStyle(node);
+            const px = (parseFloat(st.paddingLeft) || 0) + (parseFloat(st.paddingRight) || 0);
+            const w = node.clientWidth || node.getBoundingClientRect().width || 0;
+            return Math.floor(Math.max(0, w - px));
+        };
 
         const card = el.closest('.ef-album-card, .album, div[id^="album-"]');
-        const cardStyle = card ? window.getComputedStyle(card) : null;
-        const cardPadX = cardStyle ? ((parseFloat(cardStyle.paddingLeft) || 0) + (parseFloat(cardStyle.paddingRight) || 0)) : 0;
-        const cardContentW = card ? Math.floor((card.clientWidth || card.getBoundingClientRect().width || 0) - cardPadX) : 0;
-
-        const boxW = elContentW > 0 && cardContentW > 0 ? Math.min(elContentW, cardContentW) : (elContentW || cardContentW);
+        const coverBox = card ? card.querySelector('.ef-cover-box, .album-thumbnail-container') : null;
+        const parentEl = el.parentElement && el.parentElement !== card ? el.parentElement : null;
+        const widths = [
+            getContentWidth(el),
+            getContentWidth(parentEl),
+            getContentWidth(card),
+            coverBox ? Math.floor(coverBox.getBoundingClientRect().width || 0) : 0,
+        ].filter((w) => w > 10);
+        const boxW = widths.length > 0 ? Math.min(...widths) : 0;
 
         let rangeW = 0;
         try {
@@ -5748,10 +5794,17 @@
             range.selectNodeContents(inner);
             rangeW = range.getBoundingClientRect().width || 0;
         } catch (_) {}
-        const textW = Math.ceil(Math.max(rangeW, inner.getBoundingClientRect().width || 0, inner.scrollWidth || 0));
+        const canvasW = measureTextPixelWidth(inner, inner.textContent || '');
+        const textW = Math.ceil(Math.max(
+            canvasW,
+            rangeW,
+            inner.getBoundingClientRect().width || 0,
+            inner.scrollWidth || 0,
+            el.scrollWidth || 0
+        ));
         const overflow = textW - boxW;
 
-        if (overflow > 6 && boxW > 0) {
+        if (overflow > 1 && boxW > 0) {
             el.classList.add('ef-marquee-on');
             if (runAnimation) {
                 const shift = -(overflow + 14);
@@ -5798,6 +5851,7 @@
             el.classList.remove('ef-marquee-on');
         }
 
+        el.style.removeProperty('text-overflow');
         inner.style.removeProperty('display');
         inner.style.removeProperty('width');
         inner.style.removeProperty('max-width');
@@ -9792,7 +9846,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.7',
+            version: '5.2.8',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9844,7 +9898,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.7',
+            version: '5.2.8',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
