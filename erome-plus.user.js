@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.4
+// @version      5.2.5
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.4';
+    const SCRIPT_VERSION = '5.2.5';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,8 +92,8 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🧹 廣告隱藏後自動偵測並移除殘留的空白底塊／背景外框',
-        '🎞️ 修復跑馬燈 CSS 衝突與寬度量測（強制 max-content），預覽封面時穩定滾動標題與作者',
+        '⬆️ 徹底移除頂部廣告殘留底塊與上方留白，讓 Logo 導覽列直接往上貼齊',
+        '🎞️ 標題與作者改為獨立兩行各自跑馬燈（預覽時分別依各自長度獨立滾動）',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1062,7 +1062,7 @@
             if (box === document.body || box === document.documentElement || isOurUiElement(box)) return false;
             if (['NAV', 'HEADER', 'MAIN', 'FOOTER', 'BODY', 'HTML'].includes(box.tagName)) return false;
             if (['albums', 'page', 'content', 'app-navbar-collapse'].includes(box.id)) return false;
-            if (box.classList.contains('container') || box.classList.contains('navbar') || box.classList.contains('col-sm-12') || box.classList.contains('row')) return false;
+            if (box.classList.contains('navbar')) return false;
             if (box.querySelector('.album, .navbar-logo, #menu-orientation, #nav-sign-in, .navbar-toggle, form, input, .pagination, .media-group')) return false;
 
             const isNodeHidden = (n) => {
@@ -1102,6 +1102,39 @@
                     depth++;
                 }
             });
+
+            // 徹底移除 <nav class="navbar"> 上方的任何廣告殘留底塊，讓 Logo 導覽列往上貼齊頂部
+            const mainNav = document.querySelector('nav.navbar, .navbar');
+            if (mainNav) {
+                let prev = mainNav.previousElementSibling;
+                while (prev) {
+                    const prevSibling = prev.previousElementSibling;
+                    if (
+                        !isOurUiElement(prev) &&
+                        !['SCRIPT', 'STYLE', 'LINK', 'META'].includes(prev.tagName) &&
+                        !prev.querySelector('.navbar-logo, #albums, .album, .media-group, form[action*="search"]')
+                    ) {
+                        hideAdNodeHard(prev);
+                    }
+                    prev = prevSibling;
+                }
+                // 若 nav 外層被 header/div 包住，也一併檢查該外層之前的兄弟節點
+                const navParent = mainNav.parentElement;
+                if (navParent && navParent !== document.body && navParent !== document.documentElement) {
+                    let pPrev = navParent.previousElementSibling;
+                    while (pPrev) {
+                        const nextP = pPrev.previousElementSibling;
+                        if (
+                            !isOurUiElement(pPrev) &&
+                            !['SCRIPT', 'STYLE', 'LINK', 'META'].includes(pPrev.tagName) &&
+                            !pPrev.querySelector('.navbar-logo, #albums, .album, .media-group, form[action*="search"]')
+                        ) {
+                            hideAdNodeHard(pPrev);
+                        }
+                        pPrev = nextP;
+                    }
+                }
+            }
         };
         collapseEmptyAdWrappers();
 
@@ -1370,6 +1403,14 @@
             padding: 0 !important;
             overflow: hidden !important;
         }
+        /* 移除頂部廣告底塊後，強制讓 Logo 導覽列往上貼齊頁首 */
+        html.ef-adblock-on body,
+        html.ef-adblock-on #page,
+        html.ef-adblock-on nav.navbar,
+        html.ef-adblock-on .navbar-static-top {
+            margin-top: 0 !important;
+            padding-top: 0 !important;
+        }
 
         html, body, footer, .footer, #ef-infinite-sentinel {
             overflow-anchor: none !important;
@@ -1595,13 +1636,25 @@
             display: none !important;
         }
 
-        /* 未開啟精簡模式：標題與作者皆只佔一行，未預覽時靜止、預覽時由 JS 驅動跑馬燈 */
-        .ef-album-card .album-informations,
-        .ef-album-card .album-title,
-        .ef-album-card .album-user {
+        /* 未開啟精簡模式：標題與作者分開成獨立兩行，各自獨立跑馬燈（未預覽時靜止、預覽時各自滾動） */
+        .ef-album-card .album-informations {
+            display: flex !important;
+            flex-direction: column !important;
+            align-items: stretch !important;
+            gap: 2px !important;
             max-width: 100% !important;
             min-width: 0 !important;
             overflow: hidden !important;
+        }
+        .ef-album-card .album-title,
+        .ef-album-card .album-user {
+            display: block !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            overflow: hidden !important;
+            float: none !important;
+            clear: both !important;
         }
         .ef-album-card .ef-clean-title,
         .ef-album-card .ef-clean-author {
@@ -9718,7 +9771,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.4',
+            version: '5.2.5',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9770,7 +9823,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.4',
+            version: '5.2.5',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
