@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.2
+// @version      5.2.3
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.2';
+    const SCRIPT_VERSION = '5.2.3';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,8 +92,9 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🛡️ 修復去廣告 CSS 相容性（移除 :has() 避免整段規則失效），徹底隱藏頂部 AI 廣告連結',
-        '🎞️ 修復標題與作者跑馬燈寬度計算，開啟封面預覽時穩定滾動完整文字',
+        '🛡️ 全面封鎖所有 /o/ 導流廣告連結與頂部 .navbar .sp 非選單廣告項',
+        '🎞️ 改用 Web Animations API 驅動預覽跑馬燈，不依賴 CSS 變數動畫',
+        '🏷️ 浮動面板標題顯示目前版本號，方便確認更新生效',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1008,6 +1009,7 @@
                 el.classList.remove('ef-ad-hidden');
                 if (el.dataset.efInlineHide === '1') {
                     el.style.removeProperty('display');
+                    el.style.removeProperty('visibility');
                     delete el.dataset.efInlineHide;
                 }
             });
@@ -1017,15 +1019,23 @@
 
         processSuggestedUsers();
 
-        // 專門移除網站最頂部導覽列內的廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF / /o/menu-*）
-        const navAdTextRe = /^(?:live\s*sex|ai\s*gf\s*nudes|ai\s*cum\s*slut|ai\s*jerk\s*off|cams?)$/i;
-        document.querySelectorAll('nav.navbar .sp, .navbar .sp, #live_cam, nav.navbar a[href*="/o/"], nav.navbar a.cams').forEach((el) => {
+        // 專門移除全站與頂部導覽列內的廣告連結（LIVE SEX / AI GF NUDES / AI CUM SLUT / AI JERK OFF / /o/*）
+        const navAdTextRe = /(?:live\s*sex|ai\s*gf|ai\s*cum|ai\s*jerk|nudes|cum\s*slut|jerk\s*off)/i;
+        const hideAdNodeHard = (node) => {
+            if (!node || node.nodeType !== 1 || isOurUiElement(node)) return;
+            node.dataset.efAdBlocked = '1';
+            node.dataset.efInlineHide = '1';
+            node.classList.add('ef-ad-hidden');
+            node.style.setProperty('display', 'none', 'important');
+            node.style.setProperty('visibility', 'hidden', 'important');
+        };
+        document.querySelectorAll('.navbar .sp, #live_cam, a[href*="/o/"], a.cams, nav a, header a').forEach((el) => {
             if (!el || el.nodeType !== 1 || isOurUiElement(el)) return;
             const target = el.classList.contains('sp') || el.id === 'live_cam'
                 ? el
                 : (el.closest('.sp') || el);
-            // 排除性向選單（Orientation dropdown）
-            if (target.classList.contains('dropdown') || target.classList.contains('sign-in') || target.querySelector('#menu-orientation')) return;
+            // 排除性向選單（Orientation dropdown）與登入選單
+            if (target.classList.contains('dropdown') || target.classList.contains('sign-in') || target.querySelector('#menu-orientation, #nav-sign-in')) return;
 
             const linkEl = target.tagName === 'A' ? target : target.querySelector('a');
             const href = linkEl ? (linkEl.getAttribute('href') || linkEl.href || '') : '';
@@ -1033,20 +1043,16 @@
 
             if (
                 target.id === 'live_cam' ||
-                /\/o\/menu-/i.test(href) ||
+                (target.classList.contains('sp') && !target.classList.contains('dropdown') && !target.classList.contains('sign-in')) ||
                 /\/o\//i.test(href) ||
                 linkEl?.classList.contains('cams') ||
                 navAdTextRe.test(text)
             ) {
-                target.dataset.efAdBlocked = '1';
-                target.dataset.efInlineHide = '1';
-                target.classList.add('ef-ad-hidden');
-                target.style.setProperty('display', 'none', 'important');
-                if (linkEl && linkEl !== target) {
-                    linkEl.dataset.efAdBlocked = '1';
-                    linkEl.dataset.efInlineHide = '1';
-                    linkEl.classList.add('ef-ad-hidden');
-                    linkEl.style.setProperty('display', 'none', 'important');
+                hideAdNodeHard(target);
+                if (linkEl && linkEl !== target) hideAdNodeHard(linkEl);
+                const parentLi = target.closest('li');
+                if (parentLi && parentLi.closest('nav, header') && !parentLi.querySelector('form, input, #nav-sign-in, #menu-orientation')) {
+                    hideAdNodeHard(parentLi);
                 }
             }
         });
@@ -1264,8 +1270,9 @@
 
         /* 零閃爍隱藏廣告 */
         html.ef-adblock-on #live_cam,
-        html.ef-adblock-on .navbar a[href*="/o/"],
-        html.ef-adblock-on .navbar a.cams,
+        html.ef-adblock-on a[href*="/o/"],
+        html.ef-adblock-on a.cams,
+        html.ef-adblock-on .navbar .sp:not(.dropdown):not(.sign-in),
         html.ef-adblock-on .ef-ad-hidden,
         html.ef-adblock-on ins,
         html.ef-adblock-on .ad,
@@ -4291,6 +4298,9 @@
             const meta = { card, albumUrl, cacheId, fallbackTitle, fallbackAuthor, fallbackAuthorUrl };
 
             const hasVideoBadge = !!card.querySelector('.album-videos');
+            if (hasVideoBadge) {
+                attachCardPreview(card, meta);
+            }
             if (!hasVideoBadge) {
                 card.dataset.efType = 'photo';
                 applyElementVisibility(card);
@@ -5564,26 +5574,69 @@
     let activePreviewContainer = null;
     let activePreviewCard = null;
 
-    function updateElementMarquee(el) {
+    let activeMarqueeAnims = [];
+
+    function updateElementMarquee(el, runAnimation = false) {
         if (!el || !el.isConnected) return;
-        const inner = el.querySelector('.ef-marquee-inner');
-        if (!inner) return;
-        const boxW = el.clientWidth || el.getBoundingClientRect().width;
-        const textW = Math.max(el.scrollWidth, inner.scrollWidth, inner.getBoundingClientRect().width);
-        const overflow = Math.ceil(textW - boxW);
-        if (overflow > 3 && boxW > 0) {
-            const shift = -(overflow + 12);
-            const dur = Math.max(3.6, Math.min(20, overflow / 36 + 2.4));
-            inner.style.setProperty('--ef-marquee-shift', `${shift}px`);
-            inner.style.setProperty('--ef-marquee-dur', `${dur.toFixed(2)}s`);
+        let inner = el.querySelector('.ef-marquee-inner');
+        if (!inner) {
+            const cleanText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!cleanText) return;
+            inner = document.createElement('span');
+            inner.className = 'ef-marquee-inner';
+            inner.textContent = cleanText;
+            el.textContent = '';
+            el.appendChild(inner);
+        }
+
+        // 先暫時以 inline-block 精準量測文字實際寬度與外框可視寬度
+        const prevDisplay = inner.style.display;
+        inner.style.setProperty('display', 'inline-block', 'important');
+        const boxW = Math.floor(el.getBoundingClientRect().width || el.clientWidth || 0);
+        const textW = Math.ceil(Math.max(inner.getBoundingClientRect().width, inner.scrollWidth, el.scrollWidth));
+        const overflow = textW - boxW;
+
+        if (overflow > 2 && boxW > 0) {
             el.classList.add('ef-marquee-on');
+            if (runAnimation) {
+                const shift = -(overflow + 14);
+                const durMs = Math.max(3200, Math.min(18000, Math.round(overflow * 28 + 2000)));
+                el.style.setProperty('text-overflow', 'clip', 'important');
+                inner.style.setProperty('display', 'inline-block', 'important');
+                inner.style.setProperty('will-change', 'transform');
+                if (typeof inner.animate === 'function') {
+                    const anim = inner.animate(
+                        [
+                            { transform: 'translateX(0px)', opacity: 1, offset: 0 },
+                            { transform: 'translateX(0px)', opacity: 1, offset: 0.12 },
+                            { transform: `translateX(${shift}px)`, opacity: 1, offset: 0.82 },
+                            { transform: `translateX(${shift}px)`, opacity: 1, offset: 0.92 },
+                            { transform: `translateX(${shift}px)`, opacity: 0, offset: 0.96 },
+                            { transform: 'translateX(0px)', opacity: 0, offset: 0.97 },
+                            { transform: 'translateX(0px)', opacity: 1, offset: 1 },
+                        ],
+                        { duration: durMs, iterations: Infinity, easing: 'linear' }
+                    );
+                    activeMarqueeAnims.push({ anim, el, inner });
+                } else {
+                    inner.style.setProperty('--ef-marquee-shift', `${shift}px`);
+                    inner.style.setProperty('--ef-marquee-dur', `${(durMs / 1000).toFixed(2)}s`);
+                }
+                return;
+            }
         } else {
             el.classList.remove('ef-marquee-on');
         }
+
+        if (prevDisplay) inner.style.display = prevDisplay;
+        else inner.style.removeProperty('display');
     }
 
     function refreshAllCardMarquees() {
-        document.querySelectorAll('.ef-album-card .ef-clean-title, .ef-album-card .ef-clean-author').forEach(updateElementMarquee);
+        document.querySelectorAll('.ef-album-card .ef-clean-title, .ef-album-card .ef-clean-author').forEach((el) => {
+            const isPreviewing = !!el.closest('.ef-card-previewing');
+            updateElementMarquee(el, isPreviewing);
+        });
     }
 
     function startTitleMarquee(card) {
@@ -5591,10 +5644,21 @@
         if (!card) return;
         activePreviewCard = card;
         card.classList.add('ef-card-previewing');
-        card.querySelectorAll('.ef-clean-title, .ef-clean-author').forEach(updateElementMarquee);
+        const targets = card.querySelectorAll('.ef-clean-title, .ef-clean-author');
+        targets.forEach((el) => updateElementMarquee(el, true));
     }
 
     function stopTitleMarquee() {
+        activeMarqueeAnims.forEach(({ anim, el, inner }) => {
+            try { anim.cancel(); } catch (_) {}
+            if (el) el.style.removeProperty('text-overflow');
+            if (inner) {
+                inner.style.removeProperty('display');
+                inner.style.removeProperty('transform');
+                inner.style.removeProperty('will-change');
+            }
+        });
+        activeMarqueeAnims = [];
         if (!activePreviewCard) return;
         activePreviewCard.classList.remove('ef-card-previewing', 'ef-marquee-active');
         activePreviewCard = null;
@@ -9548,7 +9612,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.2',
+            version: '5.2.3',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9600,7 +9664,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.2',
+            version: '5.2.3',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
@@ -11555,7 +11619,7 @@
         const activeTab = ['quick', 'filter', 'theme', 'manage'].includes(config.panelTab) ? config.panelTab : 'quick';
         panel.innerHTML = `
             <div id="ef-header" title="點擊展開或收合">
-                <span>📱 豎屏工具</span>
+                <span>📱 豎屏工具 v${SCRIPT_VERSION}</span>
                 <span id="ef-toggle-icon">${config.panelCollapsed ? '＋' : '－'}</span>
             </div>
             <div id="ef-body">
