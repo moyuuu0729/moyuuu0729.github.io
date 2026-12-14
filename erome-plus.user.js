@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.9
+// @version      5.2.10
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.9';
+    const SCRIPT_VERSION = '5.2.10';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,8 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🎞️ 移除會導致短作者誤判的 Canvas 測寬，改以實際 DOM 寬度精準比對（>4px 才啟動），確保標題與作者嚴格獨立跑馬燈',
-        '🎞️ 預覽啟動時補上重排後補測，避免部分超長標題漏觸發跑馬燈',
+        '🎞️ 修復 v5.2.9 跑馬燈全部不滾動問題：改以封面／卡片實際寬度為裁切基準，搭配 Range 真實寬度比對（>2px 啟動），標題與作者嚴格獨立滾動',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1180,7 +1179,7 @@
                     } else {
                         try {
                             const p = new URL(href, window.location.href).pathname;
-                            if (/^\/(out|go|click|redirect|banner|promo|ad|ads|sponsor) /i.test(p)) {
+                            if (/^\/(out|go|click|redirect|banner|promo|ad|ads|sponsor)/i.test(p)) {
                                 externalOrAdCount++;
                             } else if (coreNavPattern.test(p)) {
                                 coreNavCount++;
@@ -5778,15 +5777,33 @@
             return Math.floor(Math.max(0, w - px));
         };
 
-        // 只以該元素本身的實際可視寬度比對（不混用 Canvas 估寬，避免短作者誤判溢出而跟著滾動）
-        const boxW = getContentWidth(el);
+        // 以封面／卡片實際可視寬度為裁切上限，避免文字容器被撐寬導致 overflow 永遠為 0
+        const card = el.closest('.ef-album-card, .album, div[id^="album-"]');
+        const coverBox = card ? card.querySelector('.ef-cover-box, .album-thumbnail-container') : null;
+        const widths = [
+            getContentWidth(el),
+            getContentWidth(card),
+            coverBox ? Math.floor(coverBox.getBoundingClientRect().width || 0) : 0,
+        ].filter((w) => w > 10);
+        const boxW = widths.length > 0 ? Math.min(...widths) : 0;
+        if (boxW > 0) {
+            el.style.setProperty('max-width', `${boxW}px`, 'important');
+        }
+
+        let rangeW = 0;
+        try {
+            const range = document.createRange();
+            range.selectNodeContents(inner);
+            rangeW = range.getBoundingClientRect().width || 0;
+        } catch (_) {}
         const textW = Math.ceil(Math.max(
+            rangeW,
             inner.getBoundingClientRect().width || 0,
             inner.scrollWidth || 0
         ));
         const overflow = textW - boxW;
 
-        if (overflow > 4 && boxW > 0) {
+        if (overflow > 2 && boxW > 0) {
             el.classList.add('ef-marquee-on');
             if (runAnimation) {
                 const shift = -(overflow + 14);
@@ -9838,7 +9855,7 @@
         return {
             app: 'erome-vertical-script',
             type: 'full-backup',
-            version: '5.2.9',
+            version: '5.2.10',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             config: { ...config },
@@ -9890,7 +9907,7 @@
         const payload = {
             app: 'erome-vertical-script',
             type: 'favorites-only',
-            version: '5.2.9',
+            version: '5.2.10',
             updatedAt: Date.now(),
             exportedAt: new Date().toISOString(),
             count: favorites.length,
