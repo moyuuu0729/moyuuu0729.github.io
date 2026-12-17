@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.14
+// @version      5.2.15
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.14';
+    const SCRIPT_VERSION = '5.2.15';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🔧 修正抖音模式平滑滑動與圖層合成導致下方進度條消失或偏出畫面的問題，並優化右側上下影片按鈕間距',
+        '🚀 抖音模式改採虛擬化三層跟手滑動引擎（取代原生多頁堆疊捲動），徹底根除多頁時上下滑亂跳回前幾部的問題，滑動更平滑且底部進度條常駐不跑位',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -2788,22 +2788,25 @@
             }
         }
         #ef-feed-scroller {
-            overflow-x: hidden !important;
-            overflow-y: scroll !important;
+            position: relative !important;
+            width: 100% !important;
+            height: 100% !important;
+            overflow: hidden !important;
             overflow-anchor: none !important;
             overscroll-behavior: none !important;
-            scroll-snap-type: y mandatory !important;
-            touch-action: pan-y !important;
+            touch-action: none !important;
         }
         .ef-slide {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
             height: 100% !important;
             min-height: 100% !important;
             max-height: 100% !important;
-            flex-shrink: 0 !important;
-            overflow-anchor: none !important;
-            scroll-snap-align: start !important;
-            scroll-snap-stop: always !important;
-            contain: layout style !important;
+            overflow: hidden !important;
+            will-change: transform;
+            backface-visibility: hidden;
+            -webkit-backface-visibility: hidden;
         }
         #ef-feed-overlay.focus-mode #ef-fav-cat-bar {
             opacity: 0 !important;
@@ -8048,43 +8051,51 @@
         }
     }
 
-    function getClosestSlideIndex(scroller) {
-        if (!scroller) return 0;
-        const st = scroller.scrollTop;
-        let bestIdx = 0;
-        let bestDist = Infinity;
-
-        for (let i = 0; i < slideElements.length; i++) {
-            const el = slideElements[i];
-            if (!el) continue;
-            const d = Math.abs(el.offsetTop - st);
-            if (d < bestDist) {
-                bestDist = d;
-                bestIdx = i;
-            }
-        }
-        const tail = document.getElementById('ef-feed-tail');
-        if (tail) {
-            const tailDist = Math.abs(tail.offsetTop - st);
-            if (tailDist < bestDist) {
-                bestIdx = slideElements.length;
-            }
-        }
-        return bestIdx;
+    function getSlideElementAt(idx) {
+        if (idx >= 0 && idx < slideElements.length) return slideElements[idx];
+        if (idx === slideElements.length) return document.getElementById('ef-feed-tail');
+        return null;
     }
 
-    function onFeedScrollSettled() {
+    function layoutFeedSlides(centerIdx, dragDy = 0, animate = false) {
+        const clampedCenter = Math.max(0, Math.min(centerIdx, slideElements.length));
+        const tail = document.getElementById('ef-feed-tail');
+        const totalSlots = slideElements.length + 1;
+
+        for (let i = 0; i < totalSlots; i++) {
+            const el = i < slideElements.length ? slideElements[i] : tail;
+            if (!el) continue;
+            const rel = i - clampedCenter;
+            if (rel >= -1 && rel <= 1) {
+                el.style.display = 'flex';
+                el.style.visibility = 'visible';
+                el.style.pointerEvents = rel === 0 ? 'auto' : 'none';
+                el.style.zIndex = rel === 0 ? '2' : '1';
+                el.style.transition = animate ? 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+                const baseY = rel * 100;
+                el.style.transform = dragDy !== 0
+                    ? `translate3d(0, calc(${baseY}% + ${dragDy}px), 0)`
+                    : `translate3d(0, ${baseY}%, 0)`;
+            } else {
+                el.style.display = 'none';
+                el.style.transition = 'none';
+                el.style.transform = 'translate3d(0, 200%, 0)';
+                el.style.pointerEvents = 'none';
+            }
+        }
+    }
+
+    function finishSlideTransition(targetIdx) {
         clearTimeout(feedScrollSettleTimer);
         feedScrollSettleTimer = null;
-        if (!feedOpen || feedIsTouching) return;
-
         feedProgrammaticScrolling = false;
-        const scroller = document.getElementById('ef-feed-scroller');
-        if (!scroller) return;
+        if (!feedOpen) return;
 
-        const targetIdx = getClosestSlideIndex(scroller);
+        const clamped = Math.max(0, Math.min(targetIdx, slideElements.length));
+        activeSlideIndex = clamped;
+        layoutFeedSlides(clamped, 0, false);
 
-        if (targetIdx >= slideElements.length) {
+        if (clamped >= slideElements.length) {
             closeAllSideMoreMenus();
             hideUnmuteHint();
             pauseAllFeedVideos();
@@ -8097,12 +8108,12 @@
             return;
         }
 
-        const targetVideo = slideElements[targetIdx]?.querySelector('video');
-        const needsActivate = targetIdx !== activeSlideIndex || !targetVideo?.getAttribute('src');
-        if (needsActivate) {
-            pendingSkipAlbumUrl = null;
-            activateSlide(targetIdx);
-        }
+        pendingSkipAlbumUrl = null;
+        activateSlide(clamped);
+    }
+
+    function onFeedScrollSettled() {
+        finishSlideTransition(activeSlideIndex);
     }
 
     function createFeedOverlay() {
@@ -8230,70 +8241,147 @@
         document.addEventListener('fullscreenchange', syncFullscreenButton);
         document.addEventListener('webkitfullscreenchange', syncFullscreenButton);
 
-        // 捲動完全停止後才啟用影片，避免滑動中途載入/釋放影片導致亂跳
+        // 虛擬化三層跟手滑動引擎：完全不依賴原生多頁堆疊 scroll-snap，徹底杜絕多頁時亂跳
         const scroller = overlay.querySelector('#ef-feed-scroller');
+
+        let swipeActive = false;
+        let swipeAxis = null; // null | 'x' | 'y'
+        let swipeStartX = 0;
+        let swipeStartY = 0;
+        let swipeCurrentDy = 0;
+        let swipeStartTime = 0;
+
+        const isSwipeIgnoredTarget = (target) => {
+            if (!target || !target.closest) return false;
+            return !!target.closest(
+                '.ef-progress, .ef-progress-wrap, .ef-side-actions, .ef-side-more-menu, #ef-feed-topbar, #ef-fav-cat-bar, #ef-author-bar, #ef-grid-drawer, #ef-cat-picker-modal, button, a, input'
+            );
+        };
 
         scroller.addEventListener(
             'touchstart',
-            () => {
+            (e) => {
+                if (!feedOpen) return;
+                if (!e.touches || e.touches.length !== 1) {
+                    if (swipeActive && swipeAxis === 'y') {
+                        layoutFeedSlides(activeSlideIndex, 0, true);
+                    }
+                    swipeActive = false;
+                    swipeAxis = null;
+                    feedIsTouching = false;
+                    return;
+                }
+                if (videoTransform.scale > 1.02 || isSwipeIgnoredTarget(e.target)) {
+                    swipeActive = false;
+                    swipeAxis = null;
+                    return;
+                }
+                if (feedProgrammaticScrolling) {
+                    finishSlideTransition(activeSlideIndex);
+                }
                 feedIsTouching = true;
-                feedProgrammaticScrolling = false;
+                swipeActive = true;
+                swipeAxis = null;
+                swipeStartX = e.touches[0].clientX;
+                swipeStartY = e.touches[0].clientY;
+                swipeCurrentDy = 0;
+                swipeStartTime = Date.now();
                 clearTimeout(feedScrollSettleTimer);
                 clearTimeout(feedUnloadTimer);
             },
             { passive: true }
         );
-
-        const handleTouchEnd = () => {
-            feedIsTouching = false;
-            clearTimeout(feedScrollSettleTimer);
-            feedScrollSettleTimer = setTimeout(onFeedScrollSettled, 220);
-        };
-        scroller.addEventListener('touchend', handleTouchEnd, { passive: true });
-        scroller.addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
         scroller.addEventListener(
-            'scroll',
-            () => {
-                if (!feedOpen) return;
-                feedLastScrollAt = Date.now();
-                clearTimeout(feedUnloadTimer);
-
-                const curEl = slideElements[activeSlideIndex];
-                const h = scroller.clientHeight || window.innerHeight || 1;
-                if (!feedProgrammaticScrolling && curEl && Math.abs(scroller.scrollTop - curEl.offsetTop) > h * 0.35) {
-                    pauseSlideVideoOnly(activeSlideIndex);
+            'touchmove',
+            (e) => {
+                if (!feedOpen || !swipeActive || !e.touches || e.touches.length !== 1) return;
+                if (videoTransform.scale > 1.02 || slideElements[activeSlideIndex]?.dataset.efScrubbing === '1') {
+                    if (swipeAxis === 'y') layoutFeedSlides(activeSlideIndex, 0, false);
+                    swipeActive = false;
+                    swipeAxis = 'x';
+                    return;
                 }
 
-                clearTimeout(feedScrollSettleTimer);
-                feedScrollSettleTimer = setTimeout(
-                    onFeedScrollSettled,
-                    feedIsTouching ? 280 : (feedProgrammaticScrolling ? 240 : 180)
-                );
+                const dx = e.touches[0].clientX - swipeStartX;
+                const dy = e.touches[0].clientY - swipeStartY;
+
+                if (!swipeAxis) {
+                    if (Math.hypot(dx, dy) < 10) return;
+                    if (Math.abs(dy) >= Math.abs(dx) * 1.1) {
+                        swipeAxis = 'y';
+                    } else {
+                        swipeAxis = 'x';
+                        return;
+                    }
+                }
+
+                if (swipeAxis === 'y') {
+                    if (e.cancelable) e.preventDefault();
+                    feedLastScrollAt = Date.now();
+                    let adjDy = dy;
+                    if ((activeSlideIndex <= 0 && dy > 0) || (activeSlideIndex >= slideElements.length && dy < 0)) {
+                        adjDy = dy * 0.25;
+                    }
+                    swipeCurrentDy = adjDy;
+                    layoutFeedSlides(activeSlideIndex, adjDy, false);
+                }
             },
-            { passive: true }
+            { passive: false }
         );
 
-        scroller.addEventListener('scrollend', () => {
-            if (feedOpen && !feedIsTouching) {
-                onFeedScrollSettled();
-            }
-        });
+        const handleSwipeEnd = (isCancel = false) => {
+            feedIsTouching = false;
+            if (!swipeActive) return;
+            const wasVertical = swipeAxis === 'y';
+            const dy = swipeCurrentDy;
+            const dt = Math.max(1, Date.now() - swipeStartTime);
+            swipeActive = false;
+            swipeAxis = null;
+            swipeCurrentDy = 0;
 
-        // 僅在「確實停止滑動一段時間」後才於視窗旋轉/高度變化時對齊，避免手機往上滑喚出網址列觸發 resize 把畫面拉回舊影片
-        let feedResizeTimer = null;
+            if (!wasVertical || !feedOpen) return;
+
+            const h = scroller.clientHeight || window.innerHeight || 600;
+            const threshold = Math.min(80, h * 0.14);
+            const velocity = dy / dt;
+
+            if (!isCancel && (dy < -threshold || (dy < -24 && velocity < -0.35)) && activeSlideIndex < slideElements.length) {
+                scrollToSlide(activeSlideIndex + 1, 'smooth', true);
+            } else if (!isCancel && (dy > threshold || (dy > 24 && velocity > 0.35)) && activeSlideIndex > 0) {
+                scrollToSlide(activeSlideIndex - 1, 'smooth', true);
+            } else {
+                layoutFeedSlides(activeSlideIndex, 0, true);
+            }
+        };
+
+        scroller.addEventListener('touchend', () => handleSwipeEnd(false), { passive: true });
+        scroller.addEventListener('touchcancel', () => handleSwipeEnd(true), { passive: true });
+
+        // 電腦滑鼠滾輪平滑切換上下部
+        let wheelLockUntil = 0;
+        scroller.addEventListener(
+            'wheel',
+            (e) => {
+                if (!feedOpen || videoTransform.scale > 1.02) return;
+                if (isGridDrawerOpen() || document.getElementById('ef-cat-picker-modal')?.classList.contains('open')) return;
+                if (Math.abs(e.deltaY) < 12) return;
+                if (e.cancelable) e.preventDefault();
+                const now = Date.now();
+                if (now < wheelLockUntil) return;
+                wheelLockUntil = now + 360;
+                if (e.deltaY > 0) {
+                    if (activeSlideIndex < slideElements.length) scrollToSlide(activeSlideIndex + 1, 'smooth');
+                } else {
+                    if (activeSlideIndex > 0) scrollToSlide(activeSlideIndex - 1, 'smooth');
+                }
+            },
+            { passive: false }
+        );
+
         window.addEventListener('resize', () => {
             if (!feedOpen || feedIsTouching) return;
-            if (Date.now() - feedLastScrollAt < 600) return;
-            clearTimeout(feedResizeTimer);
-            feedResizeTimer = setTimeout(() => {
-                if (!feedOpen || feedIsTouching) return;
-                if (Date.now() - feedLastScrollAt < 450) return;
-                const targetEl = slideElements[activeSlideIndex];
-                if (targetEl && Math.abs(scroller.scrollTop - targetEl.offsetTop) > 4) {
-                    scroller.scrollTop = targetEl.offsetTop;
-                }
-            }, 180);
+            layoutFeedSlides(activeSlideIndex, 0, false);
         });
 
         window.addEventListener('keydown', (e) => {
@@ -8414,7 +8502,7 @@
             scrubHudStyleInjected = true;
             injectStyle(`
                 .ef-slide video {
-                    touch-action: pan-y;
+                    touch-action: none;
                 }
                 #ef-scrub-hud {
                     position: fixed;
@@ -8869,9 +8957,7 @@
         const tail = document.getElementById('ef-feed-tail');
         if (!scroller || !tail) return;
 
-        const prevScrollTop = scroller.scrollTop;
-        const h = scroller.clientHeight || window.innerHeight || 1;
-        const wasOnTail = feedOpen && slideElements.length > 0 && Math.round(prevScrollTop / h) >= slideElements.length;
+        const wasOnTail = feedOpen && slideElements.length > 0 && activeSlideIndex >= slideElements.length;
 
         const slide = document.createElement('div');
         slide.className = 'ef-slide';
@@ -9139,11 +9225,6 @@
         scroller.insertBefore(slide, tail);
         slideElements[index] = slide;
 
-        // 防止背景插入新影片造成目前畫面捲動位偏移
-        if (feedOpen && !feedIsTouching && !wasOnTail && Math.abs(scroller.scrollTop - prevScrollTop) > 1) {
-            scroller.scrollTop = prevScrollTop;
-        }
-
         const activeList = getActiveFeedList();
         if (feedOpen && activeList.length === 1) {
             scrollToSlide(0, 'auto');
@@ -9151,6 +9232,10 @@
         } else if (wasOnTail && !feedIsTouching) {
             scrollToSlide(index, 'auto');
             activateSlide(index);
+        } else if (feedOpen && !feedIsTouching) {
+            layoutFeedSlides(activeSlideIndex, 0, false);
+        } else {
+            slide.style.display = 'none';
         }
 
         updateFeedCounter();
@@ -9196,7 +9281,7 @@
             }
         } else {
             activeSlideIndex = 0;
-            scroller.scrollTop = 0;
+            layoutFeedSlides(0, 0, false);
         }
     }
 
@@ -9336,28 +9421,54 @@
         }
     }
 
-    function scrollToSlide(targetIndex, behavior = 'smooth') {
+    function scrollToSlide(targetIndex, behavior = 'smooth', fromDrag = false) {
         const scroller = document.getElementById('ef-feed-scroller');
         if (!scroller) return;
         const clamped = Math.max(0, Math.min(targetIndex, slideElements.length));
-        const targetEl = clamped < slideElements.length
-            ? slideElements[clamped]
-            : document.getElementById('ef-feed-tail');
-        const h = scroller.clientHeight || window.innerHeight || 0;
-        const targetTop = targetEl ? targetEl.offsetTop : (clamped * h);
         clearTimeout(feedScrollSettleTimer);
+        feedLastScrollAt = Date.now();
 
-        if (behavior === 'auto' || behavior === 'instant') {
+        const diff = clamped - activeSlideIndex;
+        if (behavior === 'auto' || behavior === 'instant' || diff === 0 || Math.abs(diff) > 1) {
             feedProgrammaticScrolling = false;
-            scroller.scrollTop = targetTop;
-        } else {
-            feedProgrammaticScrolling = true;
-            scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
-            feedScrollSettleTimer = setTimeout(() => {
-                feedProgrammaticScrolling = false;
-                onFeedScrollSettled();
-            }, 420);
+            activeSlideIndex = clamped;
+            layoutFeedSlides(clamped, 0, false);
+            return;
         }
+
+        // 相鄰滑動（上／下 1 部）：執行 60fps 平滑滑動過渡
+        const leavingIdx = activeSlideIndex;
+        const leavingEl = getSlideElementAt(leavingIdx);
+        const enteringEl = getSlideElementAt(clamped);
+
+        if (!fromDrag) {
+            layoutFeedSlides(leavingIdx, 0, false);
+            void scroller.offsetHeight;
+        }
+
+        pauseSlideVideoOnly(leavingIdx);
+        feedProgrammaticScrolling = true;
+        activeSlideIndex = clamped;
+
+        const ease = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+        if (leavingEl) {
+            leavingEl.style.display = 'flex';
+            leavingEl.style.pointerEvents = 'none';
+            leavingEl.style.zIndex = '1';
+            leavingEl.style.transition = ease;
+            leavingEl.style.transform = `translate3d(0, ${diff > 0 ? -100 : 100}%, 0)`;
+        }
+        if (enteringEl) {
+            enteringEl.style.display = 'flex';
+            enteringEl.style.pointerEvents = 'auto';
+            enteringEl.style.zIndex = '2';
+            enteringEl.style.transition = ease;
+            enteringEl.style.transform = 'translate3d(0, 0%, 0)';
+        }
+
+        feedScrollSettleTimer = setTimeout(() => {
+            finishSlideTransition(clamped);
+        }, 290);
     }
 
     function cyclePlaybackRate() {
