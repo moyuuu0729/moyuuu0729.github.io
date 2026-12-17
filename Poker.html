@@ -242,7 +242,6 @@
   .chat-bubble { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 5px; background: #fff; color: #0f172a; padding: 4px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; white-space: nowrap; box-shadow: 0 4px 12px rgba(0,0,0,0.45); z-index: 40; animation: popFade 3.2s forwards; }
   @keyframes popFade { 0% { opacity:0; transform:translate(-50%, 6px) scale(0.9);} 10% {opacity:1; transform:translate(-50%, 0) scale(1);} 85% {opacity:1;} 100% {opacity:0; transform:translate(-50%, -8px);} }
 
-  /* 飛行的互動道具 */
   .fly-prop {
     position: fixed; z-index: 1000; pointer-events: none; font-size: 32px;
     filter: drop-shadow(0 4px 10px rgba(0,0,0,0.75));
@@ -699,7 +698,7 @@
   </div>
 </div>
 
-<!-- ==================== 5 款娛樂小遊戲彈窗（含真實手刮刮刮樂） ==================== -->
+<!-- ==================== 5 款娛樂小遊戲彈窗 ==================== -->
 <div id="minigameModal" class="modal-backdrop hidden">
   <div class="modal-box">
     <div class="modal-head"><span>🎰 娛樂城賺籌碼小遊戲</span><button class="close-x" onclick="closeModal('minigameModal')">✕</button></div>
@@ -712,7 +711,6 @@
         <button class="sub-tab" id="mgTab-wheel" onclick="switchMinigameTab('wheel')">🎡 大轉盤</button>
       </div>
 
-      <!-- 1. 真實手指刮開 Canvas 刮刮樂 ($200 / 2分鐘) -->
       <div id="mgPane-scratch" class="card-box" style="padding:12px;">
         <h3><span>🎫 幸運刮刮樂</span><span style="font-size:12px;color:#fde68a;">$200 / 次｜冷卻 2 分鐘</span></h3>
         <div class="scratch-stage" id="scratchStage">
@@ -723,7 +721,6 @@
         <button class="btn-gold" id="btnScratch" onclick="buyScratchCard()">✨ 花費 $200 購買刮刮卡</button>
       </div>
 
-      <!-- 2. 終極猜數字 ($100 / 6次機會 / 最高 $600) -->
       <div id="mgPane-guess" class="card-box hidden" style="padding:12px;">
         <h3><span>🔢 終極猜數字 (1～100)</span><span style="font-size:12px;color:#fde68a;">$100 / 局｜最高贏 $600</span></h3>
         <div id="guessStatus" style="text-align:center;padding:10px;background:rgba(0,0,0,0.35);border-radius:10px;font-weight:700;color:#fde68a;">點擊「開始新局」投入 $100，6 次內猜中即獲獎！</div>
@@ -738,7 +735,6 @@
         <button class="btn-gold" id="btnStartGuess" onclick="startGuessGame()">🚀 花費 $100 開始猜數字</button>
       </div>
 
-      <!-- 3. 皇家拉霸機 ($50 / 次) -->
       <div id="mgPane-slot" class="card-box hidden" style="padding:12px;">
         <h3><span>🎰 皇家拉霸機</span><span style="font-size:12px;color:#fde68a;">$50 / 次｜三連線最高 $1,000</span></h3>
         <div class="slot-reels"><div class="slot-reel" id="reel0">🍒</div><div class="slot-reel" id="reel1">🍋</div><div class="slot-reel" id="reel2">7️⃣</div></div>
@@ -746,7 +742,6 @@
         <button class="btn-gold" id="btnSpinSlot" onclick="playSlot()">🎰 花費 $50 拉霸</button>
       </div>
 
-      <!-- 4. 幸運骰寶 ($50 / 次) -->
       <div id="mgPane-dice" class="card-box hidden" style="padding:12px;">
         <h3><span>🎲 幸運骰寶比大小</span><span style="font-size:12px;color:#fde68a;">$50 / 次</span></h3>
         <div class="dice-row"><div class="die-box" id="die0">⚀</div><div class="die-box" id="die1">⚂</div><div class="die-box" id="die2">⚄</div></div>
@@ -758,7 +753,6 @@
         </div>
       </div>
 
-      <!-- 5. 幸運大轉盤 ($150 / 次) -->
       <div id="mgPane-wheel" class="card-box hidden" style="padding:12px;">
         <h3><span>🎡 幸運大轉盤</span><span style="font-size:12px;color:#fde68a;">$150 / 次｜最高 5 倍</span></h3>
         <div class="wheel-box"><div class="wheel-pointer">▼</div><div class="wheel-disc" id="wheelDisc"><div class="wheel-center" id="wheelCenterText">GO</div></div></div>
@@ -807,7 +801,7 @@
   </div>
 </div>
 
-<!-- ==================== 進階設定彈窗（含荷官語音播報開關） ==================== -->
+<!-- ==================== 進階設定彈窗 ==================== -->
 <div id="settingsModal" class="modal-backdrop hidden">
   <div class="modal-box">
     <div class="modal-head"><span>⚙ 音效、牌面預覽與遊戲設定</span><button class="close-x" onclick="closeModal('settingsModal')">✕</button></div>
@@ -889,7 +883,7 @@
 
 <script>
 /* ============================================================================
-   1. 全域設定、會員系統、VIP 0~10（永不掉級修復）、簽到、破產救濟、荷官語音
+   1. 全域設定、會員系統、VIP 0~10、簽到、破產救濟、荷官語音與斷線籌碼保護
    ============================================================================ */
 const SITE_CFG = window.POKER_SITE_CONFIG || { defaults: { startingChips: 1000, bankHourlyRate: 0.01, turnSeconds: 20, minigameMultiplier: 1, announcement: "歡迎來到皇家德州撲克！" }, defaultAdminPassword: "admin888", firebaseConfig: {} };
 if (SITE_CFG.siteTitle) document.title = SITE_CFG.siteTitle;
@@ -991,15 +985,13 @@ const SHOP_FRAMES = [
 let sysSettings = loadSysSettings();
 let currentAccount = null, player = null, lastKnownVip = 0, forcedLayoutMode = "auto", currentTaskTab = "daily";
 
-/* 🎙️ 荷官語音播報 */
 function speakDealer(text) {
   if (!player || !player.settings || !player.settings.dealerVoice || player.settings.sound === "mute") return;
   if (!("speechSynthesis" in window)) return;
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = "zh-TW";
-    u.rate = 1.15;
+    u.lang = "zh-TW"; u.rate = 1.15;
     u.volume = Math.max(0.1, (player.settings.volume || 70) / 100);
     window.speechSynthesis.speak(u);
   } catch (e) {}
@@ -1057,6 +1049,7 @@ function ensureMemberFields(profile) {
   if (!profile.checkin) profile.checkin = { lastDate: "", streak: 0 };
   if (profile.reliefDate !== day) { profile.reliefDate = day; profile.reliefCount = 0; }
   if (profile.maxVip === undefined) profile.maxVip = 0;
+  if (profile.pendingTableChips === undefined) profile.pendingTableChips = 0;
   if (!profile.settings) profile.settings = { sound: "casino", volume: 70, back: "back-red", face: "face-classic", hud: false, animSpeed: "normal", vibrate: true, autoNext: false, dealerVoice: true };
   if (profile.settings.dealerVoice === undefined) profile.settings.dealerVoice = true;
 }
@@ -1096,7 +1089,7 @@ function createNewMemberProfile(username, password, nickname) {
   const { day, week, month } = getPeriodKeys();
   return {
     account: username, password, id: "M_" + username, name: nickname || username,
-    wallet: sysSettings.startingChips, bank: 0, bankLastTs: Date.now(), trophies: 0, maxVip: 0,
+    wallet: sysSettings.startingChips, bank: 0, bankLastTs: Date.now(), trophies: 0, maxVip: 0, pendingTableChips: 0,
     theme: "theme-emerald", frame: "", title: "novice",
     ownedThemes: ["theme-emerald"], ownedFrames: [""], ownedTitles: ["", "novice"],
     settings: { sound: "casino", volume: 70, back: "back-red", face: "face-classic", hud: false, animSpeed: "normal", vibrate: true, autoNext: false, dealerVoice: true },
@@ -1197,6 +1190,15 @@ async function syncMemberFromCloud(acc) {
 function enterMemberSession(acc, profile) {
   ensureMemberFields(profile);
   currentAccount = acc; player = profile;
+
+  // 若上次因閃退或異常關閉網頁有遺留桌上籌碼，自動退回錢包
+  if (player.pendingTableChips > 0) {
+    const recovered = player.pendingTableChips;
+    player.wallet += recovered;
+    player.pendingTableChips = 0;
+    setTimeout(() => showToast(`🔄 偵測到上次異常離桌，已自動退回 $${recovered.toLocaleString()} 至錢包！`), 400);
+  }
+
   lastKnownVip = getVipLevel();
   localStorage.setItem(SESSION_KEY, acc);
   document.getElementById("authView").classList.add("hidden");
@@ -1215,7 +1217,6 @@ function logoutMember() {
   setAuthError(""); showToast("已安全登出會員帳號");
 }
 
-/* 修復 VIP 計算：納入牌桌籌碼 + 永久保留最高 VIP（進桌絕不掉級） */
 function getVipLevel() {
   if (!player) return 0;
   const tableChips = (G && G.seats && G.seats[0]) ? ((G.seats[0].chips || 0) + (G.seats[0].bet || 0)) : 0;
@@ -1272,7 +1273,6 @@ function openCheckinModal() {
   const ci = player.checkin;
   const claimedToday = ci.lastDate === today;
 
-  // 若昨天沒簽到且今天還沒簽，streak 重置
   const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
   let effectiveStreak = ci.streak || 0;
   if (!claimedToday && ci.lastDate && ci.lastDate !== yest) effectiveStreak = 0;
@@ -1500,7 +1500,7 @@ function estimateEquity(hole, comm, oppCount) {
 }
 
 /* ============================================================================
-   4. 德州撲克牌桌引擎 + 互動道具
+   4. 德州撲克牌桌引擎 + 互動道具 + 跑出去自動退碼保護
    ============================================================================ */
 let G = null, turnTimerHandle = null, aiThinkHandle = null, tourneyTimerHandle = null, trayBetAdd = 0;
 
@@ -1572,10 +1572,10 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTour
   if (!isTourney && player.wallet < reqMin) return showToast(`❌ 籌碼不足！此房間最低需 $${reqMin.toLocaleString()} 才能加入。`);
   if (isTourney && player.wallet < entryFee) return showToast(`❌ 報名費不足！需 $${entryFee.toLocaleString()}。`);
 
-  // 先記錄當前 VIP（避免扣除帶入籌碼瞬間誤判）
   const myVip = getVipLevel();
   const actualBuyin = isTourney ? buyin : Math.max(reqMin, Math.min(player.wallet, buyin || player.wallet));
   player.wallet -= isTourney ? entryFee : actualBuyin;
+  if (!isTourney) player.pendingTableChips = actualBuyin;
   savePlayer();
 
   const aiStack = isTourney ? buyin : Math.max(reqMin * 2, Math.min(actualBuyin, reqMin * 5));
@@ -1624,32 +1624,17 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTour
   startNewHand();
 }
 
+/* 離桌：已下注的籌碼留在底池，座位上剩餘籌碼退回原本錢包 */
 function leaveTable(force = false) {
   clearTimeout(autoNextHandle);
-  if (G && !force) {
-    const me = G.seats[0];
-    const isMidGame = G.street !== "showdown" && G.street !== "idle";
-    if (!G.isTourney && isMidGame && me && !me.folded) {
-      const penalty = Math.min(me.chips, G.minBuyin || 0);
-      const refund = Math.max(0, me.chips - penalty);
-      if (!confirm(`⚠️ 目前牌局進行中且您尚未棄牌！\n\n中途離開將扣除最低門檻 $${penalty.toLocaleString()}，退回剩餘 $${refund.toLocaleString()}（若先棄牌再離桌則不扣款）。\n確定離桌嗎？`)) return;
-    }
-  }
   clearInterval(turnTimerHandle); clearTimeout(aiThinkHandle); clearInterval(tourneyTimerHandle);
   if (G) {
     const me = G.seats[0];
-    const isMidGame = G.street !== "showdown" && G.street !== "idle";
     if (!G.isTourney && player && me && me.chips > 0) {
-      if (isMidGame && !me.folded) {
-        const penalty = Math.min(me.chips, G.minBuyin || 0);
-        const refund = Math.max(0, me.chips - penalty);
-        player.wallet += refund;
-        showToast(`⚠️ 未棄牌中途離桌：扣除門檻 $${penalty.toLocaleString()}，退回 $${refund.toLocaleString()}`);
-      } else {
-        player.wallet += me.chips;
-        showToast(`已離桌，全額退回 $${me.chips.toLocaleString()} 至錢包`);
-      }
+      player.wallet += me.chips;
+      showToast(`已離桌，剩餘籌碼 $${me.chips.toLocaleString()} 已退回錢包`);
     }
+    if (player) player.pendingTableChips = 0;
     G = null;
     if (player) savePlayer();
   }
@@ -1957,6 +1942,17 @@ function renderCardHTML(c, hidden = false) {
 
 function renderTable() {
   if (!G) return;
+
+  // 即時備份桌上剩餘籌碼（不含已丟進底池的 bet），防止閃退或切出 App 遺失
+  if (!G.isTourney && player && currentAccount && G.seats[0]) {
+    player.pendingTableChips = G.seats[0].chips || 0;
+    const localMap = getLocalMembers();
+    if (localMap[currentAccount]) {
+      localMap[currentAccount].pendingTableChips = player.pendingTableChips;
+      saveLocalMembers(localMap);
+    }
+  }
+
   document.getElementById("potAmount").textContent = G.pot.toLocaleString();
   document.getElementById("potChipStack").innerHTML = renderChipStackHTML(G.pot, 3);
   document.getElementById("communityCards").innerHTML = G.comm.map(c => renderCardHTML(c, false)).join("");
@@ -2056,7 +2052,7 @@ function updateHudDisplay() {
 }
 
 /* ============================================================================
-   6. 大廳、5 款小遊戲（真實手刮刮刮樂）、四大任務、設定、商店與後台
+   6. 大廳、5 款小遊戲、四大任務、設定、商店與後台
    ============================================================================ */
 function updateLobbyUI() {
   if (!player) return;
@@ -2208,14 +2204,13 @@ function bankTransfer(dir) {
   document.getElementById("bankAmountInput").value = ""; savePlayer(); openBankModal();
 }
 
-/* ==================== 5 款娛樂小遊戲（含真實手指刮開 Canvas 刮刮樂） ==================== */
+/* ==================== 5 款娛樂小遊戲 ==================== */
 const SCRATCH_COST = 200, SCRATCH_COOLDOWN_MS = 120000;
 let scratchCd = 0, scratchCdTimer = null;
 let scratchCardActive = false, scratchPendingPrize = 0, isScratchingDown = false, scratchCheckCounter = 0;
 
 function openMinigameModal() {
-  updateScratchBtn();
-  openModal("minigameModal");
+  updateScratchBtn(); openModal("minigameModal");
   if (!scratchCardActive) drawScratchFoil(false);
 }
 function switchMinigameTab(id) {
@@ -2226,17 +2221,12 @@ function switchMinigameTab(id) {
 }
 
 function drawScratchFoil(playable) {
-  const cvs = document.getElementById("scratchCanvas");
-  const ctx = cvs.getContext("2d");
+  const cvs = document.getElementById("scratchCanvas"), ctx = cvs.getContext("2d");
   ctx.globalCompositeOperation = "source-over";
   const grad = ctx.createLinearGradient(0, 0, cvs.width, cvs.height);
   grad.addColorStop(0, "#94a3b8"); grad.addColorStop(0.5, "#cbd5e1"); grad.addColorStop(1, "#64748b");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, cvs.width, cvs.height);
-  ctx.fillStyle = "#0f172a";
-  ctx.font = "bold 18px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, cvs.width, cvs.height);
+  ctx.fillStyle = "#0f172a"; ctx.font = "bold 18px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
   ctx.fillText(playable ? "👆 用手指 / 滑鼠刮開銀漆" : "🔒 請先點擊下方按鈕購買刮刮卡", cvs.width / 2, cvs.height / 2);
 }
 
@@ -2252,53 +2242,36 @@ function buyScratchCard() {
   if (!player || scratchCardActive) return;
   if (Date.now() < scratchCd) return showToast("刮刮樂冷卻中，請稍候！");
   if (player.wallet < SCRATCH_COST) return showToast(`錢包不足 $${SCRATCH_COST}！`);
-
-  player.wallet -= SCRATCH_COST;
-  scratchCd = Date.now() + SCRATCH_COOLDOWN_MS;
+  player.wallet -= SCRATCH_COST; scratchCd = Date.now() + SCRATCH_COOLDOWN_MS;
   bumpTaskByType("mini", 1); savePlayer();
 
   const prizes = [0, 100, 200, 350, 500, 800, 1500, 3000];
   scratchPendingPrize = Math.round(prizes[Math.floor(Math.random() * prizes.length)] * sysSettings.minigameMultiplier);
   scratchCardActive = true;
-  document.getElementById("scratchResult").textContent = scratchPendingPrize > 0
-    ? `🎉 恭喜刮中 $${scratchPendingPrize.toLocaleString()}！`
-    : `😅 銘謝惠顧！2 分鐘後再試手氣`;
-  drawScratchFoil(true);
-  updateScratchBtn();
+  document.getElementById("scratchResult").textContent = scratchPendingPrize > 0 ? `🎉 恭喜刮中 $${scratchPendingPrize.toLocaleString()}！` : `😅 銘謝惠顧！2 分鐘後再試手氣`;
+  drawScratchFoil(true); updateScratchBtn();
   if (!scratchCdTimer) scratchCdTimer = setInterval(updateScratchBtn, 1000);
   playSfx("chip");
 }
 
 function initScratchCanvasEvents() {
-  const cvs = document.getElementById("scratchCanvas");
-  const ctx = cvs.getContext("2d");
-
+  const cvs = document.getElementById("scratchCanvas"), ctx = cvs.getContext("2d");
   const scratchAt = (e) => {
     if (!scratchCardActive) return;
     const rect = cvs.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (cvs.width / rect.width);
-    const y = (e.clientY - rect.top) * (cvs.height / rect.height);
+    const x = (e.clientX - rect.left) * (cvs.width / rect.width), y = (e.clientY - rect.top) * (cvs.height / rect.height);
     ctx.globalCompositeOperation = "destination-out";
-    ctx.beginPath();
-    ctx.arc(x, y, 22, 0, Math.PI * 2);
-    ctx.fill();
-
-    scratchCheckCounter++;
-    if (scratchCheckCounter % 6 === 0) checkScratchReveal();
+    ctx.beginPath(); ctx.arc(x, y, 22, 0, Math.PI * 2); ctx.fill();
+    scratchCheckCounter++; if (scratchCheckCounter % 6 === 0) checkScratchReveal();
   };
-
-  cvs.addEventListener("pointerdown", (e) => {
-    if (!scratchCardActive) return;
-    isScratchingDown = true; cvs.setPointerCapture(e.pointerId); scratchAt(e);
-  });
+  cvs.addEventListener("pointerdown", (e) => { if (!scratchCardActive) return; isScratchingDown = true; cvs.setPointerCapture(e.pointerId); scratchAt(e); });
   cvs.addEventListener("pointermove", (e) => { if (isScratchingDown) scratchAt(e); });
   cvs.addEventListener("pointerup", () => { if (isScratchingDown) { isScratchingDown = false; checkScratchReveal(); } });
 }
 
 function checkScratchReveal() {
   if (!scratchCardActive) return;
-  const cvs = document.getElementById("scratchCanvas");
-  const ctx = cvs.getContext("2d");
+  const cvs = document.getElementById("scratchCanvas"), ctx = cvs.getContext("2d");
   const data = ctx.getImageData(0, 0, cvs.width, cvs.height).data;
   let cleared = 0, total = 0;
   for (let i = 3; i < data.length; i += 32) { total++; if (data[i] === 0) cleared++; }
@@ -2307,12 +2280,11 @@ function checkScratchReveal() {
     scratchCardActive = false; isScratchingDown = false;
     const win = scratchPendingPrize; scratchPendingPrize = 0;
     if (win > 0) { player.wallet += win; savePlayer(); playSfx("win"); doVibrate(50); showToast(`🎉 刮刮樂中獎 +$${win.toLocaleString()}！`); }
-    else { playSfx("fold"); }
+    else playSfx("fold");
     updateScratchBtn();
   }
 }
 
-/* 2. 猜數字 */
 let guessSecret = 0, guessMin = 1, guessMax = 100, guessLeft = 0, guessActive = false;
 function startGuessGame() {
   if (!player || guessActive) return;
@@ -2345,7 +2317,6 @@ function submitGuess() {
   }
 }
 
-/* 3. 拉霸機 */
 let slotBusy = false;
 function playSlot() {
   if (!player || slotBusy) return;
@@ -2367,7 +2338,6 @@ function playSlot() {
   }, 1100);
 }
 
-/* 4. 骰寶 */
 let diceBusy = false; const DIE_FACES = ["", "⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
 function playDice(betType) {
   if (!player || diceBusy) return;
@@ -2386,7 +2356,6 @@ function playDice(betType) {
   }, 750);
 }
 
-/* 5. 大轉盤 */
 let wheelBusy = false, wheelDeg = 0;
 function playWheel() {
   if (!player || wheelBusy) return;
@@ -2566,6 +2535,22 @@ function openModal(id) { if (id === "chatLogModal") renderChatLog(); document.ge
 function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
 let toastTimer = null;
 function showToast(msg) { const el = document.getElementById("toast"); el.textContent = msg; el.classList.remove("hidden"); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add("hidden"), 2800); }
+
+/* 關掉分頁、重新整理或手機切出背景時，立即把桌上剩餘籌碼退回錢包 */
+function rescueTableChipsOnExit() {
+  if (!G || G.isTourney || !player || !currentAccount) return;
+  const me = G.seats[0];
+  if (me && me.chips > 0) {
+    player.wallet += me.chips;
+    me.chips = 0;
+    player.pendingTableChips = 0;
+    const localMap = getLocalMembers();
+    localMap[currentAccount] = player;
+    saveLocalMembers(localMap);
+  }
+}
+window.addEventListener("pagehide", rescueTableChipsOnExit);
+window.addEventListener("beforeunload", rescueTableChipsOnExit);
 
 let resizeRaf = null;
 function scheduleTableRelayout() { if (!G) return; if (resizeRaf) cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => renderTable()); }
