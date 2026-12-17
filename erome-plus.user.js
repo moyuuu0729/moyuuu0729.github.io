@@ -2772,6 +2772,7 @@
             overflow-anchor: none !important;
             overscroll-behavior: none !important;
             scroll-snap-type: y mandatory !important;
+            scroll-behavior: smooth !important;
             touch-action: pan-y !important;
         }
         .ef-slide {
@@ -8799,10 +8800,32 @@
                 }
             } else {
                 lastTapTime = now;
+                const tapY = e.clientY;
                 clearTimeout(singleTapTimer);
                 singleTapTimer = setTimeout(() => {
                     lastTapTime = 0;
-                    togglePlaySlide(index);
+                    const rect = slide.getBoundingClientRect();
+                    const ratioY = (tapY - rect.top) / Math.max(rect.height, 1);
+
+                    if (ratioY < 0.33) {
+                        // 上方 1/3：上一個影片
+                        if (activeSlideIndex > 0) {
+                            scrollToSlide(activeSlideIndex - 1, 'smooth');
+                        } else {
+                            showToast('已經是第一個影片了');
+                        }
+                    } else if (ratioY > 0.67) {
+                        // 下方 1/3：下一個影片
+                        const list = getActiveFeedList();
+                        if (activeSlideIndex < list.length - 1) {
+                            scrollToSlide(activeSlideIndex + 1, 'smooth');
+                        } else {
+                            scrollToSlide(slideElements.length, 'smooth');
+                        }
+                    } else {
+                        // 中間 1/3：播放／暫停
+                        togglePlaySlide(index);
+                    }
                 }, 240);
             }
         };
@@ -8853,6 +8876,15 @@
             ></video>
             <div class="ef-pause-indicator">▶</div>
             <div class="ef-side-actions">
+            <div class="ef-side-actions">
+                <div class="ef-action-wrap">
+                    <button class="ef-action-btn ef-btn-prev-video" type="button" title="上一個影片 (W / ↑)">▲</button>
+                    <span class="ef-action-label">上一部</span>
+                </div>
+                <div class="ef-action-wrap">
+                    <button class="ef-action-btn ef-btn-next-video" type="button" title="下一個影片 (S / ↓)">▼</button>
+                    <span class="ef-action-label">下一部</span>
+                </div>
                 <div class="ef-action-wrap">
                     <button class="ef-action-btn ef-btn-fav ${liked ? 'is-fav' : ''}" type="button" title="收藏並選擇類別 (L)">${liked ? '❤️' : '🤍'}</button>
                     <span class="ef-action-label ef-lbl-fav">${escapeHtml(formatFavShortLabel(favItem))}</span>
@@ -9034,6 +9066,25 @@
         });
         moreMenu.addEventListener('click', (e) => e.stopPropagation());
 
+        slide.querySelector('.ef-btn-prev-video').addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeAllSideMoreMenus();
+            if (activeSlideIndex > 0) {
+                scrollToSlide(activeSlideIndex - 1, 'smooth');
+            } else {
+                showToast('已經是第一個影片了');
+            }
+        });
+        slide.querySelector('.ef-btn-next-video').addEventListener('click', (e) => {
+            e.stopPropagation();
+            closeAllSideMoreMenus();
+            const list = getActiveFeedList();
+            if (activeSlideIndex < list.length - 1) {
+                scrollToSlide(activeSlideIndex + 1, 'smooth');
+            } else {
+                scrollToSlide(slideElements.length, 'smooth');
+            }
+        });
         slide.querySelector('.ef-btn-fav').addEventListener('click', (e) => {
             e.stopPropagation();
             closeAllSideMoreMenus();
@@ -9282,14 +9333,14 @@
 
         if (behavior === 'auto' || behavior === 'instant') {
             feedProgrammaticScrolling = false;
-            scroller.scrollTop = targetTop;
+            scroller.scrollTo({ top: targetTop, behavior: 'instant' });
         } else {
             feedProgrammaticScrolling = true;
             scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
             feedScrollSettleTimer = setTimeout(() => {
                 feedProgrammaticScrolling = false;
                 onFeedScrollSettled();
-            }, 380);
+            }, 420);
         }
     }
 
