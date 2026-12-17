@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.16
+// @version      5.2.17
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.16';
+    const SCRIPT_VERSION = '5.2.17';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '⏩ 抖音模式長按 2 倍速時自動隱藏周圍介面按鈕與進度條，僅留純淨影片畫面，手指放開解除倍速後即時恢復顯示',
+        '🔖 重載或重新開啟列表時，頂部續刷提示列會清楚顯示上次看到的影片名稱／作者與頁碼，一鍵即可從那部影片繼續播放',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -5649,25 +5649,47 @@
         }
 
         const map = loadResumeBookmarks();
-        const saved = map[routeKey];
+        let saved = map[routeKey];
+        // 若目前路由尚無斷點，退而尋找最近一筆觀看紀錄（優先同路由，其次最近觀看）
+        if (!saved || !(saved.albumUrl || saved.videoSrc || Number(saved.page) > 1)) {
+            const latestHist = watchHistory.find((h) => h && h.routeKey === routeKey) || watchHistory[0];
+            if (latestHist && (latestHist.albumUrl || latestHist.videoSrc)) {
+                saved = {
+                    ...latestHist,
+                    url: latestHist.pageUrl || window.location.href,
+                };
+            }
+        }
+
         if (!saved || !saved.url) return;
         const hasVideoPos = !!(saved.albumUrl || saved.videoSrc);
-        if (Number(saved.page) <= 1 && !hasVideoPos) return;
+        const savedPage = Number(saved.page) || 1;
+        if (savedPage <= 1 && !hasVideoPos) return;
 
         const timeHint = formatRelativeTime(saved.updatedAt);
         const clipHint = Number(saved.clipIndex) > 0 ? `第 ${Number(saved.clipIndex)} 部` : '';
-        const labelText = clipHint
-            ? `🔖 上次看到第 ${Number(saved.page) || 1} 頁・${clipHint}（${timeHint}）`
-            : `🔖 上次刷到第 ${Number(saved.page) || 1} 頁（${timeHint}）`;
+        const cleanTitle = String(saved.videoTitle || '').replace(/\s+/g, ' ').trim();
+        const shortTitle = cleanTitle.length > 22 ? `${cleanTitle.slice(0, 22)}…` : cleanTitle;
+        const authorTag = saved.author ? `@${String(saved.author).replace(/^@+/, '').trim()}` : '';
+        const posParts = [`第 ${savedPage} 頁`];
+        if (clipHint) posParts.push(clipHint);
+        if (authorTag) posParts.push(authorTag);
+        posParts.push(timeHint);
+
+        const labelText = shortTitle
+            ? `🔖 上次看到「${shortTitle}」· ${posParts.join(' · ')}`
+            : (clipHint
+                ? `🔖 上次看到 ${posParts.join(' · ')}`
+                : `🔖 上次刷到第 ${savedPage} 頁（${timeHint}）`);
 
         if (document.getElementById('ef-resume-bar')) return;
         const bar = document.createElement('div');
         bar.id = 'ef-resume-bar';
         bar.innerHTML = `
-            <span class="ef-rb-text">${escapeHtml(labelText)}</span>
+            <span class="ef-rb-text" title="${escapeHtml(cleanTitle || labelText)}">${escapeHtml(labelText)}</span>
             <div class="ef-rb-actions">
-                <button class="ef-rb-go" type="button">📄 跳至第 ${Number(saved.page) || 1} 頁${hasVideoPos ? '並標註' : ''}</button>
-                <button class="ef-rb-feed" type="button">🎬 直接開抖音續刷</button>
+                <button class="ef-rb-feed" type="button">🎬 從這部繼續看</button>
+                ${savedPage > 1 ? `<button class="ef-rb-go" type="button">📄 跳至第 ${savedPage} 頁${hasVideoPos ? '並標註' : ''}</button>` : ''}
                 <button class="ef-rb-clear" type="button" title="清除此列表斷點">清除</button>
                 <button class="ef-rb-close" type="button" title="暫時關閉">✕</button>
             </div>
