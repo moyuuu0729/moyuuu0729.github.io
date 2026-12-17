@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.13
+// @version      5.2.14
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.12';
+    const SCRIPT_VERSION = '5.2.14';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🎚️ 浮動面板「外觀」分頁新增「跑馬燈速度」滑桿（0.4x～2.5x），可即時自由調慢或調快並支援備份同步',
+        '🔧 修正抖音模式平滑滑動與圖層合成導致下方進度條消失或偏出畫面的問題，並優化右側上下影片按鈕間距',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -2368,12 +2368,13 @@
         .ef-side-actions {
             position: absolute;
             right: 10px;
-            bottom: calc(80px + env(safe-area-inset-bottom, 0px));
-            z-index: 25;
+            bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+            z-index: 28;
             display: flex;
             flex-direction: column;
             align-items: center;
-            gap: 7px;
+            gap: 5px;
+            transform: translateZ(0);
             transition: opacity 0.2s ease;
         }
         .ef-action-wrap {
@@ -2427,8 +2428,11 @@
             left: 0;
             right: 0;
             bottom: 0;
-            z-index: 15;
-            padding: 36px 62px calc(14px + env(safe-area-inset-bottom, 0px)) 14px;
+            z-index: 26 !important;
+            display: block !important;
+            visibility: visible !important;
+            transform: translateZ(0);
+            padding: 36px 62px calc(16px + env(safe-area-inset-bottom, 0px)) 14px;
             background: linear-gradient(to top, rgba(0, 0, 0, 0.84), rgba(0, 0, 0, 0.28) 65%, transparent);
             pointer-events: none;
             transition: opacity 0.2s ease;
@@ -2526,20 +2530,32 @@
             text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
         }
         .ef-progress-wrap {
-            pointer-events: auto;
-            display: flex;
-            align-items: center;
-            gap: 8px;
+            pointer-events: auto !important;
+            position: relative !important;
+            z-index: 27 !important;
+            display: flex !important;
+            align-items: center !important;
+            gap: 8px !important;
+            width: 100% !important;
+            min-height: 20px !important;
         }
         .ef-progress {
-            flex: 1;
-            -webkit-appearance: none;
-            appearance: none;
-            height: 4px;
-            border-radius: 999px;
-            background: rgba(255, 255, 255, 0.28);
-            outline: none;
-            cursor: pointer;
+            flex: 1 !important;
+            display: block !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            -webkit-appearance: none !important;
+            appearance: none !important;
+            height: 5px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            border-radius: 999px !important;
+            background: rgba(255, 255, 255, 0.34) !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+            outline: none !important;
+            cursor: pointer !important;
         }
         .ef-progress::-webkit-slider-thumb {
             -webkit-appearance: none;
@@ -2766,13 +2782,17 @@
         #ef-feed-overlay {
             height: 100% !important;
         }
+        @supports (height: 100dvh) {
+            #ef-feed-overlay {
+                height: 100dvh !important;
+            }
+        }
         #ef-feed-scroller {
             overflow-x: hidden !important;
             overflow-y: scroll !important;
             overflow-anchor: none !important;
             overscroll-behavior: none !important;
             scroll-snap-type: y mandatory !important;
-            scroll-behavior: smooth !important;
             touch-action: pan-y !important;
         }
         .ef-slide {
@@ -8808,14 +8828,12 @@
                     const ratioY = (tapY - rect.top) / Math.max(rect.height, 1);
 
                     if (ratioY < 0.33) {
-                        // 上方 1/3：上一個影片
                         if (activeSlideIndex > 0) {
                             scrollToSlide(activeSlideIndex - 1, 'smooth');
                         } else {
                             showToast('已經是第一個影片了');
                         }
                     } else if (ratioY > 0.67) {
-                        // 下方 1/3：下一個影片
                         const list = getActiveFeedList();
                         if (activeSlideIndex < list.length - 1) {
                             scrollToSlide(activeSlideIndex + 1, 'smooth');
@@ -8823,7 +8841,6 @@
                             scrollToSlide(slideElements.length, 'smooth');
                         }
                     } else {
-                        // 中間 1/3：播放／暫停
                         togglePlaySlide(index);
                     }
                 }, 240);
@@ -8875,7 +8892,6 @@
                 data-src="${escapeHtml(item.src)}"
             ></video>
             <div class="ef-pause-indicator">▶</div>
-            <div class="ef-side-actions">
             <div class="ef-side-actions">
                 <div class="ef-action-wrap">
                     <button class="ef-action-btn ef-btn-prev-video" type="button" title="上一個影片 (W / ↑)">▲</button>
@@ -9333,7 +9349,7 @@
 
         if (behavior === 'auto' || behavior === 'instant') {
             feedProgrammaticScrolling = false;
-            scroller.scrollTo({ top: targetTop, behavior: 'instant' });
+            scroller.scrollTop = targetTop;
         } else {
             feedProgrammaticScrolling = true;
             scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
