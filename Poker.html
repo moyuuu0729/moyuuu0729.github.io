@@ -141,15 +141,17 @@
     -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   }
   .auth-sub { text-align: center; font-size: 12px; color: var(--text-muted); margin-top: -8px; }
-  .auth-tabs {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  .auth-tabs, .sub-tabs {
+    display: flex; gap: 5px;
     background: rgba(0,0,0,0.35); padding: 4px; border-radius: 12px;
+    overflow-x: auto; scrollbar-width: none;
   }
-  .auth-tab {
-    padding: 8px; border-radius: 9px; font-size: 13px; font-weight: 700;
-    background: transparent; color: var(--text-muted);
+  .sub-tabs::-webkit-scrollbar { display: none; }
+  .auth-tab, .sub-tab {
+    flex: 1 0 auto; padding: 7px 10px; border-radius: 9px; font-size: 12px; font-weight: 700;
+    background: transparent; color: var(--text-muted); white-space: nowrap;
   }
-  .auth-tab.active {
+  .auth-tab.active, .sub-tab.active {
     background: linear-gradient(135deg, #f59e0b, #d97706); color: #111;
   }
   .auth-error {
@@ -293,12 +295,8 @@
     border: 1.5px solid rgba(245, 197, 66, 0.24); pointer-events: none;
   }
 
-  #seatsLayer {
-    position: absolute; inset: 0; pointer-events: none; z-index: 15;
-  }
-  #betsLayer {
-    position: absolute; inset: 0; pointer-events: none; z-index: 22;
-  }
+  #seatsLayer { position: absolute; inset: 0; pointer-events: none; z-index: 15; }
+  #betsLayer { position: absolute; inset: 0; pointer-events: none; z-index: 22; }
 
   .table-center {
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -359,10 +357,7 @@
   .timer-svg { position: absolute; inset: -4px; width: 34px; height: 34px; transform: rotate(-90deg); pointer-events: none; }
   .timer-svg circle { fill: none; stroke-width: 3; stroke-linecap: round; }
 
-  .seat-meta-row {
-    display: flex; align-items: center; justify-content: center; gap: 3px;
-    width: 100%; min-width: 0;
-  }
+  .seat-meta-row { display: flex; align-items: center; justify-content: center; gap: 3px; width: 100%; min-width: 0; }
   .seat-name { font-size: 10px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .seat-chips { font-size: 11px; color: #fde68a; font-weight: 800; line-height: 1.1; }
   .seat-action-tag {
@@ -399,7 +394,7 @@
   }
   @keyframes popFade { 0% { opacity:0; transform:translate(-50%, 6px) scale(0.9);} 10% {opacity:1; transform:translate(-50%, 0) scale(1);} 85% {opacity:1;} 100% {opacity:0; transform:translate(-50%, -8px);} }
 
-  /* ==================== 撲克牌樣式（固定 5:7 比例絕不變形） ==================== */
+  /* ==================== 撲克牌樣式（固定比例 + VIP 專屬樣式） ==================== */
   .card {
     width: 42px; height: 59px; flex-shrink: 0; border-radius: 6px; position: relative;
     background: #fff; color: #111; font-weight: 800; box-shadow: 0 3px 10px rgba(0,0,0,0.5);
@@ -419,23 +414,137 @@
   .seat:not(.is-human) .card .rank { font-size: 9px; }
   .seat:not(.is-human) .card .suit { font-size: 11px; }
 
+  /* 牌面樣式（含預覽容器作用域支援） */
   .card.suit-h, .card.suit-d { color: #dc2626; }
   .card.suit-s, .card.suit-c { color: #111827; }
-  body.face-4color .card.suit-d { color: #2563eb; }
-  body.face-4color .card.suit-c { color: #15803d; }
-  body.face-dark .card:not(.back) { background: #1e293b; border: 1px solid #475569; }
-  body.face-dark .card.suit-s, body.face-dark .card.suit-c { color: #f8fafc; }
-  body.face-dark .card.suit-h, body.face-dark .card.suit-d { color: #fb7185; }
 
+  .face-4color .card.suit-d { color: #2563eb; }
+  .face-4color .card.suit-c { color: #15803d; }
+
+  .face-dark .card:not(.back) { background: #1e293b; border: 1px solid #475569; }
+  .face-dark .card.suit-s, .face-dark .card.suit-c { color: #f8fafc; }
+  .face-dark .card.suit-h, .face-dark .card.suit-d { color: #fb7185; }
+
+  /* VIP 專屬牌面 */
+  .face-vip-gold .card:not(.back) {
+    background: linear-gradient(160deg, #fffbeb 0%, #fef3c7 100%);
+    border: 2px solid #f59e0b; box-shadow: 0 0 10px rgba(245,197,66,0.5);
+  }
+  .face-vip-cyber .card:not(.back) {
+    background: linear-gradient(160deg, #090d16 0%, #1e1b4b 100%);
+    border: 1.5px solid #22d3ee; box-shadow: 0 0 12px rgba(34,211,238,0.55);
+  }
+  .face-vip-cyber .card.suit-s, .face-vip-cyber .card.suit-c { color: #22d3ee; text-shadow: 0 0 6px #22d3ee; }
+  .face-vip-cyber .card.suit-h, .face-vip-cyber .card.suit-d { color: #f472b6; text-shadow: 0 0 6px #ec4899; }
+
+  .face-vip-emperor .card:not(.back) {
+    background: linear-gradient(135deg, #18181b 0%, #3b0764 50%, #18181b 100%);
+    border: 2px solid #fde047; box-shadow: 0 0 14px rgba(250,204,21,0.75);
+  }
+  .face-vip-emperor .card.suit-s, .face-vip-emperor .card.suit-c { color: #fde047; text-shadow: 0 0 6px #f59e0b; }
+  .face-vip-emperor .card.suit-h, .face-vip-emperor .card.suit-d { color: #fb7185; text-shadow: 0 0 6px #f43f5e; }
+
+  /* 牌背樣式（含 VIP 專屬牌背） */
   .card.back {
     background: repeating-linear-gradient(45deg, #991b1b, #991b1b 5px, #7f1d1d 5px, #7f1d1d 10px);
     border: 2px solid #fca5a5;
   }
-  body.back-blue .card.back { background: repeating-linear-gradient(45deg, #1d4ed8, #1d4ed8 5px, #1e3a8a 5px, #1e3a8a 10px); border-color: #93c5fd; }
-  body.back-gold .card.back { background: repeating-linear-gradient(135deg, #18181b, #18181b 6px, #27272a 6px, #27272a 12px); border-color: #f5c542; }
-  body.back-emerald .card.back { background: repeating-linear-gradient(45deg, #065f46, #065f46 5px, #064e3b 5px, #064e3b 10px); border-color: #6ee7b7; }
+  .back-blue .card.back { background: repeating-linear-gradient(45deg, #1d4ed8, #1d4ed8 5px, #1e3a8a 5px, #1e3a8a 10px); border-color: #93c5fd; }
+  .back-gold .card.back { background: repeating-linear-gradient(135deg, #18181b, #18181b 6px, #27272a 6px, #27272a 12px); border-color: #f5c542; }
+  .back-emerald .card.back { background: repeating-linear-gradient(45deg, #065f46, #065f46 5px, #064e3b 5px, #064e3b 10px); border-color: #6ee7b7; }
+  .back-vip-purple .card.back {
+    background: radial-gradient(circle at 50% 50%, #a855f7 0%, #581c87 60%, #1e1b4b 100%);
+    border: 2px solid #f0abfc; box-shadow: 0 0 10px rgba(192,132,252,0.7);
+  }
+  .back-vip-phoenix .card.back {
+    background: linear-gradient(135deg, #f97316 0%, #dc2626 50%, #7f1d1d 100%);
+    border: 2px solid #fde047; box-shadow: 0 0 12px rgba(249,115,22,0.8);
+  }
+  .back-vip-obsidian .card.back {
+    background: repeating-linear-gradient(135deg, #09090b, #09090b 6px, #27272a 6px, #27272a 12px);
+    border: 2px solid #facc15; box-shadow: 0 0 14px rgba(250,204,21,0.85);
+  }
+  .back-vip-rainbow .card.back {
+    background: linear-gradient(135deg, #f59e0b, #ec4899, #8b5cf6, #06b6d4);
+    border: 2px solid #fef9c3; box-shadow: 0 0 16px rgba(236,72,153,0.85);
+  }
 
-  /* ==================== 高清晰面額實體籌碼（正圓不變形） ==================== */
+  /* 預覽區 */
+  .card-preview-box {
+    background: radial-gradient(ellipse at center, var(--felt-center) 0%, var(--felt-edge) 100%);
+    border: 2px solid var(--rail-border); border-radius: 12px;
+    padding: 12px 10px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .card-preview-row { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: nowrap; }
+  .card-preview-row .card { animation: none; }
+
+  /* ==================== 刮刮樂刮開動畫 & 小遊戲專屬樣式 ==================== */
+  .scratch-stage {
+    position: relative; height: 84px; border-radius: 12px; overflow: hidden;
+    background: linear-gradient(135deg, #1e293b, #0f172a);
+    border: 2px solid rgba(245,197,66,0.5);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .scratch-prize-layer {
+    font-size: 16px; font-weight: 900; color: #fde047; text-align: center; padding: 0 10px;
+    text-shadow: 0 2px 10px rgba(245,197,66,0.5);
+  }
+  .scratch-foil {
+    position: absolute; inset: 0;
+    background: repeating-linear-gradient(135deg, #94a3b8 0px, #cbd5e1 10px, #64748b 20px, #cbd5e1 30px);
+    display: flex; align-items: center; justify-content: center;
+    color: #0f172a; font-weight: 900; font-size: 14px; letter-spacing: 1px;
+    transition: clip-path 0.65s cubic-bezier(.22,.85,.36,1), opacity 0.65s;
+    clip-path: inset(0 0 0 0);
+  }
+  .scratch-foil.scratching {
+    clip-path: inset(0 0 0 100%);
+    opacity: 0;
+  }
+
+  .slot-reels {
+    display: flex; justify-content: center; gap: 10px; padding: 12px;
+    background: rgba(0,0,0,0.45); border-radius: 12px; border: 1.5px solid rgba(245,197,66,0.4);
+  }
+  .slot-reel {
+    width: 64px; height: 64px; border-radius: 10px; background: #1e293b;
+    border: 2px solid #475569; display: flex; align-items: center; justify-content: center;
+    font-size: 32px; box-shadow: inset 0 4px 10px rgba(0,0,0,0.6);
+  }
+  .slot-reel.spin { animation: reelBounce 0.14s linear infinite; }
+  @keyframes reelBounce { 0%,100% { transform: translateY(-2px); } 50% { transform: translateY(3px); } }
+
+  .dice-row { display: flex; justify-content: center; gap: 12px; padding: 10px; }
+  .die-box {
+    width: 52px; height: 52px; border-radius: 10px; background: #f8fafc; color: #0f172a;
+    font-size: 26px; font-weight: 900; display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+  }
+  .die-box.roll { animation: dieShake 0.15s linear infinite; }
+  @keyframes dieShake { 0% { transform: rotate(-12deg); } 50% { transform: rotate(12deg); } 100% { transform: rotate(-12deg); } }
+
+  .wheel-box {
+    position: relative; width: 140px; height: 140px; margin: 4px auto;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .wheel-disc {
+    width: 132px; height: 132px; border-radius: 50%;
+    background: conic-gradient(#ef4444 0 60deg, #3b82f6 60deg 120deg, #10b981 120deg 180deg, #f59e0b 180deg 240deg, #8b5cf6 240deg 300deg, #ec4899 300deg 360deg);
+    border: 4px solid #fde047; box-shadow: 0 0 18px rgba(245,197,66,0.5);
+    transition: transform 1.8s cubic-bezier(.15,.85,.25,1);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .wheel-center {
+    width: 46px; height: 46px; border-radius: 50%; background: #0f172a; color: #fde047;
+    border: 2px solid #fde047; display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 900;
+  }
+  .wheel-pointer {
+    position: absolute; top: -4px; left: 50%; transform: translateX(-50%);
+    font-size: 18px; color: #fde047; z-index: 5; text-shadow: 0 2px 6px #000;
+  }
+
+  /* ==================== 高清晰面額實體籌碼 ==================== */
   .chip-stack-wrap { display: inline-flex; align-items: center; gap: 3px; }
   .table-chip-token {
     width: 22px; height: 22px; aspect-ratio: 1 / 1; border-radius: 50%; position: relative;
@@ -511,10 +620,7 @@
     box-shadow: 0 8px 24px rgba(0,0,0,0.45), 0 0 20px rgba(250,204,21,0.7);
     animation: grabPulse 1.2s ease-in-out infinite;
   }
-  @keyframes grabPulse {
-    0%, 100% { transform: scale(1); }
-    50% { transform: scale(1.08); }
-  }
+  @keyframes grabPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
 
   /* ==================== 底部固定操作列 ==================== */
   .action-dock {
@@ -549,19 +655,10 @@
   }
   .emoji-chip:hover { background: rgba(245,197,66,0.2); }
 
-  /* ==================== 橫屏滿版專屬優化 ==================== */
   @media (orientation: landscape) {
-    #gameView {
-      width: 100dvw !important;
-      height: 100dvh !important;
-      max-width: none !important;
-    }
-    .lobby-body {
-      max-width: none;
-      padding: 10px 16px;
-    }
+    #gameView { width: 100dvw !important; height: 100dvh !important; max-width: none !important; }
+    .lobby-body { max-width: none; padding: 10px 16px; }
   }
-
   @media (orientation: landscape) and (max-height: 540px) {
     .game-topbar { height: 32px; padding: 0 8px; }
     .icon-btn { padding: 3px 7px; font-size: 11px; }
@@ -597,6 +694,7 @@
     border: 1px solid rgba(255,255,255,0.16); color: #fff; font-size: 14px; width: 100%;
   }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
   .list-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 9px 10px; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
@@ -639,7 +737,6 @@
 
     <div id="authError" class="auth-error hidden"></div>
 
-    <!-- 登入表單 -->
     <div id="loginForm" style="display:flex;flex-direction:column;gap:10px;">
       <div class="form-group">
         <label>會員帳號</label>
@@ -652,7 +749,6 @@
       <button class="btn-primary" id="btnDoLogin" onclick="handleLogin()">🔑 立即登入</button>
     </div>
 
-    <!-- 註冊表單 -->
     <div id="registerForm" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
       <div class="form-group">
         <label>設定帳號（3～16 位英數字）</label>
@@ -700,7 +796,7 @@
       <div class="pill">🏦 $<span id="uiBank">0</span></div>
       <button class="vip-badge vip-lv-0" id="uiVipPill" onclick="openShopModal()" title="點擊查看 VIP 0~10 條件、稱號與商店">VIP 0</button>
       <button class="icon-btn" id="btnFsLobby" onclick="toggleFullscreen()">⛶ 全螢幕</button>
-      <button class="icon-btn" onclick="openModal('settingsModal')">⚙ 設定</button>
+      <button class="icon-btn" onclick="openSettingsModal()">⚙ 設定</button>
       <button class="icon-btn" onclick="openAdminGate()">🛡️ 後台</button>
       <button class="icon-btn" style="border-color:rgba(239,68,68,0.4);color:#fca5a5;" onclick="logoutMember()">🚪 登出</button>
     </div>
@@ -724,7 +820,7 @@
       </div>
 
       <div class="form-group">
-        <label>快速加入（選擇座位人數｜最低門檻 $200）</label>
+        <label>快速加入（帶入全部籌碼｜最低門檻 $200）</label>
         <div class="join-row">
           <select id="quickSeats">
             <option value="2">2 人單挑桌</option>
@@ -736,10 +832,10 @@
         </div>
       </div>
 
-      <button class="btn-gold" style="width:100%;" onclick="openModal('createRoomModal')">➕ 自訂創建房間（盲注 / 最低籌碼 / 私人房）</button>
+      <button class="btn-gold" style="width:100%;" onclick="openCreateRoomModal()">➕ 自訂創建房間（盲注 / 最低籌碼 / 私人房）</button>
 
       <div class="form-group">
-        <label>加入 6 碼房間（最低門檻 $200）</label>
+        <label>加入 6 碼房間（帶入全部籌碼｜最低門檻 $200）</label>
         <div class="join-row">
           <input id="joinCodeInput" maxlength="6" placeholder="輸入房號 (例: A1B2C3)" style="text-transform:uppercase;" />
           <button class="btn-primary" onclick="joinByCode()">加入房間</button>
@@ -754,9 +850,9 @@
       <button class="btn-gold" style="width:100%;" onclick="openModal('tournamentModal')">🏆 參加 Sit &amp; Go 錦標賽（自動升盲 / 獎盃）</button>
       <div class="nav-grid">
         <button class="nav-tile" onclick="openBankModal()"><span class="emoji">🏦</span>私人銀行<small style="color:#34d399" id="uiRateLabel">1%/時</small></button>
-        <button class="nav-tile" onclick="openMinigameModal()"><span class="emoji">🎰</span>賺錢小遊戲<small style="color:#fde68a">搏大獎</small></button>
+        <button class="nav-tile" onclick="openMinigameModal()"><span class="emoji">🎰</span>娛樂小遊戲<small style="color:#fde68a">5 款搏大獎</small></button>
         <button class="nav-tile" onclick="openShopModal()"><span class="emoji">👑</span>VIP/稱號商店<small style="color:#c084fc">最高VIP 10</small></button>
-        <button class="nav-tile" onclick="openTasksModal()"><span class="emoji">📋</span>每日任務</button>
+        <button class="nav-tile" onclick="openTasksModal('daily')"><span class="emoji">📋</span>任務中心<small style="color:#93c5fd">日/週/月/一般</small></button>
         <button class="nav-tile" onclick="openStatsModal()"><span class="emoji">📊</span>個人戰績</button>
         <button class="nav-tile" onclick="openLeaderboardModal()"><span class="emoji">🏅</span>財富排行</button>
       </div>
@@ -778,7 +874,7 @@
       <button class="icon-btn" onclick="toggleOrientationMode()" title="切換橫屏/豎屏">🔄 橫/豎屏</button>
       <button class="icon-btn" id="btnFsGame" onclick="toggleFullscreen()">⛶ 全螢幕</button>
       <button class="icon-btn" onclick="openModal('chatLogModal')">💬</button>
-      <button class="icon-btn" onclick="openModal('settingsModal')">⚙</button>
+      <button class="icon-btn" onclick="openSettingsModal()">⚙</button>
     </div>
   </div>
 
@@ -834,7 +930,7 @@
   </div>
 </div>
 
-<!-- ==================== 各類功能彈窗 ==================== -->
+<!-- ==================== 創建房間彈窗 ==================== -->
 <div id="createRoomModal" class="modal-backdrop hidden">
   <div class="modal-box">
     <div class="modal-head"><span>➕ 創建德州撲克房間</span><button class="close-x" onclick="closeModal('createRoomModal')">✕</button></div>
@@ -862,7 +958,10 @@
         </div>
         <div class="form-group">
           <label>我的帶入籌碼</label>
-          <input id="crBuyin" type="number" class="form-input" value="500" min="50" step="50" />
+          <div class="join-row">
+            <input id="crBuyin" type="number" value="500" min="50" step="50" />
+            <button class="btn-secondary" style="padding:6px 9px;font-size:12px;" onclick="fillAllChipsBuyin()">全部</button>
+          </div>
         </div>
       </div>
       <div class="form-group">
@@ -877,6 +976,7 @@
   </div>
 </div>
 
+<!-- ==================== 錦標賽 & 銀行彈窗 ==================== -->
 <div id="tournamentModal" class="modal-backdrop hidden">
   <div class="modal-box">
     <div class="modal-head"><span>🏆 Sit &amp; Go 錦標賽</span><button class="close-x" onclick="closeModal('tournamentModal')">✕</button></div>
@@ -914,32 +1014,91 @@
   </div>
 </div>
 
+<!-- ==================== 5 款娛樂小遊戲彈窗 ==================== -->
 <div id="minigameModal" class="modal-backdrop hidden">
   <div class="modal-box">
-    <div class="modal-head"><span>🎰 賺籌碼小遊戲</span><button class="close-x" onclick="closeModal('minigameModal')">✕</button></div>
+    <div class="modal-head"><span>🎰 娛樂城賺籌碼小遊戲</span><button class="close-x" onclick="closeModal('minigameModal')">✕</button></div>
     <div class="modal-body">
-      <div class="card-box" style="padding:12px;">
-        <h3><span>🎫 幸運刮刮樂</span><span style="font-size:12px;color:#fde68a;">$50 / 次｜冷卻 2 分鐘</span></h3>
-        <div id="scratchResult" style="text-align:center;font-size:15px;font-weight:800;padding:10px;background:rgba(0,0,0,0.3);border-radius:10px;">投入 $50 刮開最高 $1,000 大獎！</div>
-        <button class="btn-gold" id="btnScratch" onclick="playScratch()">✨ 花費 $50 刮開</button>
+      <div class="sub-tabs">
+        <button class="sub-tab active" id="mgTab-scratch" onclick="switchMinigameTab('scratch')">🎫 刮刮樂</button>
+        <button class="sub-tab" id="mgTab-guess" onclick="switchMinigameTab('guess')">🔢 猜數字</button>
+        <button class="sub-tab" id="mgTab-slot" onclick="switchMinigameTab('slot')">🎰 拉霸機</button>
+        <button class="sub-tab" id="mgTab-dice" onclick="switchMinigameTab('dice')">🎲 骰寶</button>
+        <button class="sub-tab" id="mgTab-wheel" onclick="switchMinigameTab('wheel')">🎡 大轉盤</button>
       </div>
-      <div class="card-box" style="padding:12px;">
-        <h3><span>🃏 Hi-Lo 連勝比大小</span><span style="font-size:12px;color:#fde68a;">$30 / 輪</span></h3>
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <div>目前牌面：<b id="hiloCard" style="font-size:20px;color:#fde68a;">--</b></div>
-          <div>連勝獎金：<b style="color:#34d399">$<span id="hiloPrize">0</span></b></div>
+
+      <!-- 1. 幸運刮刮樂 ($200 / 2分鐘 / 刮開動畫) -->
+      <div id="mgPane-scratch" class="card-box" style="padding:12px;">
+        <h3><span>🎫 幸運刮刮樂</span><span style="font-size:12px;color:#fde68a;">$200 / 次｜冷卻 2 分鐘</span></h3>
+        <div class="scratch-stage">
+          <div class="scratch-prize-layer" id="scratchResult">投入 $200 刮開最高 $3,000 大獎！</div>
+          <div class="scratch-foil" id="scratchFoil">✨ 點擊下方按鈕刮開銀膜 ✨</div>
         </div>
-        <div id="hiloStatusText" style="font-size:12px;color:#94a3b8;">點擊「更大」或「更小」投入 $30 開始本輪挑戰</div>
-        <div class="grid-2">
-          <button class="btn-primary" onclick="guessHiLo('hi')">⬆ 更大</button>
-          <button class="btn-danger" onclick="guessHiLo('lo')">⬇ 更小</button>
+        <button class="btn-gold" id="btnScratch" onclick="playScratch()">✨ 花費 $200 刮開</button>
+      </div>
+
+      <!-- 2. 終極猜數字 ($100 / 6次機會 / 最高 $600) -->
+      <div id="mgPane-guess" class="card-box hidden" style="padding:12px;">
+        <h3><span>🔢 終極猜數字 (1～100)</span><span style="font-size:12px;color:#fde68a;">$100 / 局｜最高贏 $600</span></h3>
+        <div id="guessStatus" style="text-align:center;padding:10px;background:rgba(0,0,0,0.35);border-radius:10px;font-weight:700;color:#fde68a;">
+          點擊「開始新局」投入 $100，6 次內猜中即獲獎！
         </div>
-        <button class="btn-secondary" onclick="cashoutHiLo()">💰 見好就收領獎金</button>
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;">
+          <span>目前範圍：<b id="guessRange" style="color:#fff;">1 ～ 100</b></span>
+          <span>剩餘次數：<b id="guessTries" style="color:#34d399;">0</b></span>
+        </div>
+        <div class="join-row">
+          <input id="guessInput" type="number" min="1" max="100" placeholder="輸入 1～100" onkeydown="if(event.key==='Enter')submitGuess()" />
+          <button class="btn-primary" id="btnSubmitGuess" onclick="submitGuess()" disabled>猜測</button>
+        </div>
+        <button class="btn-gold" id="btnStartGuess" onclick="startGuessGame()">🚀 花費 $100 開始猜數字</button>
+      </div>
+
+      <!-- 3. 皇家拉霸機 ($50 / 次) -->
+      <div id="mgPane-slot" class="card-box hidden" style="padding:12px;">
+        <h3><span>🎰 皇家拉霸機</span><span style="font-size:12px;color:#fde68a;">$50 / 次｜三連線最高 $1,000</span></h3>
+        <div class="slot-reels">
+          <div class="slot-reel" id="reel0">🍒</div>
+          <div class="slot-reel" id="reel1">🍋</div>
+          <div class="slot-reel" id="reel2">7️⃣</div>
+        </div>
+        <div id="slotResult" style="text-align:center;font-size:13px;font-weight:700;color:#94a3b8;">三個相同中大獎，兩個相同退 $60！</div>
+        <button class="btn-gold" id="btnSpinSlot" onclick="playSlot()">🎰 花費 $50 拉霸</button>
+      </div>
+
+      <!-- 4. 幸運骰寶 ($50 / 次) -->
+      <div id="mgPane-dice" class="card-box hidden" style="padding:12px;">
+        <h3><span>🎲 幸運骰寶比大小</span><span style="font-size:12px;color:#fde68a;">$50 / 次</span></h3>
+        <div class="dice-row">
+          <div class="die-box" id="die0">⚀</div>
+          <div class="die-box" id="die1">⚂</div>
+          <div class="die-box" id="die2">⚄</div>
+        </div>
+        <div id="diceResult" style="text-align:center;font-size:13px;font-weight:700;color:#94a3b8;">選擇下注項目：小(4-10) / 大(11-17) 賠 2 倍，豹子賠 15 倍！</div>
+        <div class="grid-3">
+          <button class="btn-primary" onclick="playDice('small')">押小 (2x)</button>
+          <button class="btn-danger" onclick="playDice('big')">押大 (2x)</button>
+          <button class="btn-gold" onclick="playDice('triple')">豹子 (15x)</button>
+        </div>
+      </div>
+
+      <!-- 5. 幸運大轉盤 ($150 / 次) -->
+      <div id="mgPane-wheel" class="card-box hidden" style="padding:12px;">
+        <h3><span>🎡 幸運大轉盤</span><span style="font-size:12px;color:#fde68a;">$150 / 次｜最高 5 倍</span></h3>
+        <div class="wheel-box">
+          <div class="wheel-pointer">▼</div>
+          <div class="wheel-disc" id="wheelDisc">
+            <div class="wheel-center" id="wheelCenterText">GO</div>
+          </div>
+        </div>
+        <div id="wheelResult" style="text-align:center;font-size:13px;font-weight:700;color:#94a3b8;">獎項倍率：0x / 0.5x / 1x / 2x / 3x / 5x</div>
+        <button class="btn-gold" id="btnSpinWheel" onclick="playWheel()">🎡 花費 $150 轉動轉盤</button>
       </div>
     </div>
   </div>
 </div>
 
+<!-- ==================== 商店 / 任務 / 戰績 / 排行榜 / 圖鑑 / 聊天 ==================== -->
 <div id="shopModal" class="modal-backdrop hidden">
   <div class="modal-box">
     <div class="modal-head"><span>👑 VIP 等級、稱號頭銜 &amp; 主題商店</span><button class="close-x" onclick="closeModal('shopModal')">✕</button></div>
@@ -949,8 +1108,16 @@
 
 <div id="tasksModal" class="modal-backdrop hidden">
   <div class="modal-box">
-    <div class="modal-head"><span>📋 每日任務</span><button class="close-x" onclick="closeModal('tasksModal')">✕</button></div>
-    <div class="modal-body" id="tasksBody"></div>
+    <div class="modal-head"><span>📋 任務中心</span><button class="close-x" onclick="closeModal('tasksModal')">✕</button></div>
+    <div class="modal-body">
+      <div class="sub-tabs">
+        <button class="sub-tab active" id="tkTab-daily" onclick="openTasksModal('daily')">每日任務</button>
+        <button class="sub-tab" id="tkTab-weekly" onclick="openTasksModal('weekly')">每週任務</button>
+        <button class="sub-tab" id="tkTab-monthly" onclick="openTasksModal('monthly')">每月任務</button>
+        <button class="sub-tab" id="tkTab-general" onclick="openTasksModal('general')">一般任務(一次性)</button>
+      </div>
+      <div id="tasksBody" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
   </div>
 </div>
 
@@ -994,43 +1161,76 @@
   </div>
 </div>
 
+<!-- ==================== 進階設定彈窗（含即時牌背/牌面預覽 + VIP 專屬樣式） ==================== -->
 <div id="settingsModal" class="modal-backdrop hidden">
   <div class="modal-box">
-    <div class="modal-head"><span>⚙ 音效與撲克牌樣式設定</span><button class="close-x" onclick="closeModal('settingsModal')">✕</button></div>
+    <div class="modal-head"><span>⚙ 音效、牌面預覽與遊戲設定</span><button class="close-x" onclick="closeModal('settingsModal')">✕</button></div>
     <div class="modal-body">
-      <div class="form-group">
-        <label>音效風格</label>
-        <select id="setSoundStyle" class="form-input" onchange="applySettings()">
-          <option value="casino">經典賭場 (陶瓷籌碼 + 清脆發牌)</option>
-          <option value="wood">清脆木桌</option>
-          <option value="cyber">賽博電子</option>
-          <option value="mute">靜音</option>
-        </select>
+      <!-- 即時預覽區 -->
+      <div class="card-preview-box">
+        <div style="font-size:11px;color:#fde68a;font-weight:700;">🃏 牌背與牌面即時預覽</div>
+        <div class="card-preview-row" id="cardPreviewRow">
+          <div class="card back"></div>
+          <div class="card suit-s"><div class="rank">A</div><div class="suit">♠</div></div>
+          <div class="card suit-h"><div class="rank">K</div><div class="suit">♥</div></div>
+          <div class="card suit-d"><div class="rank">Q</div><div class="suit">♦</div></div>
+          <div class="card suit-c"><div class="rank">J</div><div class="suit">♣</div></div>
+        </div>
+        <div id="previewLockNote" style="font-size:11px;color:#fca5a5;min-height:15px;"></div>
       </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label>牌背樣式（含 VIP 專屬）</label>
+          <select id="setCardBack" class="form-input" onchange="applySettings()"></select>
+        </div>
+        <div class="form-group">
+          <label>牌面樣式（含 VIP 專屬）</label>
+          <select id="setCardFace" class="form-input" onchange="applySettings()"></select>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label>音效風格</label>
+          <select id="setSoundStyle" class="form-input" onchange="applySettings()">
+            <option value="casino">經典賭場</option>
+            <option value="wood">清脆木桌</option>
+            <option value="cyber">賽博電子</option>
+            <option value="mute">靜音</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>牌局動畫速度</label>
+          <select id="setAnimSpeed" class="form-input" onchange="applySettings()">
+            <option value="normal">標準節奏</option>
+            <option value="fast">極速模式</option>
+          </select>
+        </div>
+      </div>
+
       <div class="form-group">
         <label>音量大小 (<span id="volLabel">70</span>%)</label>
         <input id="setVolume" type="range" min="0" max="100" value="70" oninput="applySettings()" />
       </div>
-      <div class="grid-2">
-        <div class="form-group">
-          <label>牌背樣式</label>
-          <select id="setCardBack" class="form-input" onchange="applySettings()">
-            <option value="back-red">經典緋紅</option><option value="back-blue">皇家深藍</option>
-            <option value="back-gold">黑曜尊金</option><option value="back-emerald">祖母綠格紋</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>牌面樣式</label>
-          <select id="setCardFace" class="form-input" onchange="applySettings()">
-            <option value="face-classic">經典雙色</option><option value="face-4color">職業四色牌</option>
-            <option value="face-dark">暗黑奢華</option>
-          </select>
-        </div>
+
+      <div class="list-row">
+        <span>📱 手機操作震動回饋</span>
+        <input type="checkbox" id="setVibrate" onchange="applySettings()" />
+      </div>
+      <div class="list-row">
+        <span>⏩ 結算後 3 秒自動開始下一局</span>
+        <input type="checkbox" id="setAutoNext" onchange="applySettings()" />
+      </div>
+      <div class="list-row">
+        <span>📊 預設開啟勝率 HUD 顯示</span>
+        <input type="checkbox" id="setHudDefault" onchange="applySettings()" />
       </div>
     </div>
   </div>
 </div>
 
+<!-- ==================== 管理員後台彈窗 ==================== -->
 <div id="adminModal" class="modal-backdrop hidden">
   <div class="modal-box">
     <div class="modal-head"><span>🛡️ 管理員後台控制台</span><button class="close-x" onclick="closeModal('adminModal')">✕</button></div>
@@ -1070,7 +1270,7 @@
 
 <script>
 /* ============================================================================
-   1. 全域設定、會員系統、VIP 0~10 等級表、稱號頭銜系統與儲存引擎
+   1. 全域設定、會員系統、VIP 0~10、稱號頭銜、牌背/牌面 VIP 樣式與四大任務引擎
    ============================================================================ */
 const SITE_CFG = window.POKER_SITE_CONFIG || { defaults: { startingChips: 1000, bankHourlyRate: 0.01, turnSeconds: 20, minigameMultiplier: 1, announcement: "歡迎來到皇家德州撲克！" }, defaultAdminPassword: "admin888", firebaseConfig: {} };
 if (SITE_CFG.siteTitle) document.title = SITE_CFG.siteTitle;
@@ -1084,8 +1284,8 @@ let fbApp = null, fbDb = null, fbAuth = null, fbUid = null, isCloudMode = false;
 let activeGrabPacket = null;
 let lastGrabbedPacketId = 0;
 let grabTimerHandle = null;
+let autoNextHandle = null;
 
-/* VIP 0 ~ VIP 10（總資產門檻 ×100、條件 B 改為勝利局數從 50 勝開始） */
 const VIP_TIERS = [
   { lv: 0,  assets: 0,         wins: 0,     bonus: 0.0, title: "新手會員", icon: "" },
   { lv: 1,  assets: 150000,    wins: 50,    bonus: 0.1, title: "青銅貴賓", icon: "" },
@@ -1100,7 +1300,26 @@ const VIP_TIERS = [
   { lv: 10, assets: 500000000, wins: 10000, bonus: 1.5, title: "至尊賭神", icon: "👑" }
 ];
 
-/* 稱號頭銜清單 */
+const CARD_BACKS = [
+  { id: "back-red",         name: "經典緋紅",         reqVip: 0 },
+  { id: "back-blue",        name: "皇家深藍",         reqVip: 0 },
+  { id: "back-gold",        name: "黑曜尊金",         reqVip: 0 },
+  { id: "back-emerald",     name: "祖母綠格紋",       reqVip: 0 },
+  { id: "back-vip-purple",  name: "👑 VIP 3 紫晶龍紋", reqVip: 3 },
+  { id: "back-vip-phoenix", name: "👑 VIP 6 烈焰鳳凰", reqVip: 6 },
+  { id: "back-vip-obsidian",name: "👑 VIP 8 黑金帝王", reqVip: 8 },
+  { id: "back-vip-rainbow", name: "👑 VIP 10 七彩至尊",reqVip: 10 }
+];
+
+const CARD_FACES = [
+  { id: "face-classic",     name: "經典雙色",          reqVip: 0 },
+  { id: "face-4color",      name: "職業四色牌",        reqVip: 0 },
+  { id: "face-dark",        name: "暗黑奢華",          reqVip: 0 },
+  { id: "face-vip-gold",    name: "👑 VIP 3 尊爵金邊",  reqVip: 3 },
+  { id: "face-vip-cyber",   name: "👑 VIP 6 賽博霓虹",  reqVip: 6 },
+  { id: "face-vip-emperor", name: "👑 VIP 10 帝王幻彩", reqVip: 10 }
+];
+
 const TITLES_CATALOG = [
   { id: "",          name: "不配戴稱號",   cls: "title-common", price: 0,     reqVip: 0,  reqWins: 0,   desc: "隱藏稱號頭銜" },
   { id: "novice",    name: "牌桌新星",     cls: "title-common", price: 0,     reqVip: 0,  reqWins: 0,   desc: "新會員免費贈送" },
@@ -1156,6 +1375,65 @@ let currentAccount = null;
 let player = null;
 let lastKnownVip = 0;
 let forcedLayoutMode = "auto";
+let currentTaskTab = "daily";
+
+function getPeriodKeys() {
+  const d = new Date();
+  const day = d.toISOString().slice(0, 10);
+  const month = day.slice(0, 7);
+  const jan1 = new Date(d.getFullYear(), 0, 1);
+  const weekNum = Math.ceil((((d - jan1) / 86400000) + jan1.getDay() + 1) / 7);
+  const week = `${d.getFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+  return { day, week, month };
+}
+
+function defaultDailyTasks() {
+  return [
+    { id: "d_play", type: "play", title: "今日完成 3 局德州撲克", target: 3, cur: 0, reward: 200, claimed: false },
+    { id: "d_win",  type: "win",  title: "今日贏得 2 局勝利", target: 2, cur: 0, reward: 400, claimed: false },
+    { id: "d_mini", type: "mini", title: "今日遊玩 2 次娛樂小遊戲", target: 2, cur: 0, reward: 250, claimed: false },
+    { id: "d_bank", type: "bank", title: "今日使用私人銀行存錢 1 次", target: 1, cur: 0, reward: 150, claimed: false }
+  ];
+}
+function defaultWeeklyTasks() {
+  return [
+    { id: "w_play", type: "play", title: "本週累積完成 20 局撲克", target: 20, cur: 0, reward: 1500, claimed: false },
+    { id: "w_win",  type: "win",  title: "本週累積贏得 10 局勝利", target: 10, cur: 0, reward: 2500, claimed: false },
+    { id: "w_mini", type: "mini", title: "本週遊玩 10 次小遊戲", target: 10, cur: 0, reward: 1200, claimed: false }
+  ];
+}
+function defaultMonthlyTasks() {
+  return [
+    { id: "m_play", type: "play", title: "本月累積完成 80 局撲克", target: 80, cur: 0, reward: 8000, claimed: false },
+    { id: "m_win",  type: "win",  title: "本月累積贏得 40 局勝利", target: 40, cur: 0, reward: 15000, claimed: false },
+    { id: "m_mini", type: "mini", title: "本月遊玩 30 次小遊戲", target: 30, cur: 0, reward: 6000, claimed: false }
+  ];
+}
+function defaultGeneralTasks() {
+  return [
+    { id: "g_first", type: "win",  title: "【新手】贏得生涯第 1 場勝利", target: 1, cur: 0, reward: 500, claimed: false },
+    { id: "g_bank",  type: "bank", title: "【理財】首次在私人銀行存款", target: 1, cur: 0, reward: 500, claimed: false },
+    { id: "g_win50", type: "win",  title: "【常勝】生涯累積贏得 50 場勝利", target: 50, cur: 0, reward: 10000, claimed: false },
+    { id: "g_play100",type:"play", title: "【老手】生涯累積完成 100 局撲克", target: 100, cur: 0, reward: 12000, claimed: false }
+  ];
+}
+
+function ensureMemberTasks(profile) {
+  const { day, week, month } = getPeriodKeys();
+  if (!profile.taskPeriods) profile.taskPeriods = {};
+  if (profile.taskPeriods.day !== day || !Array.isArray(profile.tasksDaily)) {
+    profile.taskPeriods.day = day; profile.tasksDaily = defaultDailyTasks();
+  }
+  if (profile.taskPeriods.week !== week || !Array.isArray(profile.tasksWeekly)) {
+    profile.taskPeriods.week = week; profile.tasksWeekly = defaultWeeklyTasks();
+  }
+  if (profile.taskPeriods.month !== month || !Array.isArray(profile.tasksMonthly)) {
+    profile.taskPeriods.month = month; profile.tasksMonthly = defaultMonthlyTasks();
+  }
+  if (!Array.isArray(profile.tasksGeneral)) {
+    profile.tasksGeneral = defaultGeneralTasks();
+  }
+}
 
 function renderVipBadgeHTML(lv, sm = false) {
   const safeLv = Math.max(0, Math.min(10, lv || 0));
@@ -1163,14 +1441,12 @@ function renderVipBadgeHTML(lv, sm = false) {
   const prefix = tier.icon ? tier.icon + " " : "";
   return `<span class="vip-badge vip-lv-${safeLv} ${sm ? "sm" : ""}">${prefix}VIP ${safeLv}</span>`;
 }
-
 function renderTitleTagHTML(titleId, sm = false) {
   if (!titleId) return "";
   const t = TITLES_CATALOG.find(x => x.id === titleId);
   if (!t || !t.id) return "";
   return `<span class="title-tag ${t.cls} ${sm ? "sm" : ""}">${t.name}</span>`;
 }
-
 function isTitleUnlocked(t) {
   if (!player) return false;
   if (t.id === "" || t.id === "novice") return true;
@@ -1180,18 +1456,18 @@ function isTitleUnlocked(t) {
   return false;
 }
 
+function doVibrate(ms = 25) {
+  if (player && player.settings && player.settings.vibrate && navigator.vibrate) {
+    try { navigator.vibrate(ms); } catch (e) {}
+  }
+}
+
 function withTimeout(promise, ms = 6000) {
-  return Promise.race([
-    promise,
-    new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))
-  ]);
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
 }
 
 function loadSysSettings() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SYS_KEY) || "null");
-    if (raw) return raw;
-  } catch (e) {}
+  try { const raw = JSON.parse(localStorage.getItem(SYS_KEY) || "null"); if (raw) return raw; } catch (e) {}
   return {
     adminPassword: SITE_CFG.defaultAdminPassword || "admin888",
     startingChips: SITE_CFG.defaults.startingChips || 1000,
@@ -1207,45 +1483,23 @@ function saveSysSettings() {
   document.getElementById("uiRateLabel").textContent = (sysSettings.bankHourlyRate * 100).toFixed(1) + "%/時";
 }
 
-function defaultTasks() {
-  return [
-    { id: "play3", title: "完成 3 局德州撲克", target: 3, cur: 0, reward: 150, claimed: false },
-    { id: "win2",  title: "贏得 2 局勝利", target: 2, cur: 0, reward: 300, claimed: false },
-    { id: "bank1", title: "使用私人銀行存錢 1 次", target: 1, cur: 0, reward: 100, claimed: false }
-  ];
-}
-
 function createNewMemberProfile(username, password, nickname) {
-  const today = new Date().toISOString().slice(0, 10);
+  const { day, week, month } = getPeriodKeys();
   return {
-    account: username,
-    password: password,
-    id: "M_" + username,
-    name: nickname || username,
-    wallet: sysSettings.startingChips,
-    bank: 0,
-    bankLastTs: Date.now(),
-    trophies: 0,
-    theme: "theme-emerald",
-    frame: "",
-    title: "novice",
-    ownedThemes: ["theme-emerald"],
-    ownedFrames: [""],
-    ownedTitles: ["", "novice"],
-    settings: { sound: "casino", volume: 70, back: "back-red", face: "face-classic", hud: false },
+    account: username, password, id: "M_" + username, name: nickname || username,
+    wallet: sysSettings.startingChips, bank: 0, bankLastTs: Date.now(), trophies: 0,
+    theme: "theme-emerald", frame: "", title: "novice",
+    ownedThemes: ["theme-emerald"], ownedFrames: [""], ownedTitles: ["", "novice"],
+    settings: { sound: "casino", volume: 70, back: "back-red", face: "face-classic", hud: false, animSpeed: "normal", vibrate: true, autoNext: false },
     stats: { hands: 0, wins: 0, biggestPot: 0, history: [], achievements: {} },
-    taskDate: today,
-    tasks: defaultTasks()
+    taskPeriods: { day, week, month },
+    tasksDaily: defaultDailyTasks(), tasksWeekly: defaultWeeklyTasks(),
+    tasksMonthly: defaultMonthlyTasks(), tasksGeneral: defaultGeneralTasks()
   };
 }
 
-function getLocalMembers() {
-  try { return JSON.parse(localStorage.getItem(MEMBERS_KEY) || "{}"); }
-  catch (e) { return {}; }
-}
-function saveLocalMembers(map) {
-  localStorage.setItem(MEMBERS_KEY, JSON.stringify(map));
-}
+function getLocalMembers() { try { return JSON.parse(localStorage.getItem(MEMBERS_KEY) || "{}"); } catch (e) { return {}; } }
+function saveLocalMembers(map) { localStorage.setItem(MEMBERS_KEY, JSON.stringify(map)); }
 
 function switchAuthTab(tab) {
   const isLogin = tab === "login";
@@ -1275,10 +1529,8 @@ async function handleRegister() {
   if (localMap[acc]) return setAuthError("此會員帳號已存在，請直接登入或換一個帳號");
 
   const profile = createNewMemberProfile(acc, pw, nick || acc);
-
   if (!isCloudMode || !fbDb) {
-    localMap[acc] = profile;
-    saveLocalMembers(localMap);
+    localMap[acc] = profile; saveLocalMembers(localMap);
     enterMemberSession(acc, profile);
     showToast(`🎉 歡迎加入會員 ${profile.name}！已贈送起始籌碼 $${profile.wallet.toLocaleString()}`);
     return;
@@ -1290,14 +1542,12 @@ async function handleRegister() {
     const docRef = fbDb.collection("poker_members").doc(acc);
     const snap = await withTimeout(docRef.get(), 6000);
     if (snap.exists) { setAuthError("此會員帳號已被註冊，請換一個帳號"); return; }
-    localMap[acc] = profile;
-    saveLocalMembers(localMap);
+    localMap[acc] = profile; saveLocalMembers(localMap);
     docRef.set(profile).catch(() => {});
     enterMemberSession(acc, profile);
     showToast(`🎉 歡迎加入會員 ${profile.name}！已贈送起始籌碼 $${profile.wallet.toLocaleString()}`);
   } catch (e) {
-    localMap[acc] = profile;
-    saveLocalMembers(localMap);
+    localMap[acc] = profile; saveLocalMembers(localMap);
     enterMemberSession(acc, profile);
     showToast(`🎉 註冊完成！雲端將在背景自動同步`);
   } finally {
@@ -1318,7 +1568,6 @@ async function handleLogin() {
     syncMemberFromCloud(acc);
     return;
   }
-
   if (!isCloudMode || !fbDb) return setAuthError("查無此會員帳號，請先註冊");
 
   const btn = document.getElementById("btnDoLogin");
@@ -1328,9 +1577,7 @@ async function handleLogin() {
     if (!snap.exists) return setAuthError("查無此會員帳號，請先註冊");
     const profile = snap.data();
     if (profile.password !== pw) return setAuthError("密碼錯誤，請重新輸入");
-
-    localMap[acc] = profile;
-    saveLocalMembers(localMap);
+    localMap[acc] = profile; saveLocalMembers(localMap);
     enterMemberSession(acc, profile);
     showToast(`👋 歡迎回來，${profile.name}！`);
   } catch (e) {
@@ -1345,13 +1592,11 @@ async function syncMemberFromCloud(acc) {
   try {
     const snap = await withTimeout(fbDb.collection("poker_members").doc(acc).get(), 6000);
     if (snap.exists && currentAccount === acc && player) {
-      const cloudData = snap.data();
-      player = { ...player, ...cloudData };
+      player = { ...player, ...snap.data() };
       if (!Array.isArray(player.ownedTitles)) player.ownedTitles = ["", "novice"];
       if (player.title === undefined) player.title = "novice";
-      const localMap = getLocalMembers();
-      localMap[acc] = player;
-      saveLocalMembers(localMap);
+      ensureMemberTasks(player);
+      const localMap = getLocalMembers(); localMap[acc] = player; saveLocalMembers(localMap);
       updateLobbyUI();
     } else if (!snap.exists && currentAccount === acc && player) {
       savePlayer();
@@ -1360,24 +1605,15 @@ async function syncMemberFromCloud(acc) {
 }
 
 function enterMemberSession(acc, profile) {
-  const today = new Date().toISOString().slice(0, 10);
-  if (profile.taskDate !== today) {
-    profile.taskDate = today;
-    profile.tasks = defaultTasks();
-  }
+  ensureMemberTasks(profile);
   if (!Array.isArray(profile.ownedTitles)) profile.ownedTitles = ["", "novice"];
   if (profile.title === undefined) profile.title = "novice";
+  if (!profile.settings) profile.settings = { sound: "casino", volume: 70, back: "back-red", face: "face-classic", hud: false, animSpeed: "normal", vibrate: true, autoNext: false };
 
   currentAccount = acc;
   player = profile;
   lastKnownVip = getVipLevel();
   localStorage.setItem(SESSION_KEY, acc);
-
-  document.getElementById("setSoundStyle").value = player.settings.sound;
-  document.getElementById("setVolume").value = player.settings.volume;
-  document.getElementById("volLabel").textContent = player.settings.volume;
-  document.getElementById("setCardBack").value = player.settings.back;
-  document.getElementById("setCardFace").value = player.settings.face;
 
   document.getElementById("authView").classList.add("hidden");
   document.getElementById("lobbyView").classList.remove("hidden");
@@ -1387,8 +1623,7 @@ function enterMemberSession(acc, profile) {
 function logoutMember() {
   if (G) leaveTable(true);
   localStorage.removeItem(SESSION_KEY);
-  currentAccount = null;
-  player = null;
+  currentAccount = null; player = null;
   document.getElementById("lobbyView").classList.add("hidden");
   document.getElementById("gameView").classList.add("hidden");
   document.getElementById("authView").classList.remove("hidden");
@@ -1402,9 +1637,7 @@ function getVipLevel() {
   const total = (player.wallet || 0) + (player.bank || 0);
   const w = (player.stats && player.stats.wins) || 0;
   let lv = 0;
-  for (const t of VIP_TIERS) {
-    if (total >= t.assets || w >= t.wins) lv = t.lv;
-  }
+  for (const t of VIP_TIERS) if (total >= t.assets || w >= t.wins) lv = t.lv;
   return lv;
 }
 
@@ -1437,25 +1670,17 @@ function toggleFullscreen() {
   const isFs = document.fullscreenElement || document.webkitFullscreenElement;
   if (!isFs) {
     const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
-    if (req) {
-      Promise.resolve(req.call(docEl)).catch(() => {
-        showToast("您的瀏覽器限制全螢幕；手機可點「分享 → 加入主畫面」全螢幕遊玩！");
-      });
-    } else {
-      showToast("iOS Safari 請點底部「分享 → 加入主畫面」即可全螢幕遊玩！");
-    }
+    if (req) Promise.resolve(req.call(docEl)).catch(() => showToast("手機可點「分享 → 加入主畫面」全螢幕遊玩！"));
+    else showToast("iOS Safari 請點底部「分享 → 加入主畫面」即可全螢幕遊玩！");
   } else {
     const exit = document.exitFullscreen || document.webkitExitFullscreen;
     if (exit) exit.call(document);
   }
 }
-
 function updateFullscreenButtons() {
   const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
-  const label = isFs ? "⤢ 退出全螢幕" : "⛶ 全螢幕";
-  const b1 = document.getElementById("btnFsLobby");
-  const b2 = document.getElementById("btnFsGame");
-  if (b1) b1.textContent = label;
+  const b1 = document.getElementById("btnFsLobby"), b2 = document.getElementById("btnFsGame");
+  if (b1) b1.textContent = isFs ? "⤢ 退出全螢幕" : "⛶ 全螢幕";
   if (b2) b2.textContent = isFs ? "⤢ 退出" : "⛶ 全螢幕";
   if (G) setTimeout(renderTable, 120);
 }
@@ -1463,13 +1688,10 @@ document.addEventListener("fullscreenchange", updateFullscreenButtons);
 document.addEventListener("webkitfullscreenchange", updateFullscreenButtons);
 
 async function toggleOrientationMode() {
-  const isCurrentlyLandscape = window.innerWidth > window.innerHeight;
-  const target = isCurrentlyLandscape ? "portrait" : "landscape";
+  const target = window.innerWidth > window.innerHeight ? "portrait" : "landscape";
   if (screen.orientation && screen.orientation.lock) {
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
-      }
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
       await screen.orientation.lock(target);
       forcedLayoutMode = "auto";
       showToast(target === "landscape" ? "已切換為橫屏滿版模式" : "已切換為豎屏模式");
@@ -1478,7 +1700,7 @@ async function toggleOrientationMode() {
     } catch (e) {}
   }
   forcedLayoutMode = (forcedLayoutMode === "portrait") ? "landscape" : "portrait";
-  showToast(forcedLayoutMode === "portrait" ? "已切換為豎屏牌桌排版（手機可直接旋轉螢幕）" : "已切換為橫屏滿版牌桌排版（手機可直接旋轉螢幕）");
+  showToast(forcedLayoutMode === "portrait" ? "已切換為豎屏牌桌排版" : "已切換為橫屏滿版牌桌排版");
   if (G) renderTable();
 }
 
@@ -1492,12 +1714,10 @@ async function initOptionalFirebase() {
     const cred = await fbAuth.signInAnonymously();
     fbUid = cred.user.uid;
     isCloudMode = true;
-
     const badge = document.getElementById("netBadge");
     if (badge) { badge.textContent = "☁ 雲端多人連線"; badge.classList.remove("offline"); }
     const sub = document.getElementById("authNetSub");
     if (sub) sub.textContent = "☁ 雲端會員系統｜跨裝置同步存檔與戰績";
-
     if (player && currentAccount) syncMemberFromCloud(currentAccount);
     listenCloudRooms();
     listenCloudGrabPackets();
@@ -1519,8 +1739,7 @@ function playSfx(type) {
   if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if (audioCtx.state === "suspended") audioCtx.resume();
   const now = audioCtx.currentTime;
-  const osc = audioCtx.createOscillator();
-  const gain = audioCtx.createGain();
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
   osc.connect(gain); gain.connect(audioCtx.destination);
   const wave = st === "cyber" ? "sawtooth" : (st === "wood" ? "triangle" : "sine");
   osc.type = wave;
@@ -1566,10 +1785,7 @@ const HAND_NAMES = ["高牌", "一對", "兩對", "三條", "順子", "同花", 
 function createDeck() {
   const d = [];
   for (const s of SUITS) for (const r of RANKS) d.push({ r, s, id: r + s });
-  for (let i = d.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [d[i], d[j]] = [d[j], d[i]];
-  }
+  for (let i = d.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [d[i], d[j]] = [d[j], d[i]]; }
   return d;
 }
 
@@ -1583,9 +1799,7 @@ function eval5(cards) {
   let isStraight = false, straightHigh = 0;
   if (groups.length === 5) {
     if (ranks[0] - ranks[4] === 4) { isStraight = true; straightHigh = ranks[0]; }
-    else if (ranks[0] === 14 && ranks[1] === 5 && ranks[2] === 4 && ranks[3] === 3 && ranks[4] === 2) {
-      isStraight = true; straightHigh = 5;
-    }
+    else if (ranks[0] === 14 && ranks[1] === 5 && ranks[2] === 4 && ranks[3] === 3 && ranks[4] === 2) { isStraight = true; straightHigh = 5; }
   }
   let cat = 0, tie = [];
   if (isStraight && isFlush) { cat = straightHigh === 14 ? 9 : 8; tie = [straightHigh]; }
@@ -1645,7 +1859,7 @@ function estimateEquity(hole, comm, oppCount) {
 }
 
 /* ============================================================================
-   4. 德州撲克牌桌引擎（含最低籌碼門檻 & 中途離桌不退籌碼）
+   4. 德州撲克牌桌引擎（可帶入全部籌碼 + 棄牌免扣 / 未棄牌中途離開扣最低門檻）
    ============================================================================ */
 let G = null;
 let turnTimerHandle = null;
@@ -1658,18 +1872,13 @@ function breakdownChips(amount, maxStacks = 3) {
   const res = [];
   for (const d of CHIP_DENOMS) {
     const cnt = Math.floor(rem / d.val);
-    if (cnt > 0) {
-      res.push({ ...d, count: cnt });
-      rem -= cnt * d.val;
-    }
+    if (cnt > 0) { res.push({ ...d, count: cnt }); rem -= cnt * d.val; }
     if (res.length >= maxStacks) break;
   }
   return res;
 }
-
 function renderChipStackHTML(amount, maxStacks = 3) {
-  const stacks = breakdownChips(amount, maxStacks);
-  return stacks.map(s =>
+  return breakdownChips(amount, maxStacks).map(s =>
     `<span class="table-chip-token ${s.cls}" data-count="${s.count > 1 ? '×' + s.count : ''}" title="${s.name} ${s.label} × ${s.count}">${s.short}</span>`
   ).join("");
 }
@@ -1687,24 +1896,25 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTour
     return;
   }
 
-  const actualBuyin = isTourney ? buyin : Math.max(reqMin, Math.min(player.wallet, buyin || reqMin));
+  // 可帶入自己的全部籌碼，只要達到最低門檻
+  const actualBuyin = isTourney ? buyin : Math.max(reqMin, Math.min(player.wallet, buyin || player.wallet));
   player.wallet -= isTourney ? entryFee : actualBuyin;
   savePlayer();
 
-  const seats = [];
-  seats.push({
+  const aiStack = isTourney ? buyin : Math.max(reqMin * 2, Math.min(actualBuyin, reqMin * 5));
+  const seats = [{
     idx: 0, isHuman: true, name: player.name, avatar: "😎", frame: player.frame,
     vip: getVipLevel(), title: player.title || "",
     chips: actualBuyin, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
     tag: "", tagCls: "", eliminated: false
-  });
+  }];
   const pool = AI_PROFILES.slice().sort(() => Math.random() - 0.5);
   for (let i = 1; i < maxSeats; i++) {
     const ai = pool[(i - 1) % pool.length];
     seats.push({
       idx: i, isHuman: false, name: ai.name, avatar: ai.avatar, style: ai.style, frame: ai.frame,
       vip: ai.vip, title: ai.title,
-      chips: actualBuyin, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
+      chips: aiStack, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
       tag: "", tagCls: "", eliminated: false
     });
   }
@@ -1721,7 +1931,7 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTour
   document.getElementById("gameView").classList.remove("hidden");
   document.getElementById("tableRoomBadge").textContent = isTourney
     ? `🏆 ${tourneyName}`
-    : `房號:${roomCode} ${maxSeats}人 $${sb}/$${sb*2} (低消$${reqMin})`;
+    : `房號:${roomCode} ${maxSeats}人 $${sb}/$${sb*2} (門檻$${reqMin})`;
   const tBadge = document.getElementById("tourneyBadge");
   tBadge.classList.toggle("hidden", !isTourney);
 
@@ -1731,10 +1941,7 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTour
       if (!G || !G.isTourney) return;
       G.tourneySecLeft--;
       if (G.tourneySecLeft <= 0) {
-        G.tourneyBlindLevel++;
-        G.sb = Math.round(G.sb * 1.5);
-        G.bb = G.sb * 2;
-        G.tourneySecLeft = 180;
+        G.tourneyBlindLevel++; G.sb = Math.round(G.sb * 1.5); G.bb = G.sb * 2; G.tourneySecLeft = 180;
         showToast(`🔥 錦標賽升盲！目前盲注 $${G.sb}/$${G.bb}`);
       }
       const m = String(Math.floor(G.tourneySecLeft / 60)).padStart(2, "0");
@@ -1748,12 +1955,16 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTour
 }
 
 function leaveTable(force = false) {
+  clearTimeout(autoNextHandle);
   if (G && !force) {
     const me = G.seats[0];
     const isMidGame = G.street !== "showdown" && G.street !== "idle";
-    if (!G.isTourney && isMidGame && me && me.chips > 0) {
+    // 除非已經棄牌，否則中途離開扣除最低門檻金額
+    if (!G.isTourney && isMidGame && me && !me.folded) {
+      const penalty = Math.min(me.chips, G.minBuyin || 0);
+      const refund = Math.max(0, me.chips - penalty);
       const ok = confirm(
-        `⚠️ 目前牌局正在進行中！\n\n中途離開遊戲將「不會返回」桌上剩餘的 $${me.chips.toLocaleString()} 籌碼。\n確定要強制離桌嗎？`
+        `⚠️ 目前牌局進行中且您尚未棄牌！\n\n中途離開將扣除最低門檻 $${penalty.toLocaleString()}，僅退回剩餘 $${refund.toLocaleString()}（若先「棄牌」再離桌則不扣款）。\n確定要直接離桌嗎？`
       );
       if (!ok) return;
     }
@@ -1764,11 +1975,14 @@ function leaveTable(force = false) {
     const me = G.seats[0];
     const isMidGame = G.street !== "showdown" && G.street !== "idle";
     if (!G.isTourney && player && me && me.chips > 0) {
-      if (isMidGame) {
-        showToast(`⚠️ 中途離桌，桌上 $${me.chips.toLocaleString()} 籌碼不予退還！`);
+      if (isMidGame && !me.folded) {
+        const penalty = Math.min(me.chips, G.minBuyin || 0);
+        const refund = Math.max(0, me.chips - penalty);
+        player.wallet += refund;
+        showToast(`⚠️ 未棄牌中途離桌：扣除門檻 $${penalty.toLocaleString()}，退回 $${refund.toLocaleString()}`);
       } else {
         player.wallet += me.chips;
-        showToast(`已離桌，退回 $${me.chips.toLocaleString()} 至錢包`);
+        showToast(`已離桌，全額退回 $${me.chips.toLocaleString()} 至錢包`);
       }
     }
     G = null;
@@ -1780,6 +1994,7 @@ function leaveTable(force = false) {
 
 function startNewHand() {
   if (!G) return;
+  clearTimeout(autoNextHandle);
   clearInterval(turnTimerHandle); clearTimeout(aiThinkHandle);
   document.getElementById("btnNextHand").classList.add("hidden");
   document.getElementById("chipTray").classList.add("hidden");
@@ -1853,7 +2068,6 @@ function postBlind(idx, amt, label) {
   if (s.chips === 0) s.allIn = true;
   s.tag = `${label} $${paid}`; s.tagCls = "";
 }
-
 function nextAliveIdx(from) {
   const n = G.seats.length;
   for (let i = 1; i <= n; i++) { const idx = (from + i) % n; if (!G.seats[idx].eliminated) return idx; }
@@ -1911,7 +2125,8 @@ function beginTurn() {
   }, 200);
 
   if (!p.isHuman) {
-    const thinkMs = 1200 + Math.random() * 2200;
+    const isFast = player && player.settings && player.settings.animSpeed === "fast";
+    const thinkMs = isFast ? (350 + Math.random() * 450) : (1100 + Math.random() * 1900);
     const thoughts = ["思考中...", "猶豫一下...", "看你籌碼...", "有點意思...", "算牌中..."];
     p.tag = thoughts[Math.floor(Math.random() * thoughts.length)];
     p.tagCls = "think";
@@ -1958,6 +2173,7 @@ function decideAI(p) {
 
 function humanAction(type) {
   if (!G || G.activeIdx !== 0) return;
+  doVibrate(20);
   document.getElementById("chipTray").classList.add("hidden");
   if (type === "allin") {
     const me = G.seats[0];
@@ -2000,7 +2216,8 @@ function executeAction(idx, type, raiseTo = 0) {
 
   G.activeIdx = nextActableIdx(idx);
   renderTable();
-  setTimeout(beginTurn, 300);
+  const isFast = player && player.settings && player.settings.animSpeed === "fast";
+  setTimeout(beginTurn, isFast ? 140 : 300);
 }
 
 function advanceStreet() {
@@ -2015,9 +2232,10 @@ function advanceStreet() {
   playSfx("card");
   renderTable();
 
+  const isFast = player && player.settings && player.settings.animSpeed === "fast";
   const actable = G.seats.filter(s => !s.eliminated && !s.folded && !s.allIn);
-  if (actable.length <= 1) setTimeout(advanceStreet, 800);
-  else { G.activeIdx = nextActableIdx(G.dealerIdx); setTimeout(beginTurn, 480); }
+  if (actable.length <= 1) setTimeout(advanceStreet, isFast ? 400 : 800);
+  else { G.activeIdx = nextActableIdx(G.dealerIdx); setTimeout(beginTurn, isFast ? 220 : 480); }
 }
 
 function finishHand() {
@@ -2067,13 +2285,13 @@ function finishHand() {
 
   winners.forEach(w => G.winnerIdxs.add(w.idx));
   const humanWon = winners.some(w => w.isHuman);
-  if (humanWon) playSfx("win");
+  if (humanWon) { playSfx("win"); doVibrate(60); }
 
   player.stats.hands += 1;
-  bumpTask("play3", 1);
+  bumpTaskByType("play", 1);
   if (humanWon) {
     player.stats.wins += 1;
-    bumpTask("win2", 1);
+    bumpTaskByType("win", 1);
     if (G.pot > player.stats.biggestPot) player.stats.biggestPot = G.pot;
     if (G.comm.length === 5 && !G.seats[0].folded) checkAchievement(evalBest([...G.seats[0].cards, ...G.comm]).cat);
   }
@@ -2089,6 +2307,11 @@ function finishHand() {
   renderTable();
   updateActionButtons();
   document.getElementById("btnNextHand").classList.remove("hidden");
+
+  if (player.settings && player.settings.autoNext) {
+    clearTimeout(autoNextHandle);
+    autoNextHandle = setTimeout(() => { if (G && G.street === "showdown") startNewHand(); }, 3000);
+  }
 }
 
 function checkAchievement(cat) {
@@ -2158,8 +2381,7 @@ function computeStageLayout(seatCount) {
   const centerScale = Math.max(0.62, Math.min(1, Math.min((tableW - 44) / 255, (tableH - 36) / 138)));
   centerEl.style.transform = `translate(-50%, -50%) scale(${centerScale.toFixed(3)})`;
 
-  const cx = W / 2;
-  const cy = H / 2;
+  const cx = W / 2, cy = H / 2;
   const rx = Math.min(tableW / 2 + Math.round(12 * seatScale), W / 2 - padX);
   const ry = Math.min(tableH / 2 + Math.round(10 * seatScale), H / 2 - Math.max(padTop, padBot) + 4);
 
@@ -2169,17 +2391,12 @@ function computeStageLayout(seatCount) {
   const positions = [];
   for (let i = 0; i < seatCount; i++) {
     const angle = (Math.PI / 2) + (2 * Math.PI * i / seatCount);
-    const cosA = Math.cos(angle);
-    const sinA = Math.sin(angle);
-    const x = cx + rx * cosA;
-    const y = cy + ry * sinA;
+    const cosA = Math.cos(angle), sinA = Math.sin(angle);
+    const x = cx + rx * cosA, y = cy + ry * sinA;
 
     const betRx = Math.max(Math.min(rx * 0.62, tableW / 2 - 22), Math.min(innerClearX, rx * 0.72));
     const betRy = Math.max(Math.min(ry * 0.60, tableH / 2 - 20), Math.min(innerClearY, ry * 0.72));
-    const bx = cx + betRx * cosA;
-    const by = cy + betRy * sinA;
-
-    positions.push({ x, y, bx, by, scale: seatScale });
+    positions.push({ x, y, bx: cx + betRx * cosA, by: cy + betRy * sinA, scale: seatScale });
   }
   return positions;
 }
@@ -2207,8 +2424,6 @@ function renderTable() {
     const foldCls = s.folded ? "folded" : "";
     const winCls = G.winnerIdxs.has(i) ? "winner" : "";
     const humanCls = s.isHuman ? "is-human" : "";
-    const vipHtml = renderVipBadgeHTML(s.vip || 0, true);
-    const titleHtml = renderTitleTagHTML(s.title, true);
     return `
       <div class="seat ${humanCls} ${activeCls} ${foldCls} ${winCls} ${s.frame || ""}" id="seat-${i}" style="left:${Math.round(p.x)}px;top:${Math.round(p.y)}px;transform:translate(-50%,-50%) scale(${p.scale.toFixed(3)});">
         <div class="seat-card-row">${s.cards.map(c => renderCardHTML(c, !showCards)).join("")}</div>
@@ -2219,8 +2434,8 @@ function renderTable() {
             <span>${s.avatar}</span>
             <svg class="timer-svg" viewBox="0 0 40 40"><circle id="timer-ring-${i}" cx="20" cy="20" r="18" stroke="transparent" stroke-dasharray="113" stroke-dashoffset="0"></circle></svg>
           </div>
-          ${titleHtml}
-          <div class="seat-meta-row">${vipHtml}<span class="seat-name">${s.name}</span></div>
+          ${renderTitleTagHTML(s.title, true)}
+          <div class="seat-meta-row">${renderVipBadgeHTML(s.vip || 0, true)}<span class="seat-name">${s.name}</span></div>
           <div class="seat-chips">$${s.chips.toLocaleString()}</div>
         </div>
       </div>`;
@@ -2294,37 +2509,26 @@ function confirmTrayRaise() {
 }
 
 function animateChipToPot(seatIdx, amount) {
-  const fromEl = document.getElementById(`seat-${seatIdx}`);
-  const toEl = document.getElementById("potAmount");
+  const fromEl = document.getElementById(`seat-${seatIdx}`), toEl = document.getElementById("potAmount");
   if (!fromEl || !toEl) return;
   const r1 = fromEl.getBoundingClientRect(), r2 = toEl.getBoundingClientRect();
   const denom = breakdownChips(amount, 1)[0] || CHIP_DENOMS[5];
   const el = document.createElement("div");
-  el.className = `fly-chip ${denom.cls}`;
-  el.textContent = denom.short;
-  const startX = r1.left + r1.width / 2 - 13;
-  const startY = r1.top + r1.height / 2 - 13;
-  const endX = r2.left + r2.width / 2 - 13;
-  const endY = r2.top + r2.height / 2 - 13;
-  el.style.left = startX + "px";
-  el.style.top = startY + "px";
+  el.className = `fly-chip ${denom.cls}`; el.textContent = denom.short;
+  const sx = r1.left + r1.width / 2 - 13, sy = r1.top + r1.height / 2 - 13;
+  const ex = r2.left + r2.width / 2 - 13, ey = r2.top + r2.height / 2 - 13;
+  el.style.left = sx + "px"; el.style.top = sy + "px";
   document.body.appendChild(el);
-  requestAnimationFrame(() => {
-    el.style.transform = `translate(${endX - startX}px, ${endY - startY}px) scale(0.85)`;
-    el.style.opacity = "0.2";
-  });
+  requestAnimationFrame(() => { el.style.transform = `translate(${ex - sx}px, ${ey - sy}px) scale(0.85)`; el.style.opacity = "0.2"; });
   setTimeout(() => el.remove(), 600);
 }
-
 function animateWinChips(seatIdx, amount) {
   const toEl = document.getElementById(`seat-${seatIdx}`);
   if (!toEl) return;
   const r = toEl.getBoundingClientRect();
   const txt = document.createElement("div");
-  txt.className = "float-win-text";
-  txt.textContent = `+$${amount.toLocaleString()}`;
-  txt.style.left = (r.left + r.width / 2) + "px";
-  txt.style.top = (r.top) + "px";
+  txt.className = "float-win-text"; txt.textContent = `+$${amount.toLocaleString()}`;
+  txt.style.left = (r.left + r.width / 2) + "px"; txt.style.top = r.top + "px";
   document.body.appendChild(txt);
   setTimeout(() => txt.remove(), 1550);
 }
@@ -2332,13 +2536,11 @@ function animateWinChips(seatIdx, amount) {
 function toggleHud() {
   if (!player) return;
   player.settings.hud = !player.settings.hud;
-  savePlayer();
-  updateHudDisplay();
+  savePlayer(); updateHudDisplay();
 }
 function updateHudDisplay() {
   if (!player) return;
-  const btn = document.getElementById("hudToggleBtn");
-  const pill = document.getElementById("hudPill");
+  const btn = document.getElementById("hudToggleBtn"), pill = document.getElementById("hudPill");
   btn.textContent = player.settings.hud ? "📊 HUD:開" : "📊 HUD";
   if (!player.settings.hud || !G || !G.seats[0] || G.seats[0].folded || G.seats[0].cards.length < 2) {
     pill.classList.add("hidden"); return;
@@ -2351,19 +2553,16 @@ function updateHudDisplay() {
 }
 
 /* ============================================================================
-   6. 大廳房間、聊天室、銀行、小遊戲、雲端搶紅包、VIP 0~10 & 稱號商店、任務、戰績、排行榜、後台
+   6. 大廳房間、5 款小遊戲、四大任務、即時預覽設定、商店與後台
    ============================================================================ */
 function updateLobbyUI() {
   if (!player) return;
-  const vip = getVipLevel();
-  const tier = VIP_TIERS[vip];
+  const vip = getVipLevel(), tier = VIP_TIERS[vip];
   document.getElementById("uiWallet").textContent = player.wallet.toLocaleString();
   document.getElementById("uiBank").textContent = player.bank.toLocaleString();
-
   const vipBtn = document.getElementById("uiVipPill");
   vipBtn.className = `vip-badge vip-lv-${vip}`;
   vipBtn.textContent = `${tier.icon ? tier.icon + " " : ""}VIP ${vip}`;
-
   document.getElementById("uiLobbyTitleWrap").innerHTML = renderTitleTagHTML(player.title, false);
   document.getElementById("uiPlayerNameDisplay").textContent = `${player.name} (${player.trophies}🏆)`;
   document.getElementById("uiMemberAccount").textContent = currentAccount || "--";
@@ -2382,9 +2581,17 @@ function quickJoin() {
   if (!player) return;
   const minBuyin = 200;
   if (player.wallet < minBuyin) return showToast(`❌ 籌碼不足！快速加入最低需 $${minBuyin} 籌碼。`);
-  const buyin = Math.min(player.wallet, 500);
   const maxSeats = +(document.getElementById("quickSeats")?.value || 6);
-  startTableSession({ roomCode: "Q" + Math.floor(10000 + Math.random() * 89999), maxSeats, sb: 10, buyin, minBuyin });
+  // 帶入全部籌碼
+  startTableSession({ roomCode: "Q" + Math.floor(10000 + Math.random() * 89999), maxSeats, sb: 10, buyin: player.wallet, minBuyin });
+}
+
+function openCreateRoomModal() {
+  if (player) document.getElementById("crBuyin").value = player.wallet;
+  openModal("createRoomModal");
+}
+function fillAllChipsBuyin() {
+  if (player) document.getElementById("crBuyin").value = player.wallet;
 }
 
 function createRoom() {
@@ -2392,7 +2599,7 @@ function createRoom() {
   const maxSeats = +document.getElementById("crSeats").value;
   const sb = +document.getElementById("crBlinds").value;
   const minBuyin = Math.max(sb * 20, +document.getElementById("crMinBuyin").value || 200);
-  const buyin = Math.max(minBuyin, +document.getElementById("crBuyin").value || minBuyin);
+  const buyin = Math.max(minBuyin, Math.min(player.wallet, +document.getElementById("crBuyin").value || player.wallet));
   const vis = document.getElementById("crVisibility").value;
   if (player.wallet < minBuyin) return showToast(`❌ 您的錢包不足最低門檻 $${minBuyin.toLocaleString()}！`);
   const code = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -2400,9 +2607,9 @@ function createRoom() {
 
   if (vis === "public") {
     const rooms = JSON.parse(localStorage.getItem(ROOMS_KEY) || "[]");
-    rooms.unshift({ code, host: player.name, maxSeats, sb, buyin, minBuyin, ts: Date.now() });
+    rooms.unshift({ code, host: player.name, maxSeats, sb, minBuyin, ts: Date.now() });
     localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms.slice(0, 10)));
-    if (isCloudMode && fbDb) fbDb.collection("poker_rooms").doc(code).set({ code, host: player.name, maxSeats, sb, buyin, minBuyin, ts: Date.now() }).catch(() => {});
+    if (isCloudMode && fbDb) fbDb.collection("poker_rooms").doc(code).set({ code, host: player.name, maxSeats, sb, minBuyin, ts: Date.now() }).catch(() => {});
     renderPublicRooms();
   }
   startTableSession({ roomCode: code, maxSeats, sb, buyin, minBuyin });
@@ -2414,8 +2621,7 @@ function joinByCode() {
   if (code.length < 4) return showToast("請輸入正確的房間代碼");
   const minBuyin = 200;
   if (player.wallet < minBuyin) return showToast(`❌ 籌碼不足！加入房間最低需 $${minBuyin}。`);
-  const buyin = Math.min(player.wallet, 500);
-  startTableSession({ roomCode: code, maxSeats: 6, sb: 10, buyin, minBuyin });
+  startTableSession({ roomCode: code, maxSeats: 6, sb: 10, buyin: player.wallet, minBuyin });
 }
 
 function renderPublicRooms(cloudList = null) {
@@ -2430,7 +2636,7 @@ function renderPublicRooms(cloudList = null) {
     return `
     <div class="room-item">
       <div><b>房號 ${r.code}</b> <span class="room-meta">房主: ${r.host}</span><div class="room-meta">${r.maxSeats}人桌 | 盲注 $${r.sb}/$${r.sb*2} | 最低 $${reqMin}</div></div>
-      <button class="btn-primary" style="padding:7px 12px;" onclick="startTableSession({roomCode:'${r.code}',maxSeats:${r.maxSeats},sb:${r.sb},minBuyin:${reqMin},buyin:Math.min(player.wallet,${r.buyin})})">加入</button>
+      <button class="btn-primary" style="padding:7px 12px;" onclick="startTableSession({roomCode:'${r.code}',maxSeats:${r.maxSeats},sb:${r.sb},minBuyin:${reqMin},buyin:player.wallet})">加入</button>
     </div>`;
   }).join("");
 }
@@ -2444,84 +2650,51 @@ function listenCloudRooms() {
 
 /* ==================== 雲端專屬：全服搶紅包系統 ==================== */
 function adminSendGrabPacket() {
-  if (!isCloudMode || !fbDb) {
-    showToast("❌ 搶紅包功能僅限「☁ 雲端多人連線」模式使用！");
-    return;
-  }
+  if (!isCloudMode || !fbDb) return showToast("❌ 搶紅包功能僅限「☁ 雲端多人連線」模式使用！");
   const message = document.getElementById("admGrabMsg").value.trim() || "恭喜發財，手慢無！";
   const maxAmt = Math.max(10, +document.getElementById("admGrabMax").value || 300);
   const durationSec = Math.max(10, Math.min(120, +document.getElementById("admGrabSec").value || 30));
-  const id = Date.now();
   closeModal("adminModal");
-
-  fbDb.collection("poker_events").doc("red_packet_grab").set({
-    id, message, maxAmt, durationSec, ts: Date.now()
-  }).then(() => {
-    showToast("🧧 已向全服在線會員發送搶紅包！");
-  }).catch(() => {
-    showToast("❌ 發送失敗，請檢查 Firebase 權限設定");
-  });
+  fbDb.collection("poker_events").doc("red_packet_grab").set({ id: Date.now(), message, maxAmt, durationSec, ts: Date.now() })
+    .then(() => showToast("🧧 已向全服在線會員發送搶紅包！"))
+    .catch(() => showToast("❌ 發送失敗，請檢查 Firebase 權限設定"));
 }
-
 function listenCloudGrabPackets() {
   if (!fbDb) return;
   fbDb.collection("poker_events").doc("red_packet_grab").onSnapshot(doc => {
     if (!doc.exists || !player) return;
     const d = doc.data();
     if (!d || !d.id || d.id === lastGrabbedPacketId) return;
-    const elapsedSec = Math.floor((Date.now() - (d.ts || 0)) / 1000);
-    const remSec = (d.durationSec || 30) - elapsedSec;
-    if (remSec <= 0) return;
-    openGrabPacket(d, remSec);
+    const remSec = (d.durationSec || 30) - Math.floor((Date.now() - (d.ts || 0)) / 1000);
+    if (remSec > 0) openGrabPacket(d, remSec);
   });
 }
-
 function openGrabPacket(data, remSec) {
   clearInterval(grabTimerHandle);
   activeGrabPacket = data;
   document.getElementById("grabPacketMsg").textContent = data.message || "恭喜發財，手慢無！";
   document.getElementById("grabPacketResult").textContent = "";
   const openBtn = document.getElementById("grabOpenBtn");
-  openBtn.disabled = false;
-  openBtn.textContent = "開";
+  openBtn.disabled = false; openBtn.textContent = "開";
   document.getElementById("grabPacketModal").classList.remove("hidden");
   playSfx("win");
-
   let left = remSec;
   const timerEl = document.getElementById("grabPacketTimer");
   timerEl.textContent = `剩餘時間：${left} 秒`;
-  grabTimerHandle = setInterval(() => {
-    left--;
-    if (left <= 0) {
-      closeGrabPacket();
-    } else {
-      timerEl.textContent = `剩餘時間：${left} 秒`;
-    }
-  }, 1000);
+  grabTimerHandle = setInterval(() => { left--; if (left <= 0) closeGrabPacket(); else timerEl.textContent = `剩餘時間：${left} 秒`; }, 1000);
 }
-
 function claimGrabPacket() {
   if (!player || !activeGrabPacket || activeGrabPacket.id === lastGrabbedPacketId) return;
   lastGrabbedPacketId = activeGrabPacket.id;
-  const maxAmt = activeGrabPacket.maxAmt || 300;
-  const prize = Math.max(10, Math.floor(Math.random() * maxAmt) + 1);
-  player.wallet += prize;
-  savePlayer();
-  playSfx("win");
-
+  const prize = Math.max(10, Math.floor(Math.random() * (activeGrabPacket.maxAmt || 300)) + 1);
+  player.wallet += prize; savePlayer(); playSfx("win");
   const openBtn = document.getElementById("grabOpenBtn");
-  openBtn.disabled = true;
-  openBtn.textContent = "已搶";
+  openBtn.disabled = true; openBtn.textContent = "已搶";
   document.getElementById("grabPacketResult").textContent = `🎉 恭喜搶到 $${prize.toLocaleString()} 籌碼！`;
   showToast(`🧧 搶到紅包 $${prize.toLocaleString()}，已存入錢包！`);
   setTimeout(closeGrabPacket, 2000);
 }
-
-function closeGrabPacket() {
-  clearInterval(grabTimerHandle);
-  activeGrabPacket = null;
-  document.getElementById("grabPacketModal").classList.add("hidden");
-}
+function closeGrabPacket() { clearInterval(grabTimerHandle); activeGrabPacket = null; document.getElementById("grabPacketModal").classList.add("hidden"); }
 
 function startTournament(entryFee, name) {
   const maxSeats = +document.getElementById("tnSeats").value;
@@ -2538,8 +2711,7 @@ function sendQuickChat(text) {
     const ais = G.seats.filter(s => !s.isHuman && !s.eliminated);
     if (ais.length) {
       const ai = ais[Math.floor(Math.random() * ais.length)];
-      const replies = ["哈哈不錯喔！", "別嚇我啊 😅", "這把我看好你", "放馬過來 😎", "穩住！"];
-      const rep = replies[Math.floor(Math.random() * replies.length)];
+      const rep = ["哈哈不錯喔！", "別嚇我啊 😅", "這把我看好你", "放馬過來 😎", "穩住！"][Math.floor(Math.random() * 5)];
       setTimeout(() => { if (G) { showSeatBubble(ai.idx, rep); G.chatLog.push({ sender: ai.name, text: rep }); } }, 900);
     }
   }
@@ -2548,35 +2720,28 @@ function sendCustomChat() {
   const inp = document.getElementById("chatTextInput");
   const v = inp.value.trim();
   if (!v || !G) return;
-  inp.value = "";
-  sendQuickChat(v);
-  renderChatLog();
+  inp.value = ""; sendQuickChat(v); renderChatLog();
 }
 function showSeatBubble(seatIdx, text) {
   const seatEl = document.getElementById(`seat-${seatIdx}`);
   if (!seatEl) return;
-  const b = document.createElement("div");
-  b.className = "chat-bubble"; b.textContent = text;
-  seatEl.appendChild(b);
-  setTimeout(() => b.remove(), 3300);
+  const b = document.createElement("div"); b.className = "chat-bubble"; b.textContent = text;
+  seatEl.appendChild(b); setTimeout(() => b.remove(), 3300);
 }
 function renderChatLog() {
-  const box = document.getElementById("chatLogList");
-  box.innerHTML = (G ? G.chatLog : []).map(m => `<div class="list-row" style="padding:6px 10px;"><b>${m.sender}:</b><span>${m.text}</span></div>`).join("") || "<div style='color:#94a3b8'>尚無對話紀錄</div>";
+  document.getElementById("chatLogList").innerHTML = (G ? G.chatLog : []).map(m => `<div class="list-row" style="padding:6px 10px;"><b>${m.sender}:</b><span>${m.text}</span></div>`).join("") || "<div style='color:#94a3b8'>尚無對話紀錄</div>";
 }
 
-/* 私人銀行（套用 VIP 0~10 利率加成） */
+/* 私人銀行 */
 function calcPendingInterest() {
   if (!player) return 0;
   const hrs = Math.max(0, (Date.now() - player.bankLastTs) / 3600000);
-  const vipBonus = (VIP_TIERS[getVipLevel()]?.bonus || 0) / 100;
-  const rate = sysSettings.bankHourlyRate + vipBonus;
+  const rate = sysSettings.bankHourlyRate + ((VIP_TIERS[getVipLevel()]?.bonus || 0) / 100);
   return Math.floor(player.bank * (Math.pow(1 + rate, hrs) - 1));
 }
 function openBankModal() {
   if (!player) return;
-  const vipBonus = (VIP_TIERS[getVipLevel()]?.bonus || 0) / 100;
-  const rate = (sysSettings.bankHourlyRate + vipBonus) * 100;
+  const rate = (sysSettings.bankHourlyRate + ((VIP_TIERS[getVipLevel()]?.bonus || 0) / 100)) * 100;
   document.getElementById("bkDeposit").textContent = player.bank.toLocaleString();
   document.getElementById("bkWallet").textContent = player.wallet.toLocaleString();
   document.getElementById("bkRateText").textContent = rate.toFixed(1) + "% / 小時";
@@ -2598,10 +2763,9 @@ function bankTransfer(dir) {
   const pend = calcPendingInterest();
   if (pend > 0) player.bank += pend;
   player.bankLastTs = Date.now();
-
   if (dir === "deposit") {
     if (player.wallet < amt) return showToast("現金錢包餘額不足！");
-    player.wallet -= amt; player.bank += amt; bumpTask("bank1", 1);
+    player.wallet -= amt; player.bank += amt; bumpTaskByType("bank", 1);
     showToast(`已存入 $${amt.toLocaleString()} 至銀行`);
   } else {
     if (player.bank < amt) return showToast("銀行存款不足！");
@@ -2612,26 +2776,29 @@ function bankTransfer(dir) {
   savePlayer(); openBankModal();
 }
 
-/* ==================== 賺籌碼小遊戲（收費制 + 2 分鐘冷卻） ==================== */
-const SCRATCH_COST = 50;
+/* ==================== 5 款娛樂小遊戲引擎 ==================== */
+const SCRATCH_COST = 200;
 const SCRATCH_COOLDOWN_MS = 120000;
-const HILO_COST = 30;
-let scratchCd = 0;
-let scratchCdTimer = null;
+let scratchCd = 0, scratchCdTimer = null;
 
 function openMinigameModal() {
   updateScratchBtn();
   openModal("minigameModal");
 }
+function switchMinigameTab(id) {
+  ["scratch", "guess", "slot", "dice", "wheel"].forEach(k => {
+    document.getElementById(`mgTab-${k}`).classList.toggle("active", k === id);
+    document.getElementById(`mgPane-${k}`).classList.toggle("hidden", k !== id);
+  });
+}
 
+/* 1. 刮刮樂 ($200 + 2分鐘冷卻 + 刮開動畫) */
 function updateScratchBtn() {
   const btn = document.getElementById("btnScratch");
   if (!btn) return;
   const rem = Math.ceil((scratchCd - Date.now()) / 1000);
   if (rem > 0) {
-    const m = Math.floor(rem / 60);
-    const s = String(rem % 60).padStart(2, "0");
-    btn.textContent = `⏳ 冷卻中 (${m}:${s})`;
+    btn.textContent = `⏳ 冷卻中 (${Math.floor(rem / 60)}:${String(rem % 60).padStart(2, "0")})`;
     btn.disabled = true;
   } else {
     btn.textContent = `✨ 花費 $${SCRATCH_COST} 刮開`;
@@ -2639,94 +2806,317 @@ function updateScratchBtn() {
     if (scratchCdTimer) { clearInterval(scratchCdTimer); scratchCdTimer = null; }
   }
 }
-
 function playScratch() {
   if (!player) return;
   const now = Date.now();
-  if (now < scratchCd) {
-    const rem = Math.ceil((scratchCd - now) / 1000);
-    return showToast(`冷卻中，請等待 ${Math.floor(rem / 60)} 分 ${rem % 60} 秒後再刮！`);
-  }
-  if (player.wallet < SCRATCH_COST) {
-    return showToast(`錢包不足 $${SCRATCH_COST}，無法購買刮刮樂！`);
-  }
+  if (now < scratchCd) return showToast("刮刮樂冷卻中，請稍候！");
+  if (player.wallet < SCRATCH_COST) return showToast(`錢包不足 $${SCRATCH_COST}！`);
+
   player.wallet -= SCRATCH_COST;
   scratchCd = now + SCRATCH_COOLDOWN_MS;
+  bumpTaskByType("mini", 1);
   updateScratchBtn();
   if (!scratchCdTimer) scratchCdTimer = setInterval(updateScratchBtn, 1000);
 
-  const prizes = [0, 20, 50, 100, 150, 250, 500, 1000];
-  const base = prizes[Math.floor(Math.random() * prizes.length)];
-  const win = Math.round(base * sysSettings.minigameMultiplier);
-  player.wallet += win;
+  const foil = document.getElementById("scratchFoil");
+  foil.classList.remove("scratching");
+  void foil.offsetWidth; // 觸發重繪
+
+  const prizes = [0, 100, 200, 350, 500, 800, 1500, 3000];
+  const win = Math.round(prizes[Math.floor(Math.random() * prizes.length)] * sysSettings.minigameMultiplier);
+
+  document.getElementById("scratchResult").textContent = win > 0
+    ? `🎉 恭喜刮中 $${win.toLocaleString()}！`
+    : `😅 銘謝惠顧！2 分鐘後再試手氣`;
+
+  // 播放刮開動畫
+  requestAnimationFrame(() => foil.classList.add("scratching"));
+  playSfx("card");
+  setTimeout(() => {
+    player.wallet += win; savePlayer();
+    if (win > 0) { playSfx("win"); doVibrate(50); } else playSfx("fold");
+  }, 550);
+}
+
+/* 2. 終極猜數字 ($100 / 6次機會 / 最高 $600) */
+let guessSecret = 0, guessMin = 1, guessMax = 100, guessLeft = 0, guessActive = false;
+function startGuessGame() {
+  if (!player) return;
+  if (guessActive) return showToast("目前猜數字對局尚未結束！");
+  if (player.wallet < 100) return showToast("錢包不足 $100！");
+  player.wallet -= 100; bumpTaskByType("mini", 1); savePlayer();
+  guessSecret = 1 + Math.floor(Math.random() * 100);
+  guessMin = 1; guessMax = 100; guessLeft = 6; guessActive = true;
+  document.getElementById("guessRange").textContent = "1 ～ 100";
+  document.getElementById("guessTries").textContent = "6";
+  document.getElementById("guessStatus").textContent = "遊戲開始！請輸入 1～100 之間的數字";
+  document.getElementById("btnSubmitGuess").disabled = false;
+  document.getElementById("btnStartGuess").disabled = true;
+  document.getElementById("guessInput").value = "";
+  document.getElementById("guessInput").focus();
+  playSfx("chip");
+}
+function submitGuess() {
+  if (!guessActive || !player) return;
+  const val = Math.floor(+document.getElementById("guessInput").value);
+  if (!val || val < guessMin || val > guessMax) return showToast(`請輸入 ${guessMin} ～ ${guessMax} 之間的數字`);
+  guessLeft--;
+  document.getElementById("guessTries").textContent = String(guessLeft);
+
+  if (val === guessSecret) {
+    const prize = Math.round((200 + guessLeft * 80) * sysSettings.minigameMultiplier);
+    player.wallet += prize; savePlayer(); playSfx("win"); doVibrate(60);
+    document.getElementById("guessStatus").textContent = `🎉 猜中答案 ${guessSecret}！獲得獎金 $${prize.toLocaleString()}！`;
+    endGuessGame();
+  } else if (guessLeft <= 0) {
+    playSfx("fold");
+    document.getElementById("guessStatus").textContent = `😢 次數用完！正確答案是 ${guessSecret}`;
+    endGuessGame();
+  } else {
+    playSfx("card");
+    if (val < guessSecret) { guessMin = val + 1; document.getElementById("guessStatus").textContent = `⬆ 太小了！答案比 ${val} 大`; }
+    else { guessMax = val - 1; document.getElementById("guessStatus").textContent = `⬇ 太大了！答案比 ${val} 小`; }
+    document.getElementById("guessRange").textContent = `${guessMin} ～ ${guessMax}`;
+    document.getElementById("guessInput").value = "";
+  }
+}
+function endGuessGame() {
+  guessActive = false;
+  document.getElementById("btnSubmitGuess").disabled = true;
+  document.getElementById("btnStartGuess").disabled = false;
+}
+
+/* 3. 皇家拉霸機 ($50 / 次) */
+let slotBusy = false;
+function playSlot() {
+  if (!player || slotBusy) return;
+  if (player.wallet < 50) return showToast("錢包不足 $50！");
+  player.wallet -= 50; bumpTaskByType("mini", 1); savePlayer();
+  slotBusy = true;
+  document.getElementById("btnSpinSlot").disabled = true;
+  const syms = ["🍒", "🍋", "🍇", "🔔", "💎", "7️⃣"];
+  const reels = [0, 1, 2].map(i => document.getElementById(`reel${i}`));
+  reels.forEach(r => r.classList.add("spin"));
+  playSfx("chip");
+
+  const tick = setInterval(() => {
+    reels.forEach(r => r.textContent = syms[Math.floor(Math.random() * syms.length)]);
+  }, 85);
+
+  setTimeout(() => {
+    clearInterval(tick);
+    reels.forEach(r => r.classList.remove("spin"));
+    const res = [0, 1, 2].map(() => syms[Math.floor(Math.random() * syms.length)]);
+    res.forEach((s, i) => reels[i].textContent = s);
+
+    let baseWin = 0;
+    if (res[0] === res[1] && res[1] === res[2]) {
+      baseWin = res[0] === "7️⃣" ? 1000 : (res[0] === "💎" ? 600 : 300);
+    } else if (res[0] === res[1] || res[1] === res[2] || res[0] === res[2]) {
+      baseWin = 60;
+    }
+    const win = Math.round(baseWin * sysSettings.minigameMultiplier);
+    if (win > 0) {
+      player.wallet += win; savePlayer(); playSfx("win"); doVibrate(40);
+      document.getElementById("slotResult").textContent = `🎉 恭喜中獎！獲得 $${win.toLocaleString()}！`;
+    } else {
+      playSfx("fold");
+      document.getElementById("slotResult").textContent = `😅 沒連線，再來一次！`;
+    }
+    slotBusy = false;
+    document.getElementById("btnSpinSlot").disabled = false;
+  }, 1100);
+}
+
+/* 4. 幸運骰寶 ($50 / 次) */
+let diceBusy = false;
+const DIE_FACES = ["", "⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
+function playDice(betType) {
+  if (!player || diceBusy) return;
+  if (player.wallet < 50) return showToast("錢包不足 $50！");
+  player.wallet -= 50; bumpTaskByType("mini", 1); savePlayer();
+  diceBusy = true;
+  const els = [0, 1, 2].map(i => document.getElementById(`die${i}`));
+  els.forEach(e => e.classList.add("roll"));
+  playSfx("chip");
+
+  setTimeout(() => {
+    els.forEach(e => e.classList.remove("roll"));
+    const vals = [0, 1, 2].map(() => 1 + Math.floor(Math.random() * 6));
+    vals.forEach((v, i) => els[i].textContent = DIE_FACES[v]);
+    const sum = vals[0] + vals[1] + vals[2];
+    const isTriple = vals[0] === vals[1] && vals[1] === vals[2];
+
+    let win = 0;
+    if (betType === "triple" && isTriple) win = 750;
+    else if (betType === "small" && !isTriple && sum <= 10) win = 100;
+    else if (betType === "big" && !isTriple && sum >= 11) win = 100;
+    win = Math.round(win * sysSettings.minigameMultiplier);
+
+    if (win > 0) {
+      player.wallet += win; savePlayer(); playSfx("win");
+      document.getElementById("diceResult").textContent = `🎉 開出 ${sum} 點${isTriple ? "(豹子)" : ""}！贏得 $${win.toLocaleString()}！`;
+    } else {
+      playSfx("fold");
+      document.getElementById("diceResult").textContent = `😅 開出 ${sum} 點${isTriple ? "(豹子)" : ""}，差一點！`;
+    }
+    diceBusy = false;
+  }, 750);
+}
+
+/* 5. 幸運大轉盤 ($150 / 次) */
+let wheelBusy = false, wheelDeg = 0;
+function playWheel() {
+  if (!player || wheelBusy) return;
+  if (player.wallet < 150) return showToast("錢包不足 $150！");
+  player.wallet -= 150; bumpTaskByType("mini", 1); savePlayer();
+  wheelBusy = true;
+  document.getElementById("btnSpinWheel").disabled = true;
+  const mults = [0, 0.5, 1, 2, 3, 5];
+  const pick = Math.floor(Math.random() * mults.length);
+  wheelDeg += 1080 + (360 - (pick * 60 + 30)) + Math.floor(Math.random() * 20 - 10);
+  document.getElementById("wheelDisc").style.transform = `rotate(${wheelDeg}deg)`;
+  document.getElementById("wheelCenterText").textContent = "...";
+  playSfx("chip");
+
+  setTimeout(() => {
+    const m = mults[pick];
+    const win = Math.round(150 * m * sysSettings.minigameMultiplier);
+    document.getElementById("wheelCenterText").textContent = `${m}x`;
+    if (win > 0) {
+      player.wallet += win; savePlayer(); playSfx("win");
+      document.getElementById("wheelResult").textContent = `🎉 轉中 ${m} 倍！獲得 $${win.toLocaleString()}！`;
+    } else {
+      playSfx("fold");
+      document.getElementById("wheelResult").textContent = `😅 轉中 0x，下次一定中大獎！`;
+    }
+    wheelBusy = false;
+    document.getElementById("btnSpinWheel").disabled = false;
+  }, 1850);
+}
+
+/* ==================== 四大任務系統（日/週/月/一般） ==================== */
+function bumpTaskByType(type, delta) {
+  if (!player) return;
+  ensureMemberTasks(player);
+  [player.tasksDaily, player.tasksWeekly, player.tasksMonthly, player.tasksGeneral].forEach(list => {
+    list.forEach(t => { if (t.type === type && !t.claimed) t.cur = Math.min(t.target, t.cur + delta); });
+  });
+}
+
+function openTasksModal(tab = "daily") {
+  if (!player) return;
+  ensureMemberTasks(player);
+  currentTaskTab = tab;
+  ["daily", "weekly", "monthly", "general"].forEach(k => {
+    document.getElementById(`tkTab-${k}`).classList.toggle("active", k === tab);
+  });
+  const map = { daily: player.tasksDaily, weekly: player.tasksWeekly, monthly: player.tasksMonthly, general: player.tasksGeneral };
+  const list = map[tab] || [];
+  document.getElementById("tasksBody").innerHTML = list.map(t => `
+    <div class="list-row">
+      <div><b>${t.title}</b><div class="room-meta">進度: ${t.cur}/${t.target} | 獎勵 $${t.reward.toLocaleString()}</div></div>
+      ${t.claimed ? `<span style="color:#94a3b8">已領取</span>` : t.cur >= t.target ? `<button class="btn-gold" onclick="claimTask('${tab}','${t.id}')">領取</button>` : `<span style="color:#64748b">進行中</span>`}
+    </div>`).join("");
+  openModal("tasksModal");
+}
+
+function claimTask(tab, id) {
+  const map = { daily: player.tasksDaily, weekly: player.tasksWeekly, monthly: player.tasksMonthly, general: player.tasksGeneral };
+  const t = (map[tab] || []).find(x => x.id === id);
+  if (!t || t.claimed || t.cur < t.target) return;
+  t.claimed = true; player.wallet += t.reward; savePlayer(); playSfx("win");
+  openTasksModal(tab);
+  showToast(`🎉 領取任務獎勵 $${t.reward.toLocaleString()}！`);
+}
+
+/* ==================== 進階設定與牌面即時預覽（含 VIP 專屬樣式） ==================== */
+function openSettingsModal() {
+  if (!player) return;
+  const vip = getVipLevel();
+  const backSel = document.getElementById("setCardBack");
+  const faceSel = document.getElementById("setCardFace");
+
+  backSel.innerHTML = CARD_BACKS.map(b => {
+    const locked = vip < b.reqVip;
+    return `<option value="${b.id}">${locked ? "🔒 " : ""}${b.name}${locked ? ` (需 VIP ${b.reqVip})` : ""}</option>`;
+  }).join("");
+
+  faceSel.innerHTML = CARD_FACES.map(f => {
+    const locked = vip < f.reqVip;
+    return `<option value="${f.id}">${locked ? "🔒 " : ""}${f.name}${locked ? ` (需 VIP ${f.reqVip})` : ""}</option>`;
+  }).join("");
+
+  backSel.value = player.settings.back || "back-red";
+  faceSel.value = player.settings.face || "face-classic";
+  document.getElementById("setSoundStyle").value = player.settings.sound || "casino";
+  document.getElementById("setAnimSpeed").value = player.settings.animSpeed || "normal";
+  document.getElementById("setVolume").value = player.settings.volume ?? 70;
+  document.getElementById("volLabel").textContent = player.settings.volume ?? 70;
+  document.getElementById("setVibrate").checked = !!player.settings.vibrate;
+  document.getElementById("setAutoNext").checked = !!player.settings.autoNext;
+  document.getElementById("setHudDefault").checked = !!player.settings.hud;
+
+  updateCardPreview();
+  openModal("settingsModal");
+}
+
+function updateCardPreview() {
+  const backId = document.getElementById("setCardBack").value;
+  const faceId = document.getElementById("setCardFace").value;
+  const row = document.getElementById("cardPreviewRow");
+  row.className = `card-preview-row ${backId} ${faceId}`;
+
+  const vip = getVipLevel();
+  const bObj = CARD_BACKS.find(x => x.id === backId);
+  const fObj = CARD_FACES.find(x => x.id === faceId);
+  const notes = [];
+  if (bObj && vip < bObj.reqVip) notes.push(`牌背需達 VIP ${bObj.reqVip} 解鎖（目前僅供預覽）`);
+  if (fObj && vip < fObj.reqVip) notes.push(`牌面需達 VIP ${fObj.reqVip} 解鎖（目前僅供預覽）`);
+  document.getElementById("previewLockNote").textContent = notes.join("｜");
+}
+
+function applySettings() {
+  if (!player) return;
+  updateCardPreview();
+  const vip = getVipLevel();
+  const backId = document.getElementById("setCardBack").value;
+  const faceId = document.getElementById("setCardFace").value;
+  const bObj = CARD_BACKS.find(x => x.id === backId);
+  const fObj = CARD_FACES.find(x => x.id === faceId);
+
+  if (bObj && vip >= bObj.reqVip) player.settings.back = backId;
+  if (fObj && vip >= fObj.reqVip) player.settings.face = faceId;
+
+  player.settings.sound = document.getElementById("setSoundStyle").value;
+  player.settings.animSpeed = document.getElementById("setAnimSpeed").value;
+  player.settings.volume = +document.getElementById("setVolume").value;
+  player.settings.vibrate = document.getElementById("setVibrate").checked;
+  player.settings.autoNext = document.getElementById("setAutoNext").checked;
+  player.settings.hud = document.getElementById("setHudDefault").checked;
+  document.getElementById("volLabel").textContent = player.settings.volume;
+
   savePlayer();
-
-  if (win > 0) {
-    playSfx("win");
-    document.getElementById("scratchResult").textContent = `🎉 恭喜刮中 $${win.toLocaleString()}！（淨賺 ${win - SCRATCH_COST >= 0 ? "+" : ""}$${(win - SCRATCH_COST).toLocaleString()}）`;
-  } else {
-    playSfx("fold");
-    document.getElementById("scratchResult").textContent = `😅 銘謝惠顧！本次未中獎，2 分鐘後再試手氣！`;
-  }
+  if (G) updateHudDisplay();
+  playSfx("chip");
 }
-
-let hiloVal = 7, hiloStreak = 0, hiloPrize = 0, hiloActive = false;
-function resetHiLo() {
-  hiloVal = 2 + Math.floor(Math.random() * 13);
-  hiloStreak = 0; hiloPrize = 0; hiloActive = false;
-  document.getElementById("hiloCard").textContent = RANK_STR[hiloVal];
-  document.getElementById("hiloPrize").textContent = "0";
-  const st = document.getElementById("hiloStatusText");
-  if (st) st.textContent = `點擊「更大」或「更小」投入 $${HILO_COST} 開始本輪挑戰`;
-}
-function guessHiLo(dir) {
+function applyVisualClasses() {
   if (!player) return;
-  if (!hiloActive) {
-    if (player.wallet < HILO_COST) return showToast(`錢包不足 $${HILO_COST}，無法開始挑戰！`);
-    player.wallet -= HILO_COST;
-    hiloActive = true;
-    savePlayer();
-  }
-  const next = 2 + Math.floor(Math.random() * 13);
-  const ok = (dir === "hi" && next >= hiloVal) || (dir === "lo" && next <= hiloVal);
-  hiloVal = next;
-  document.getElementById("hiloCard").textContent = RANK_STR[hiloVal];
-  if (ok) {
-    hiloStreak++;
-    hiloPrize = Math.round((hiloStreak * 45) * sysSettings.minigameMultiplier);
-    document.getElementById("hiloPrize").textContent = hiloPrize;
-    const st = document.getElementById("hiloStatusText");
-    if (st) st.textContent = `🔥 目前連勝 ${hiloStreak} 局！可繼續猜或直接領獎`;
-    playSfx("chip");
-  } else {
-    playSfx("fold");
-    showToast(`可惜！開出 ${RANK_STR[next]}，挑戰失敗損失 $${HILO_COST}！`);
-    resetHiLo();
-  }
-}
-function cashoutHiLo() {
-  if (!player) return;
-  if (hiloPrize <= 0) return showToast("尚未累積獎金，先猜中一局吧！");
-  player.wallet += hiloPrize; savePlayer(); playSfx("win");
-  showToast(`💰 已領取 Hi-Lo 獎金 $${hiloPrize}！`);
-  resetHiLo();
+  document.body.className = `${player.theme} ${player.settings.back} ${player.settings.face}`;
 }
 
 /* ==================== VIP 0~10、稱號頭銜 & 主題商店 ==================== */
 function openShopModal() {
   if (!player) return;
-  const vip = getVipLevel();
-  const curTier = VIP_TIERS[vip];
-  const nextTier = VIP_TIERS[vip + 1] || null;
-  const totalAssets = player.wallet + player.bank;
-  const totalWins = player.stats.wins || 0;
+  const vip = getVipLevel(), curTier = VIP_TIERS[vip], nextTier = VIP_TIERS[vip + 1] || null;
+  const totalAssets = player.wallet + player.bank, totalWins = player.stats.wins || 0;
 
   let progressHTML = "";
   if (nextTier) {
     const assetPct = Math.min(100, Math.round((totalAssets / nextTier.assets) * 100));
     const winPct = Math.min(100, Math.round((totalWins / nextTier.wins) * 100));
     progressHTML = `
-      <div style="font-size:12px;color:#e2e8f0;">升級至 ${renderVipBadgeHTML(nextTier.lv, true)} <b style="color:#fde68a">${nextTier.title}</b>（以下兩條件<b>達成任一項</b>即自動升級）：</div>
+      <div style="font-size:12px;color:#e2e8f0;">升級至 ${renderVipBadgeHTML(nextTier.lv, true)} <b style="color:#fde68a">${nextTier.title}</b>（達成任一條件即自動升級）：</div>
       <div>
         <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px;">
           <span>條件 A｜總資產（錢包+銀行）</span><b>$${totalAssets.toLocaleString()} / $${nextTier.assets.toLocaleString()} (${assetPct}%)</b>
@@ -2743,54 +3133,30 @@ function openShopModal() {
     progressHTML = `<div style="color:#fde047;font-weight:800;">🎉 您已達成最高等級 VIP 10（至尊賭神）！</div>`;
   }
 
-  const body = document.getElementById("shopBody");
-  body.innerHTML = `
+  document.getElementById("shopBody").innerHTML = `
     <div class="vip-card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:7px;">
-          ${renderVipBadgeHTML(vip, false)}
-          <b style="font-size:14px;color:#fde68a;">${curTier.title}</b>
-        </div>
+        <div style="display:flex;align-items:center;gap:7px;">${renderVipBadgeHTML(vip, false)}<b style="font-size:14px;color:#fde68a;">${curTier.title}</b></div>
         <span style="font-size:12px;color:#34d399;">銀行加成 +${curTier.bonus.toFixed(1)}%/時</span>
       </div>
       ${progressHTML}
     </div>
 
-    <b style="color:#fde68a">🏷️ 稱號頭銜系統（裝備後顯示於大廳、牌桌與排行榜）</b>
+    <b style="color:#fde68a">🏷️ 稱號頭銜系統</b>
     ${TITLES_CATALOG.map(t => {
-      const unlocked = isTitleUnlocked(t);
-      const equipped = (player.title || "") === t.id;
-      let actionHtml = "";
-      if (equipped) {
-        actionHtml = `<span style="color:#34d399;font-weight:700;">配戴中</span>`;
-      } else if (unlocked) {
-        actionHtml = `<button class="btn-secondary" style="padding:6px 10px;font-size:12px;" onclick="equipTitle('${t.id}')">配戴</button>`;
-      } else if (t.price > 0) {
-        actionHtml = `<button class="btn-gold" style="padding:6px 10px;font-size:12px;" onclick="buyTitle('${t.id}',${t.price})">$${t.price.toLocaleString()}</button>`;
-      } else {
-        actionHtml = `<span style="color:#94a3b8;font-size:11px;">未解鎖</span>`;
-      }
-      return `
-        <div class="list-row">
-          <div style="display:flex;flex-direction:column;gap:3px;">
-            <div>${t.id ? renderTitleTagHTML(t.id, false) : `<b>${t.name}</b>`}</div>
-            <div class="room-meta">${t.desc}</div>
-          </div>
-          ${actionHtml}
-        </div>`;
+      const unlocked = isTitleUnlocked(t), equipped = (player.title || "") === t.id;
+      const btn = equipped ? `<span style="color:#34d399;font-weight:700;">配戴中</span>`
+                : unlocked ? `<button class="btn-secondary" style="padding:6px 10px;font-size:12px;" onclick="equipTitle('${t.id}')">配戴</button>`
+                : t.price > 0 ? `<button class="btn-gold" style="padding:6px 10px;font-size:12px;" onclick="buyTitle('${t.id}',${t.price})">$${t.price.toLocaleString()}</button>`
+                : `<span style="color:#94a3b8;font-size:11px;">未解鎖</span>`;
+      return `<div class="list-row"><div style="display:flex;flex-direction:column;gap:3px;"><div>${t.id ? renderTitleTagHTML(t.id, false) : `<b>${t.name}</b>`}</div><div class="room-meta">${t.desc}</div></div>${btn}</div>`;
     }).join("")}
 
-    <b style="color:#fde68a">📜 VIP 0 ～ VIP 10 晉升條件與徽章預覽（總資產或勝場二擇一）</b>
+    <b style="color:#fde68a">📜 VIP 0 ～ VIP 10 晉升條件與徽章預覽</b>
     <table class="vip-table">
       <thead><tr><th>徽章</th><th>總資產門檻</th><th>或 勝利局數</th><th>銀行加成</th></tr></thead>
       <tbody>
-        ${VIP_TIERS.map(t => `
-          <tr class="${t.lv === vip ? 'current-vip' : ''}">
-            <td>${renderVipBadgeHTML(t.lv, true)}</td>
-            <td>$${t.assets.toLocaleString()}</td>
-            <td>${t.wins.toLocaleString()} 勝</td>
-            <td>+${t.bonus.toFixed(1)}%</td>
-          </tr>`).join("")}
+        ${VIP_TIERS.map(t => `<tr class="${t.lv === vip ? 'current-vip' : ''}"><td>${renderVipBadgeHTML(t.lv, true)}</td><td>$${t.assets.toLocaleString()}</td><td>${t.wins.toLocaleString()} 勝</td><td>+${t.bonus.toFixed(1)}%</td></tr>`).join("")}
       </tbody>
     </table>
 
@@ -2813,51 +3179,17 @@ function buyTitle(id, price) {
   player.wallet -= price;
   if (!Array.isArray(player.ownedTitles)) player.ownedTitles = ["", "novice"];
   if (!player.ownedTitles.includes(id)) player.ownedTitles.push(id);
-  player.title = id;
-  savePlayer(); openShopModal(); playSfx("win");
-  showToast("🏷️ 稱號購買並配戴成功！");
+  player.title = id; savePlayer(); openShopModal(); playSfx("win"); showToast("🏷️ 稱號購買並配戴成功！");
 }
-function equipTitle(id) {
-  player.title = id;
-  savePlayer(); openShopModal(); playSfx("chip");
-  showToast("🏷️ 已更換稱號頭銜！");
-}
-function buyTheme(id, price) {
-  if (player.wallet < price) return showToast("籌碼不足！");
-  player.wallet -= price; player.ownedThemes.push(id); player.theme = id; savePlayer(); openShopModal(); showToast("購買並套用成功！");
-}
+function equipTitle(id) { player.title = id; savePlayer(); openShopModal(); playSfx("chip"); showToast("🏷️ 已更換稱號頭銜！"); }
+function buyTheme(id, price) { if (player.wallet < price) return showToast("籌碼不足！"); player.wallet -= price; player.ownedThemes.push(id); player.theme = id; savePlayer(); openShopModal(); showToast("購買並套用成功！"); }
 function equipTheme(id) { player.theme = id; savePlayer(); openShopModal(); }
-function buyFrame(id, price) {
-  if (player.wallet < price) return showToast("籌碼不足！");
-  player.wallet -= price; player.ownedFrames.push(id); player.frame = id; savePlayer(); openShopModal(); showToast("購買並套用成功！");
-}
+function buyFrame(id, price) { if (player.wallet < price) return showToast("籌碼不足！"); player.wallet -= price; player.ownedFrames.push(id); player.frame = id; savePlayer(); openShopModal(); showToast("購買並套用成功！"); }
 function equipFrame(id) { player.frame = id; savePlayer(); openShopModal(); }
-
-function bumpTask(id, delta) {
-  if (!player) return;
-  const t = player.tasks.find(x => x.id === id);
-  if (t && !t.claimed) t.cur = Math.min(t.target, t.cur + delta);
-}
-function openTasksModal() {
-  if (!player) return;
-  document.getElementById("tasksBody").innerHTML = player.tasks.map(t => `
-    <div class="list-row">
-      <div><b>${t.title}</b><div class="room-meta">進度: ${t.cur}/${t.target} | 獎勵 $${t.reward}</div></div>
-      ${t.claimed ? `<span style="color:#94a3b8">已領取</span>` : t.cur >= t.target ? `<button class="btn-gold" onclick="claimTask('${t.id}')">領取</button>` : `<span style="color:#64748b">進行中</span>`}
-    </div>`).join("");
-  openModal("tasksModal");
-}
-function claimTask(id) {
-  const t = player.tasks.find(x => x.id === id);
-  if (!t || t.claimed || t.cur < t.target) return;
-  t.claimed = true; player.wallet += t.reward; savePlayer(); playSfx("win"); openTasksModal();
-  showToast(`🎉 領取任務獎勵 $${t.reward}！`);
-}
 
 function openStatsModal() {
   if (!player) return;
-  const st = player.stats;
-  const wr = st.hands ? Math.round((st.wins / st.hands) * 100) : 0;
+  const st = player.stats, wr = st.hands ? Math.round((st.wins / st.hands) * 100) : 0;
   document.getElementById("statsBody").innerHTML = `
     <div class="grid-2">
       <div class="list-row"><span>總局數 / 勝場</span><b>${st.hands} / <span style="color:#34d399">${st.wins}勝</span></b></div>
@@ -2876,18 +3208,12 @@ async function openLeaderboardModal() {
   openModal("leaderboardModal");
   let list = [];
   if (isCloudMode && fbDb) {
-    try {
-      const snap = await withTimeout(fbDb.collection("poker_players").limit(30).get(), 5000);
-      list = snap.docs.map(d => d.data());
-    } catch (e) {}
+    try { const snap = await withTimeout(fbDb.collection("poker_players").limit(30).get(), 5000); list = snap.docs.map(d => d.data()); } catch (e) {}
   }
   if (!list.length) {
-    const localMap = getLocalMembers();
-    list = Object.values(localMap).map(m => {
-      const total = (m.wallet || 0) + (m.bank || 0);
-      const w = (m.stats && m.stats.wins) || 0;
-      let lv = 0;
-      for (const t of VIP_TIERS) if (total >= t.assets || w >= t.wins) lv = t.lv;
+    list = Object.values(getLocalMembers()).map(m => {
+      const total = (m.wallet || 0) + (m.bank || 0), w = (m.stats && m.stats.wins) || 0;
+      let lv = 0; for (const t of VIP_TIERS) if (total >= t.assets || w >= t.wins) lv = t.lv;
       return { name: m.name, wallet: m.wallet, bank: m.bank, trophies: m.trophies || 0, vip: lv, title: m.title || "" };
     });
   }
@@ -2895,28 +3221,10 @@ async function openLeaderboardModal() {
   body.innerHTML = list.map((u, idx) => `
     <div class="list-row">
       <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-        <b>#${idx + 1}</b>
-        ${renderVipBadgeHTML(u.vip || 0, true)}
-        ${renderTitleTagHTML(u.title, true)}
-        <b>${u.name}</b>
-        <span class="room-meta">🏆 ${u.trophies || 0}</span>
+        <b>#${idx + 1}</b>${renderVipBadgeHTML(u.vip || 0, true)}${renderTitleTagHTML(u.title, true)}<b>${u.name}</b><span class="room-meta">🏆 ${u.trophies || 0}</span>
       </div>
       <b style="color:#fde68a;white-space:nowrap;">$${((u.wallet || 0) + (u.bank || 0)).toLocaleString()}</b>
-    </div>`).join("") + (list.length <= 1 ? `<div style="text-align:center;color:#94a3b8;font-size:12px;margin-top:6px;">目前僅有您一位會員，在 config.js 填入 Firebase 設定即可與所有雲端會員同榜競技！</div>` : "");
-}
-
-function applySettings() {
-  if (!player) return;
-  player.settings.sound = document.getElementById("setSoundStyle").value;
-  player.settings.volume = +document.getElementById("setVolume").value;
-  player.settings.back = document.getElementById("setCardBack").value;
-  player.settings.face = document.getElementById("setCardFace").value;
-  document.getElementById("volLabel").textContent = player.settings.volume;
-  savePlayer(); playSfx("chip");
-}
-function applyVisualClasses() {
-  if (!player) return;
-  document.body.className = `${player.theme} ${player.settings.back} ${player.settings.face}`;
+    </div>`).join("");
 }
 
 function openAdminGate() {
@@ -2930,10 +3238,7 @@ function openAdminGate() {
   document.getElementById("admMarquee").value = sysSettings.announcement;
   document.getElementById("admNewPwd").value = "";
   const grabBtn = document.getElementById("btnSendGrabPacket");
-  if (grabBtn) {
-    grabBtn.disabled = !isCloudMode;
-    grabBtn.textContent = isCloudMode ? "🧧 立即發送全服搶紅包" : "🧧 僅限雲端連線模式使用";
-  }
+  if (grabBtn) { grabBtn.disabled = !isCloudMode; grabBtn.textContent = isCloudMode ? "🧧 立即發送全服搶紅包" : "🧧 僅限雲端連線模式使用"; }
   openModal("adminModal");
 }
 function saveAdminSettings() {
@@ -2955,23 +3260,18 @@ function adminGrantChips() {
 }
 function adminResetTasks() {
   if (!player) return;
-  player.tasks = defaultTasks(); savePlayer(); showToast("🛡️ 每日任務已重置！");
+  player.tasksDaily = defaultDailyTasks(); savePlayer(); showToast("🛡️ 今日每日任務已重置！");
 }
 
-function openModal(id) {
-  if (id === "chatLogModal") renderChatLog();
-  document.getElementById(id).classList.remove("hidden");
-}
+function openModal(id) { if (id === "chatLogModal") renderChatLog(); document.getElementById(id).classList.remove("hidden"); }
 function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
 let toastTimer = null;
 function showToast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg; el.classList.remove("hidden");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
-/* 舞台尺寸即時監聽（開啟籌碼托盤、旋轉螢幕、縮放視窗皆自動重算，零遮擋零變形） */
 let resizeRaf = null;
 function scheduleTableRelayout() {
   if (!G) return;
@@ -2979,36 +3279,25 @@ function scheduleTableRelayout() {
   resizeRaf = requestAnimationFrame(() => renderTable());
 }
 window.addEventListener("resize", scheduleTableRelayout);
-window.addEventListener("orientationchange", () => {
-  forcedLayoutMode = "auto";
-  setTimeout(scheduleTableRelayout, 160);
-});
+window.addEventListener("orientationchange", () => { forcedLayoutMode = "auto"; setTimeout(scheduleTableRelayout, 160); });
 if (typeof ResizeObserver !== "undefined") {
-  const ro = new ResizeObserver(scheduleTableRelayout);
-  ro.observe(document.getElementById("tableStage"));
+  new ResizeObserver(scheduleTableRelayout).observe(document.getElementById("tableStage"));
 }
 
 (function boot() {
   saveSysSettings();
   renderPublicRooms();
-  resetHiLo();
   document.getElementById("chipsGuideBody").innerHTML = CHIP_DENOMS.slice().reverse().map(d =>
     `<div class="list-row"><div style="display:flex;align-items:center;gap:12px;"><div class="casino-chip ${d.cls}"><span class="chip-inner">${d.label}</span></div><b>${d.name}籌碼</b></div><b>面額 $${d.val.toLocaleString()}</b></div>`
   ).join("");
 
   const savedAcc = localStorage.getItem(SESSION_KEY);
   const localMap = getLocalMembers();
-  if (savedAcc && localMap[savedAcc]) {
-    enterMemberSession(savedAcc, localMap[savedAcc]);
-  } else {
-    document.getElementById("authView").classList.remove("hidden");
-  }
+  if (savedAcc && localMap[savedAcc]) enterMemberSession(savedAcc, localMap[savedAcc]);
+  else document.getElementById("authView").classList.remove("hidden");
 
-  if (document.readyState === "loading") {
-    window.addEventListener("DOMContentLoaded", initOptionalFirebase);
-  } else {
-    initOptionalFirebase();
-  }
+  if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", initOptionalFirebase);
+  else initOptionalFirebase();
 })();
 </script>
 </body>
