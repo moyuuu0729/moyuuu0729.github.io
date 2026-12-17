@@ -37,7 +37,7 @@
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
   html, body {
-    margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden;
+    margin: 0; padding: 0; width: 100dvw; height: 100dvh; overflow: hidden;
     background: radial-gradient(circle at 50% 20%, #151e2b 0%, #070a0f 100%);
     color: var(--text-main);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
@@ -126,7 +126,6 @@
     padding: 9px 12px; border-radius: 11px; font-size: 13px;
   }
 
-  /* 防溢出加入房間列 */
   .join-row { display: flex; gap: 8px; width: 100%; align-items: stretch; }
   .join-row input {
     flex: 1 1 auto; min-width: 0; padding: 9px 11px; border-radius: 10px;
@@ -151,13 +150,14 @@
   }
   .room-meta { font-size: 12px; color: var(--text-muted); }
 
-  /* ==================== 遊戲牌桌視圖 (100dvh 零遮擋 + 橫豎屏完全適配) ==================== */
+  /* ==================== 遊戲牌桌視圖 (滿版橫屏 + 零遮擋籌碼) ==================== */
   #gameView {
-    display: flex; flex-direction: column; width: 100%; height: 100dvh; overflow: hidden; position: relative;
+    display: flex; flex-direction: column; width: 100dvw; height: 100dvh; max-width: none;
+    overflow: hidden; position: relative;
     padding-top: var(--safe-top); padding-left: var(--safe-left); padding-right: var(--safe-right);
   }
   .game-topbar {
-    height: 44px; padding: 0 8px; background: rgba(8, 12, 18, 0.94);
+    height: 42px; padding: 0 8px; background: rgba(8, 12, 18, 0.94);
     border-bottom: 1px solid rgba(255,255,255,0.1);
     display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0; z-index: 30;
   }
@@ -168,7 +168,7 @@
     border: 1px solid rgba(245,197,66,0.3); padding: 4px 7px; border-radius: 8px; white-space: nowrap;
   }
 
-  /* 中央牌桌舞台：座位層獨立於 table-stage，絕對不會被牌桌裁切 */
+  /* 中央牌桌舞台 */
   .table-stage {
     flex: 1 1 auto; min-height: 0; position: relative; width: 100%;
     display: flex; align-items: center; justify-content: center; overflow: hidden;
@@ -189,6 +189,10 @@
 
   #seatsLayer {
     position: absolute; inset: 0; pointer-events: none; z-index: 15;
+  }
+  /* 獨立下注籌碼層：位於牌桌絨布上、座位內側，絕不被頭像或底部操作列擋住 */
+  #betsLayer {
+    position: absolute; inset: 0; pointer-events: none; z-index: 22;
   }
 
   /* 桌面中央：底池 + 公牌 + 狀態 */
@@ -268,11 +272,18 @@
     background: linear-gradient(135deg, #fff, #cbd5e1); color: #0f172a; font-size: 10px; font-weight: 900;
     display: flex; align-items: center; justify-content: center; border: 1.5px solid #0f172a; z-index: 6;
   }
+
+  /* 獨立落在牌桌絨布上的下注籌碼堆 */
   .seat-bet-badge {
-    display: inline-flex; align-items: center; gap: 4px; background: rgba(0,0,0,0.75);
-    padding: 2px 7px; border-radius: 999px; font-size: 11px; color: #fde68a; font-weight: 800;
-    border: 1px solid rgba(245,197,66,0.4); margin-top: 2px; white-space: nowrap;
+    position: absolute; transform: translate(-50%, -50%);
+    display: inline-flex; align-items: center; gap: 4px;
+    background: rgba(8, 14, 22, 0.86);
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; color: #fde68a; font-weight: 800;
+    border: 1px solid rgba(245,197,66,0.55);
+    box-shadow: 0 3px 10px rgba(0,0,0,0.65);
+    white-space: nowrap; pointer-events: none;
   }
+
   .chat-bubble {
     position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 5px;
     background: #fff; color: #0f172a; padding: 4px 8px; border-radius: 10px; font-size: 11px; font-weight: 700;
@@ -335,7 +346,6 @@
   }
   .table-chip-token[data-count=""]::after { display: none; }
 
-  /* 托盤與圖鑑大型籌碼：內環白底高對比清晰面額 */
   .casino-chip {
     width: 50px; height: 50px; border-radius: 50%; position: relative;
     display: inline-flex; align-items: center; justify-content: center;
@@ -407,27 +417,45 @@
   }
   .emoji-chip:hover { background: rgba(245,197,66,0.2); }
 
-  /* ==================== 手機橫屏（矮螢幕）超緊湊模式 ==================== */
-  @media (max-height: 520px) {
-    .game-topbar { height: 34px; padding: 0 6px; }
-    .icon-btn { padding: 4px 7px; font-size: 11px; }
-    .action-dock { padding: 4px 8px calc(4px + var(--safe-bottom)); gap: 4px; }
-    .quick-chat-bar { display: none; } /* 橫屏矮視窗改由頂部「💬 聊天」開啟，騰出桌面空間 */
-    .action-btn { padding: 7px 5px; font-size: 11px; }
+  /* ==================== 橫屏滿版專屬優化 ==================== */
+  @media (orientation: landscape) {
+    #gameView {
+      width: 100dvw !important;
+      height: 100dvh !important;
+      max-width: none !important;
+    }
+    .lobby-body {
+      max-width: none;
+      padding: 10px 16px;
+    }
+  }
+
+  /* 手機橫屏（矮螢幕）滿版緊湊模式 */
+  @media (orientation: landscape) and (max-height: 540px) {
+    .game-topbar { height: 32px; padding: 0 8px; }
+    .icon-btn { padding: 3px 7px; font-size: 11px; }
+    .room-badge { padding: 2px 6px; font-size: 10px; }
+    .action-dock { padding: 3px 10px calc(3px + var(--safe-bottom)); gap: 3px; }
+    .quick-chat-bar { display: none; }
+    .action-btn { padding: 6px 8px; font-size: 11px; max-width: 135px; }
     .seat { width: 82px; }
-    .seat-box { padding: 3px 4px; }
-    .avatar-wrap { width: 22px; height: 22px; font-size: 12px; }
-    .timer-svg { width: 30px; height: 30px; }
-    .seat-card-row { height: 34px; }
-    .seat.is-human .seat-card-row { height: 46px; }
-    .seat:not(.is-human) .card { width: 24px; height: 34px; }
-    .seat.is-human .card { width: 34px; height: 48px; }
-    .community-cards { min-height: 48px; }
+    .seat-box { padding: 2px 4px; border-radius: 9px; }
+    .avatar-wrap { width: 20px; height: 20px; font-size: 11px; margin-bottom: 1px; }
+    .timer-svg { width: 28px; height: 28px; }
+    .seat-card-row { height: 32px; }
+    .seat.is-human .seat-card-row { height: 42px; }
+    .seat:not(.is-human) .card { width: 23px; height: 32px; }
+    .seat.is-human .card { width: 32px; height: 44px; }
+    .community-cards { min-height: 46px; gap: 4px; }
     .community-cards .card { width: 34px; height: 48px; }
-    .card .rank { font-size: 11px; }
-    .card .suit { font-size: 13px; }
-    .casino-chip { width: 42px; height: 42px; border-width: 4px; }
-    .casino-chip .chip-inner { width: 26px; height: 26px; font-size: 10px; }
+    .card .rank { font-size: 10px; }
+    .card .suit { font-size: 12px; }
+    .pot-display { padding: 2px 10px; font-size: 12px; }
+    .table-status { font-size: 10px; padding: 2px 8px; }
+    .table-chip-token { width: 20px; height: 20px; font-size: 8px; border-width: 2px; }
+    .seat-bet-badge { padding: 1px 6px; font-size: 10px; }
+    .casino-chip { width: 38px; height: 38px; border-width: 4px; }
+    .casino-chip .chip-inner { width: 24px; height: 24px; font-size: 9px; }
   }
 
   /* 手機直屏（窄螢幕）微調 */
@@ -581,6 +609,7 @@
       <div class="table-status" id="tableStatus">準備發牌...</div>
     </div>
     <div id="seatsLayer"></div>
+    <div id="betsLayer"></div>
   </div>
 
   <!-- 底部操作列 -->
@@ -1018,7 +1047,6 @@ document.addEventListener("webkitfullscreenchange", updateFullscreenButtons);
 async function toggleOrientationMode() {
   const isCurrentlyLandscape = window.innerWidth > window.innerHeight;
   const target = isCurrentlyLandscape ? "portrait" : "landscape";
-  // 嘗試呼叫原生 Screen Orientation API（需全螢幕時較易成功）
   if (screen.orientation && screen.orientation.lock) {
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -1026,15 +1054,13 @@ async function toggleOrientationMode() {
       }
       await screen.orientation.lock(target);
       forcedLayoutMode = "auto";
-      showToast(target === "landscape" ? "已切換為橫屏模式" : "已切換為豎屏模式");
+      showToast(target === "landscape" ? "已切換為橫屏滿版模式" : "已切換為豎屏模式");
       setTimeout(renderTable, 180);
       return;
-    } catch (e) {
-      // 電腦或 iOS 不支援鎖定時，切換牌桌橢圓比例模式並提示
-    }
+    } catch (e) {}
   }
   forcedLayoutMode = (forcedLayoutMode === "portrait") ? "landscape" : "portrait";
-  showToast(forcedLayoutMode === "portrait" ? "已切換為豎屏牌桌排版（手機可直接旋轉螢幕）" : "已切換為橫屏牌桌排版（手機可直接旋轉螢幕）");
+  showToast(forcedLayoutMode === "portrait" ? "已切換為豎屏牌桌排版（手機可直接旋轉螢幕）" : "已切換為橫屏滿版牌桌排版（手機可直接旋轉螢幕）");
   if (G) renderTable();
 }
 
@@ -1227,7 +1253,6 @@ function breakdownChips(amount, maxStacks = 3) {
   return res;
 }
 
-/* 清晰顯示面額與張數的實體籌碼 HTML */
 function renderChipStackHTML(amount, maxStacks = 3) {
   const stacks = breakdownChips(amount, maxStacks);
   return stacks.map(s =>
@@ -1633,44 +1658,54 @@ function checkAchievement(cat) {
 }
 
 /* ============================================================================
-   5. 零裁切響應式牌桌與座位動態運算（自動適配橫屏、豎屏、全螢幕）
+   5. 滿版橫屏 & 零遮擋籌碼座標運算
    ============================================================================ */
 function computeStageLayout(seatCount) {
   const stage = document.getElementById("tableStage");
   const W = stage.clientWidth || window.innerWidth;
-  const H = stage.clientHeight || (window.innerHeight - 150);
+  const H = stage.clientHeight || (window.innerHeight - 130);
 
   const isPortrait = forcedLayoutMode === "portrait" ? true
                    : forcedLayoutMode === "landscape" ? false
-                   : (H > W * 1.05);
+                   : (H > W * 1.02);
 
   const compact = H < 360 || W < 420;
-  const padX = compact ? 44 : 58;
-  const padTop = compact ? 46 : 58;
-  const padBot = compact ? 52 : 66;
+  const padX = isPortrait ? (compact ? 42 : 56) : (compact ? 48 : 66);
+  const padTop = compact ? 38 : 54;
+  const padBot = compact ? 44 : 60;
 
-  // 牌桌本體尺寸：精準保留四周座位安全邊距，絕不溢出可視範圍
-  const maxTW = Math.max(180, W - padX * 2);
-  const maxTH = Math.max(150, H - padTop - padBot);
-  const tableW = isPortrait ? Math.min(maxTW, maxTH * 0.72, 420) : Math.min(maxTW, maxTH * 1.95, 860);
-  const tableH = isPortrait ? Math.min(maxTH, tableW * 1.65, 560) : Math.min(maxTH, tableW * 0.62, 430);
+  const maxTW = Math.max(200, W - padX * 2);
+  const maxTH = Math.max(130, H - padTop - padBot);
+
+  // 橫屏直接撐滿可視寬度，不再鎖死窄比例；豎屏維持直式橢圓
+  const tableW = isPortrait
+    ? Math.min(maxTW, maxTH * 0.72, 420)
+    : Math.min(maxTW * 0.96, 1120);
+  const tableH = isPortrait
+    ? Math.min(maxTH, tableW * 1.65, 560)
+    : Math.min(maxTH * 0.94, 480);
 
   const tableEl = document.getElementById("pokerTable");
   tableEl.style.width = Math.round(tableW) + "px";
   tableEl.style.height = Math.round(tableH) + "px";
 
-  // 座位橢圓半徑：緊貼牌桌外緣，但嚴格限制在舞台安全邊框內
   const cx = W / 2;
   const cy = H / 2;
-  const rx = Math.min(tableW / 2 + (compact ? 10 : 18), W / 2 - padX);
-  const ry = Math.min(tableH / 2 + (compact ? 10 : 16), H / 2 - Math.max(padTop, padBot) + 6);
+  const rx = Math.min(tableW / 2 + (compact ? 6 : 16), W / 2 - padX + 4);
+  const ry = Math.min(tableH / 2 + (compact ? 6 : 14), H / 2 - Math.max(padTop, padBot) + 4);
 
   const positions = [];
   for (let i = 0; i < seatCount; i++) {
     const angle = (Math.PI / 2) + (2 * Math.PI * i / seatCount);
     const x = cx + rx * Math.cos(angle);
     const y = cy + ry * Math.sin(angle);
-    positions.push({ x, y });
+
+    // 下注籌碼落點：從座位往牌桌中心內縮，確保落在絨布內且不擋手牌與頭像
+    const insetRatio = i === 0 ? (compact ? 0.42 : 0.36) : (compact ? 0.36 : 0.32);
+    const bx = x + (cx - x) * insetRatio;
+    const by = y + (cy - y) * insetRatio;
+
+    positions.push({ x, y, bx, by });
   }
   return positions;
 }
@@ -1689,6 +1724,8 @@ function renderTable() {
 
   const positions = computeStageLayout(G.seats.length);
   const layer = document.getElementById("seatsLayer");
+  const betsLayer = document.getElementById("betsLayer");
+
   layer.innerHTML = G.seats.map((s, i) => {
     const p = positions[i];
     const showCards = s.isHuman || (G.street === "showdown" && !s.folded);
@@ -1709,8 +1746,13 @@ function renderTable() {
           <div class="seat-name">${s.name}</div>
           <div class="seat-chips">$${s.chips.toLocaleString()}</div>
         </div>
-        ${s.bet > 0 ? `<div class="seat-bet-badge">${renderChipStackHTML(s.bet, 2)}<span>$${s.bet}</span></div>` : ""}
       </div>`;
+  }).join("");
+
+  betsLayer.innerHTML = G.seats.map((s, i) => {
+    if (s.bet <= 0) return "";
+    const p = positions[i];
+    return `<div class="seat-bet-badge" style="left:${Math.round(p.bx)}px;top:${Math.round(p.by)}px;">${renderChipStackHTML(s.bet, 2)}<span>$${s.bet}</span></div>`;
   }).join("");
 
   updateHudDisplay();
@@ -1737,7 +1779,7 @@ function updateActionButtons() {
 
 function setTableStatus(txt) { document.getElementById("tableStatus").textContent = txt; }
 
-/* 籌碼托盤（內含清晰高對比面額） */
+/* 籌碼托盤 */
 function buildChipTray() {
   const wrap = document.getElementById("chipTrayButtons");
   wrap.innerHTML = CHIP_DENOMS.slice().reverse().map(d =>
@@ -1784,11 +1826,15 @@ function animateChipToPot(seatIdx, amount) {
   const el = document.createElement("div");
   el.className = `fly-chip ${denom.cls}`;
   el.textContent = denom.short;
-  el.style.left = (r1.left + r1.width / 2 - 13) + "px";
-  el.style.top = (r1.top + r1.height / 2 - 13) + "px";
+  const startX = r1.left + r1.width / 2 - 13;
+  const startY = r1.top + r1.height / 2 - 13;
+  const endX = r2.left + r2.width / 2 - 13;
+  const endY = r2.top + r2.height / 2 - 13;
+  el.style.left = startX + "px";
+  el.style.top = startY + "px";
   document.body.appendChild(el);
   requestAnimationFrame(() => {
-    el.style.transform = `translate(${r2.left - r1.left}px, ${r2.top - r1.top}px) scale(0.85)`;
+    el.style.transform = `translate(${endX - startX}px, ${endY - startY}px) scale(0.85)`;
     el.style.opacity = "0.2";
   });
   setTimeout(() => el.remove(), 600);
@@ -2215,7 +2261,10 @@ function showToast(msg) {
 }
 
 window.addEventListener("resize", () => { if (G) renderTable(); });
-window.addEventListener("orientationchange", () => { setTimeout(() => { if (G) renderTable(); }, 180); });
+window.addEventListener("orientationchange", () => {
+  forcedLayoutMode = "auto";
+  setTimeout(() => { if (G) renderTable(); }, 180);
+});
 
 (function boot() {
   saveSysSettings();
