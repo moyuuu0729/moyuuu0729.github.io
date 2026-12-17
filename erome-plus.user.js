@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.15
+// @version      5.2.16
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.15';
+    const SCRIPT_VERSION = '5.2.16';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🚀 抖音模式改採虛擬化三層跟手滑動引擎（取代原生多頁堆疊捲動），徹底根除多頁時上下滑亂跳回前幾部的問題，滑動更平滑且底部進度條常駐不跑位',
+        '⏩ 抖音模式長按 2 倍速時自動隱藏周圍介面按鈕與進度條，僅留純淨影片畫面，手指放開解除倍速後即時恢復顯示',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -2171,12 +2171,22 @@
             white-space: nowrap;
         }
 
-        /* 專注模式 */
+        /* 專注模式 & 長按倍速自動隱藏周圍按鈕 */
         #ef-feed-overlay.focus-mode #ef-feed-topbar,
         #ef-feed-overlay.focus-mode #ef-feed-counter,
         #ef-feed-overlay.focus-mode #ef-author-bar,
         #ef-feed-overlay.focus-mode .ef-side-actions,
-        #ef-feed-overlay.focus-mode .ef-slide-bottom {
+        #ef-feed-overlay.focus-mode .ef-slide-bottom,
+        #ef-feed-overlay.speed-boosting #ef-feed-topbar,
+        #ef-feed-overlay.speed-boosting #ef-feed-counter,
+        #ef-feed-overlay.speed-boosting #ef-fav-cat-bar,
+        #ef-feed-overlay.speed-boosting #ef-author-bar,
+        #ef-feed-overlay.speed-boosting .ef-side-actions,
+        #ef-feed-overlay.speed-boosting .ef-slide-bottom,
+        #ef-feed-overlay.speed-boosting .ef-fs-bottom-right,
+        #ef-feed-overlay.speed-boosting #ef-transform-reset-btn,
+        #ef-feed-overlay.speed-boosting #ef-focus-exit-btn,
+        #ef-feed-overlay.speed-boosting #ef-unmute-hint {
             opacity: 0 !important;
             pointer-events: none !important;
         }
@@ -8658,6 +8668,7 @@
                 isLongPressing = false;
                 video.playbackRate = config.playbackRate;
                 speedPill()?.classList.remove('show');
+                document.getElementById('ef-feed-overlay')?.classList.remove('speed-boosting');
                 return true;
             }
             return false;
@@ -8794,6 +8805,8 @@
                 const boostRate = config.playbackRate >= LONG_PRESS_SPEED ? 2.5 : LONG_PRESS_SPEED;
                 video.playbackRate = boostRate;
                 if (video.paused) video.play().catch(() => {});
+                closeAllSideMoreMenus();
+                document.getElementById('ef-feed-overlay')?.classList.add('speed-boosting');
                 const pill = speedPill();
                 if (pill) {
                     pill.textContent = `⏩ ${boostRate}x 倍速播放中`;
@@ -9686,7 +9699,7 @@
         if (feedFocusMode) setFocusMode(false, false);
 
         const overlay = document.getElementById('ef-feed-overlay');
-        if (overlay) overlay.classList.remove('open');
+        if (overlay) overlay.classList.remove('open', 'speed-boosting');
         document.documentElement.classList.remove('ef-feed-open');
         document.body.classList.remove('ef-feed-open');
         restoreScroll();
