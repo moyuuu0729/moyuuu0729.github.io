@@ -66,34 +66,23 @@
   button.vip-badge { cursor: pointer; }
   button.vip-badge:hover { filter: brightness(1.15); }
 
-  /* VIP 0: 簡約灰 */
   .vip-lv-0 { background: #334155; color: #cbd5e1; border-color: #64748b; }
-  /* VIP 1: 青銅質感 */
   .vip-lv-1 { background: linear-gradient(135deg, #b45309, #78350f); color: #fed7aa; border-color: #f59e0b; }
-  /* VIP 2: 白銀金屬 */
   .vip-lv-2 { background: linear-gradient(135deg, #e2e8f0, #94a3b8); color: #0f172a; border-color: #f8fafc; box-shadow: 0 0 6px rgba(226,232,240,0.4); }
-  /* VIP 3: 輝煌黃金 */
   .vip-lv-3 { background: linear-gradient(135deg, #fde047, #d97706); color: #1c1917; border-color: #fef9c3; box-shadow: 0 0 10px rgba(245,197,66,0.55); }
-  /* VIP 4: 冰藍白金 */
   .vip-lv-4 { background: linear-gradient(135deg, #bae6fd, #38bdf8, #0284c7); color: #082f49; border-color: #e0f2fe; box-shadow: 0 0 11px rgba(56,189,248,0.65); }
-  /* VIP 5: 翡翠碧玉 */
   .vip-lv-5 { background: linear-gradient(135deg, #6ee7b7, #10b981, #047857); color: #022c22; border-color: #a7f3d0; box-shadow: 0 0 12px rgba(16,185,129,0.7); }
-  /* VIP 6: 皇家紫晶 */
   .vip-lv-6 { background: linear-gradient(135deg, #e879f9, #9333ea, #581c87); color: #fdf4ff; border-color: #f5d0fe; box-shadow: 0 0 14px rgba(192,132,252,0.8); }
-  /* VIP 7: 烈焰紅寶 */
   .vip-lv-7 { background: linear-gradient(135deg, #fb7185, #dc2626, #7f1d1d); color: #fff1f2; border-color: #fde047; box-shadow: 0 0 15px rgba(244,63,94,0.85); }
-  /* VIP 8: 黑曜尊金 + 流光 */
   .vip-lv-8 {
     background: linear-gradient(135deg, #18181b, #27272a, #09090b); color: #fde047;
     border: 1.5px solid #facc15; box-shadow: 0 0 14px rgba(250,204,21,0.85), inset 0 0 8px rgba(250,204,21,0.35);
   }
-  /* VIP 9: 星鑽幻彩 + 流光 */
   .vip-lv-9 {
     background: linear-gradient(135deg, #22d3ee, #6366f1, #ec4899); color: #fff;
     border: 1.5px solid #e0f2fe; box-shadow: 0 0 16px rgba(99,102,241,0.9), 0 0 6px #22d3ee;
     text-shadow: 0 1px 4px rgba(0,0,0,0.7);
   }
-  /* VIP 10: 帝王至尊七彩流光皇冠 */
   .vip-lv-10 {
     background: linear-gradient(90deg, #f59e0b, #fde047, #ec4899, #8b5cf6, #38bdf8, #f59e0b);
     background-size: 260% 100%;
@@ -329,7 +318,6 @@
     border-radius: 8px; text-align: center; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
-  /* HUD 放左上角，永遠不與正上方座位重疊 */
   .hud-pill {
     position: absolute; top: 6px; left: 8px; z-index: 25;
     background: rgba(10, 16, 26, 0.92); border: 1px solid rgba(59,130,246,0.5);
@@ -736,7 +724,7 @@
       </div>
 
       <div class="form-group">
-        <label>快速加入（選擇座位人數）</label>
+        <label>快速加入（選擇座位人數｜最低門檻 $200）</label>
         <div class="join-row">
           <select id="quickSeats">
             <option value="2">2 人單挑桌</option>
@@ -748,10 +736,10 @@
         </div>
       </div>
 
-      <button class="btn-gold" style="width:100%;" onclick="openModal('createRoomModal')">➕ 自訂創建房間（盲注 / 帶入 / 私人房）</button>
+      <button class="btn-gold" style="width:100%;" onclick="openModal('createRoomModal')">➕ 自訂創建房間（盲注 / 最低籌碼 / 私人房）</button>
 
       <div class="form-group">
-        <label>加入 6 碼房間</label>
+        <label>加入 6 碼房間（最低門檻 $200）</label>
         <div class="join-row">
           <input id="joinCodeInput" maxlength="6" placeholder="輸入房號 (例: A1B2C3)" style="text-transform:uppercase;" />
           <button class="btn-primary" onclick="joinByCode()">加入房間</button>
@@ -869,15 +857,19 @@
       </div>
       <div class="grid-2">
         <div class="form-group">
-          <label>帶入籌碼 (從錢包扣除)</label>
-          <input id="crBuyin" type="number" class="form-input" value="500" min="50" step="50" />
+          <label>最低加入籌碼 (門檻)</label>
+          <input id="crMinBuyin" type="number" class="form-input" value="200" min="50" step="50" />
         </div>
         <div class="form-group">
-          <label>房間類型</label>
-          <select id="crVisibility" class="form-input">
-            <option value="public">公開房間</option><option value="private">私人 (僅房號)</option>
-          </select>
+          <label>我的帶入籌碼</label>
+          <input id="crBuyin" type="number" class="form-input" value="500" min="50" step="50" />
         </div>
+      </div>
+      <div class="form-group">
+        <label>房間類型</label>
+        <select id="crVisibility" class="form-input">
+          <option value="public">公開房間</option><option value="private">私人 (僅房號)</option>
+        </select>
       </div>
       <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="crFillAI" checked /> 自動補滿擬人化 AI 對手</label>
       <button class="btn-primary" onclick="createRoom()">🚀 立即開桌</button>
@@ -1393,7 +1385,7 @@ function enterMemberSession(acc, profile) {
 }
 
 function logoutMember() {
-  if (G) leaveTable();
+  if (G) leaveTable(true);
   localStorage.removeItem(SESSION_KEY);
   currentAccount = null;
   player = null;
@@ -1653,7 +1645,7 @@ function estimateEquity(hole, comm, oppCount) {
 }
 
 /* ============================================================================
-   4. 德州撲克牌桌引擎
+   4. 德州撲克牌桌引擎（含最低籌碼門檻 & 中途離桌不退籌碼）
    ============================================================================ */
 let G = null;
 let turnTimerHandle = null;
@@ -1682,25 +1674,28 @@ function renderChipStackHTML(amount, maxStacks = 3) {
   ).join("");
 }
 
-function startTableSession({ roomCode, maxSeats, sb, buyin, isTourney = false, tourneyName = "", entryFee = 0 }) {
+function startTableSession({ roomCode, maxSeats, sb, buyin, minBuyin = 0, isTourney = false, tourneyName = "", entryFee = 0 }) {
   if (!player) return;
-  if (!isTourney && player.wallet < buyin) {
-    showToast("錢包籌碼不足！請先去銀行提領或玩小遊戲賺籌碼。");
+  const reqMin = isTourney ? entryFee : Math.max(sb * 20, minBuyin || 0);
+
+  if (!isTourney && player.wallet < reqMin) {
+    showToast(`❌ 籌碼不足！此房間最低需 $${reqMin.toLocaleString()} 才能加入。`);
     return;
   }
   if (isTourney && player.wallet < entryFee) {
-    showToast("報名費不足！");
+    showToast(`❌ 報名費不足！需 $${entryFee.toLocaleString()}。`);
     return;
   }
 
-  player.wallet -= isTourney ? entryFee : buyin;
+  const actualBuyin = isTourney ? buyin : Math.max(reqMin, Math.min(player.wallet, buyin || reqMin));
+  player.wallet -= isTourney ? entryFee : actualBuyin;
   savePlayer();
 
   const seats = [];
   seats.push({
     idx: 0, isHuman: true, name: player.name, avatar: "😎", frame: player.frame,
     vip: getVipLevel(), title: player.title || "",
-    chips: buyin, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
+    chips: actualBuyin, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
     tag: "", tagCls: "", eliminated: false
   });
   const pool = AI_PROFILES.slice().sort(() => Math.random() - 0.5);
@@ -1709,13 +1704,13 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, isTourney = false, t
     seats.push({
       idx: i, isHuman: false, name: ai.name, avatar: ai.avatar, style: ai.style, frame: ai.frame,
       vip: ai.vip, title: ai.title,
-      chips: buyin, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
+      chips: actualBuyin, cards: [], bet: 0, totalBet: 0, folded: false, allIn: false, acted: false,
       tag: "", tagCls: "", eliminated: false
     });
   }
 
   G = {
-    roomCode, maxSeats, sb, bb: sb * 2, isTourney, tourneyName, entryFee,
+    roomCode, maxSeats, sb, bb: sb * 2, minBuyin: reqMin, isTourney, tourneyName, entryFee,
     tourneyPrizePool: entryFee * maxSeats, tourneyBlindLevel: 1, tourneySecLeft: 180,
     dealerIdx: 0, seats, deck: [], comm: [], pot: 0, currentBet: 0, minRaise: sb * 2,
     street: "idle", activeIdx: -1, turnLeft: sysSettings.turnSeconds,
@@ -1724,7 +1719,9 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, isTourney = false, t
 
   document.getElementById("lobbyView").classList.add("hidden");
   document.getElementById("gameView").classList.remove("hidden");
-  document.getElementById("tableRoomBadge").textContent = isTourney ? `🏆 ${tourneyName}` : `房號:${roomCode} ${maxSeats}人 $${sb}/$${sb*2}`;
+  document.getElementById("tableRoomBadge").textContent = isTourney
+    ? `🏆 ${tourneyName}`
+    : `房號:${roomCode} ${maxSeats}人 $${sb}/$${sb*2} (低消$${reqMin})`;
   const tBadge = document.getElementById("tourneyBadge");
   tBadge.classList.toggle("hidden", !isTourney);
 
@@ -1750,12 +1747,26 @@ function startTableSession({ roomCode, maxSeats, sb, buyin, isTourney = false, t
   startNewHand();
 }
 
-function leaveTable() {
+function leaveTable(force = false) {
+  if (G && !force) {
+    const me = G.seats[0];
+    const isMidGame = G.street !== "showdown" && G.street !== "idle";
+    if (!G.isTourney && isMidGame && me && me.chips > 0) {
+      const ok = confirm(
+        `⚠️ 目前牌局正在進行中！\n\n中途離開遊戲將「不會返回」桌上剩餘的 $${me.chips.toLocaleString()} 籌碼。\n確定要強制離桌嗎？`
+      );
+      if (!ok) return;
+    }
+  }
+
   clearInterval(turnTimerHandle); clearTimeout(aiThinkHandle); clearInterval(tourneyTimerHandle);
   if (G) {
-    if (!G.isTourney && player) {
-      const me = G.seats[0];
-      if (me && me.chips > 0) {
+    const me = G.seats[0];
+    const isMidGame = G.street !== "showdown" && G.street !== "idle";
+    if (!G.isTourney && player && me && me.chips > 0) {
+      if (isMidGame) {
+        showToast(`⚠️ 中途離桌，桌上 $${me.chips.toLocaleString()} 籌碼不予退還！`);
+      } else {
         player.wallet += me.chips;
         showToast(`已離桌，退回 $${me.chips.toLocaleString()} 至錢包`);
       }
@@ -1791,18 +1802,18 @@ function startNewHand() {
       if (reward > 0) player.wallet += reward;
       savePlayer();
       alert(`錦標賽結束！您獲得第 ${rank} 名${reward > 0 ? `，獎金 $${reward}` : ""}！`);
-      leaveTable(); return;
+      leaveTable(true); return;
     }
     if (alive.length === 1 && alive[0].isHuman) {
       const reward = Math.floor(G.tourneyPrizePool * 0.5);
       player.wallet += reward; player.trophies += 1; savePlayer(); playSfx("win");
       alert(`🏆 恭喜奪得 ${G.tourneyName} 冠軍！獲得獎金 $${reward.toLocaleString()} 與永久獎盃！`);
-      leaveTable(); return;
+      leaveTable(true); return;
     }
   } else {
     if (G.seats[0].chips <= 0) {
       showToast("您的桌上籌碼已用完，請離桌補碼或至銀行提領！");
-      leaveTable(); return;
+      leaveTable(true); return;
     }
     G.seats.forEach(s => { if (!s.isHuman && s.chips <= 0) { s.chips = G.bb * 25; s.eliminated = false; } });
   }
@@ -2102,7 +2113,6 @@ function computeStageLayout(seatCount) {
                    : forcedLayoutMode === "landscape" ? false
                    : (H > W * 1.05);
 
-  // 依舞台尺寸與人數等比縮放座位（維持原始比例，絕不拉扁變形）
   let seatScale = 1;
   if (H < 340 || W < 400) seatScale = 0.78;
   else if (H < 430 || W < 540) seatScale = 0.86;
@@ -2119,10 +2129,8 @@ function computeStageLayout(seatCount) {
   const availW = Math.max(160, W - padX * 2);
   const availH = Math.max(110, H - padTop - padBot);
 
-  // 嚴格鎖定牌桌橢圓比例，避免過度壓扁或拉伸變形
   let tableW, tableH;
   if (isPortrait) {
-    // 直式橢圓：寬高比維持在 0.60 ~ 0.72
     const targetRatio = 0.64;
     if (availW / availH > targetRatio) {
       tableH = Math.min(availH, 580);
@@ -2132,7 +2140,6 @@ function computeStageLayout(seatCount) {
       tableH = Math.min(availH, tableW / targetRatio);
     }
   } else {
-    // 橫式滿版橢圓：寬高比維持在 1.75 ~ 2.25
     const targetRatio = 1.95;
     if (availW / availH > targetRatio) {
       tableH = Math.min(availH, 480);
@@ -2147,7 +2154,6 @@ function computeStageLayout(seatCount) {
   tableEl.style.width = Math.round(tableW) + "px";
   tableEl.style.height = Math.round(tableH) + "px";
 
-  // 中央公牌與底池區依牌桌內部可用空間等比縮放，絕不撞到任何座位或籌碼
   const centerEl = document.getElementById("tableCenter");
   const centerScale = Math.max(0.62, Math.min(1, Math.min((tableW - 44) / 255, (tableH - 36) / 138)));
   centerEl.style.transform = `translate(-50%, -50%) scale(${centerScale.toFixed(3)})`;
@@ -2157,7 +2163,6 @@ function computeStageLayout(seatCount) {
   const rx = Math.min(tableW / 2 + Math.round(12 * seatScale), W / 2 - padX);
   const ry = Math.min(tableH / 2 + Math.round(10 * seatScale), H / 2 - Math.max(padTop, padBot) + 4);
 
-  // 計算下注籌碼安全落點（落在座位內緣與中央公牌外緣之間）
   const innerClearX = (245 * centerScale) / 2 + 24;
   const innerClearY = (128 * centerScale) / 2 + 18;
 
@@ -2375,38 +2380,42 @@ function saveNickname() {
 
 function quickJoin() {
   if (!player) return;
+  const minBuyin = 200;
+  if (player.wallet < minBuyin) return showToast(`❌ 籌碼不足！快速加入最低需 $${minBuyin} 籌碼。`);
   const buyin = Math.min(player.wallet, 500);
-  if (buyin < 50) return showToast("籌碼不足 $50，請先去銀行提領或玩小遊戲！");
   const maxSeats = +(document.getElementById("quickSeats")?.value || 6);
-  startTableSession({ roomCode: "Q" + Math.floor(10000 + Math.random() * 89999), maxSeats, sb: 10, buyin });
+  startTableSession({ roomCode: "Q" + Math.floor(10000 + Math.random() * 89999), maxSeats, sb: 10, buyin, minBuyin });
 }
 
 function createRoom() {
   if (!player) return;
   const maxSeats = +document.getElementById("crSeats").value;
   const sb = +document.getElementById("crBlinds").value;
-  const buyin = +document.getElementById("crBuyin").value;
+  const minBuyin = Math.max(sb * 20, +document.getElementById("crMinBuyin").value || 200);
+  const buyin = Math.max(minBuyin, +document.getElementById("crBuyin").value || minBuyin);
   const vis = document.getElementById("crVisibility").value;
+  if (player.wallet < minBuyin) return showToast(`❌ 您的錢包不足最低門檻 $${minBuyin.toLocaleString()}！`);
   const code = Math.random().toString(36).slice(2, 8).toUpperCase();
   closeModal("createRoomModal");
 
   if (vis === "public") {
     const rooms = JSON.parse(localStorage.getItem(ROOMS_KEY) || "[]");
-    rooms.unshift({ code, host: player.name, maxSeats, sb, buyin, ts: Date.now() });
+    rooms.unshift({ code, host: player.name, maxSeats, sb, buyin, minBuyin, ts: Date.now() });
     localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms.slice(0, 10)));
-    if (isCloudMode && fbDb) fbDb.collection("poker_rooms").doc(code).set({ code, host: player.name, maxSeats, sb, buyin, ts: Date.now() }).catch(() => {});
+    if (isCloudMode && fbDb) fbDb.collection("poker_rooms").doc(code).set({ code, host: player.name, maxSeats, sb, buyin, minBuyin, ts: Date.now() }).catch(() => {});
     renderPublicRooms();
   }
-  startTableSession({ roomCode: code, maxSeats, sb, buyin });
+  startTableSession({ roomCode: code, maxSeats, sb, buyin, minBuyin });
 }
 
 function joinByCode() {
   if (!player) return;
   const code = document.getElementById("joinCodeInput").value.trim().toUpperCase();
   if (code.length < 4) return showToast("請輸入正確的房間代碼");
+  const minBuyin = 200;
+  if (player.wallet < minBuyin) return showToast(`❌ 籌碼不足！加入房間最低需 $${minBuyin}。`);
   const buyin = Math.min(player.wallet, 500);
-  if (buyin < 50) return showToast("錢包籌碼不足！");
-  startTableSession({ roomCode: code, maxSeats: 6, sb: 10, buyin });
+  startTableSession({ roomCode: code, maxSeats: 6, sb: 10, buyin, minBuyin });
 }
 
 function renderPublicRooms(cloudList = null) {
@@ -2416,11 +2425,14 @@ function renderPublicRooms(cloudList = null) {
     el.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:10px;">目前尚無公開房間，點擊上方「創建房間」或「快速加入」立即開桌！</div>`;
     return;
   }
-  el.innerHTML = rooms.map(r => `
+  el.innerHTML = rooms.map(r => {
+    const reqMin = r.minBuyin || (r.sb * 20);
+    return `
     <div class="room-item">
-      <div><b>房號 ${r.code}</b> <span class="room-meta">房主: ${r.host}</span><div class="room-meta">${r.maxSeats}人桌 | 盲注 $${r.sb}/$${r.sb*2}</div></div>
-      <button class="btn-primary" style="padding:7px 12px;" onclick="startTableSession({roomCode:'${r.code}',maxSeats:${r.maxSeats},sb:${r.sb},buyin:Math.min(player.wallet,${r.buyin})})">加入</button>
-    </div>`).join("");
+      <div><b>房號 ${r.code}</b> <span class="room-meta">房主: ${r.host}</span><div class="room-meta">${r.maxSeats}人桌 | 盲注 $${r.sb}/$${r.sb*2} | 最低 $${reqMin}</div></div>
+      <button class="btn-primary" style="padding:7px 12px;" onclick="startTableSession({roomCode:'${r.code}',maxSeats:${r.maxSeats},sb:${r.sb},minBuyin:${reqMin},buyin:Math.min(player.wallet,${r.buyin})})">加入</button>
+    </div>`;
+  }).join("");
 }
 
 function listenCloudRooms() {
