@@ -27,11 +27,11 @@ window.POKER_SITE_CONFIG = {
   // 【選填】Firebase 設定：填入您的專案金鑰即可自動啟用跨裝置多人連線與全服排行榜
   // 若維持空字串 ""，系統將自動使用本機模式運作
   firebaseConfig: {
-    apiKey: "",
-    authDomain: "",
-    projectId: "",
-    storageBucket: "",
-    messagingSenderId: "",
-    appId: ""
+    apiKey: "AIzaSyBuRV-5CRme2dkLo6UXSEe9MWDGTAsRols",
+    authDomain: "mingtw0729.firebaseapp.com",
+    projectId: "mingtw0729",
+    storageBucket: "mingtw0729.firebasestorage.app",
+    messagingSenderId: "205639212450",
+    appId: "1:205639212450:web:1944829428e6cf6158e6fb"
   }
 };
