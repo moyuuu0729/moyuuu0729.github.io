@@ -8894,14 +8894,6 @@
             <div class="ef-pause-indicator">▶</div>
             <div class="ef-side-actions">
                 <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-prev-video" type="button" title="上一個影片 (W / ↑)">▲</button>
-                    <span class="ef-action-label">上一部</span>
-                </div>
-                <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-next-video" type="button" title="下一個影片 (S / ↓)">▼</button>
-                    <span class="ef-action-label">下一部</span>
-                </div>
-                <div class="ef-action-wrap">
                     <button class="ef-action-btn ef-btn-fav ${liked ? 'is-fav' : ''}" type="button" title="收藏並選擇類別 (L)">${liked ? '❤️' : '🤍'}</button>
                     <span class="ef-action-label ef-lbl-fav">${escapeHtml(formatFavShortLabel(favItem))}</span>
                 </div>
@@ -8942,6 +8934,14 @@
                             <span class="ef-action-label">原相簿</span>
                         </div>
                     </div>
+                </div>
+                <div class="ef-action-wrap">
+                    <button class="ef-action-btn ef-btn-prev-video" type="button" title="上一個影片 (W / ↑)">▲</button>
+                    <span class="ef-action-label">上一部</span>
+                </div>
+                <div class="ef-action-wrap">
+                    <button class="ef-action-btn ef-btn-next-video" type="button" title="下一個影片 (S / ↓)">▼</button>
+                    <span class="ef-action-label">下一部</span>
                 </div>
             </div>
             <div class="ef-slide-bottom">
