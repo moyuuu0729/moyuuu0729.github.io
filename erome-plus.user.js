@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.22
+// @version      5.2.23
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.22';
+    const SCRIPT_VERSION = '5.2.23';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,9 +92,9 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '⏯️ 浮動面板與抖音頂部列「續看上次影片」按鈕直接顯示頁碼／頁內編號／時間摘要',
-        '⚡ 智慧雙向預載：本頁剩餘 ≤2 部或最後一篇超過 2 部且滑到該篇第 1 部時，自動預載下一頁；滑到前段（≤2 部）且有上一頁時自動背景預載上一頁',
-        '📊 收藏匯出／匯入新增差異比對預覽（顯示新增／更新分類／略過重複數量，確認後再匯入）',
+        '🗑️ 移除浮動面板內的「續看上次影片」按鈕，保留頁面上方續播提示列',
+        '🔘 新增「顯示上方續播提示」開關，可自由決定重載後是否顯示上方續放提示',
+        '🔧 修復上方續播提示列點擊後無法開啟播放的問題（改為同步開啟探索模式並支援以影片路徑／相簿比對定位）',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -113,6 +113,7 @@
         hidePhotos: true,
         autoNextPage: true,
         autoResumeOnLoad: false,
+        resumePromptEnabled: true,
         deepScan: true,
         panelCollapsed: false,
         feedAutoNext: false,
@@ -140,6 +141,7 @@
         hidePhotos: GM_getValue('hidePhotos', DEFAULT_CONFIG.hidePhotos),
         autoNextPage: GM_getValue('autoNextPage', DEFAULT_CONFIG.autoNextPage),
         autoResumeOnLoad: GM_getValue('autoResumeOnLoad', DEFAULT_CONFIG.autoResumeOnLoad),
+        resumePromptEnabled: GM_getValue('resumePromptEnabled', DEFAULT_CONFIG.resumePromptEnabled),
         deepScan: GM_getValue('deepScan', DEFAULT_CONFIG.deepScan),
         panelCollapsed: GM_getValue('panelCollapsed', DEFAULT_CONFIG.panelCollapsed),
         feedAutoNext: GM_getValue('feedAutoNext', DEFAULT_CONFIG.feedAutoNext),
@@ -5353,10 +5355,23 @@
         if (!record) return false;
         const { albumUrl, videoSrc, clipIndex } = record;
 
+        const albumKey = normalizeAlbumKey(albumUrl);
+        const sameUrl = (a, b) => {
+            if (!a || !b) return false;
+            if (a === b) return true;
+            try {
+                const ua = new URL(a, window.location.origin);
+                const ub = new URL(b, window.location.origin);
+                return ua.origin === ub.origin && ua.pathname === ub.pathname;
+            } catch (_) {
+                return false;
+            }
+        };
+
         // 1) 若已在影片池中，直接開啟抖音模式跳到該影片
-        let targetIdx = videoSrc ? feedVideos.findIndex((v) => v.src === videoSrc) : -1;
+        let targetIdx = videoSrc ? feedVideos.findIndex((v) => sameUrl(v.src, videoSrc)) : -1;
         if (targetIdx === -1 && albumUrl) {
-            targetIdx = feedVideos.findIndex((v) => v.albumUrl === albumUrl);
+            targetIdx = feedVideos.findIndex((v) => sameUrl(v.albumUrl, albumUrl) || (albumKey && normalizeAlbumKey(v.albumUrl) === albumKey));
         }
         if (targetIdx !== -1) {
             openFeedMode('explore', targetIdx);
@@ -5409,7 +5424,12 @@
         if (targetUrl && curUrl === targetUrl) {
             if (mode === 'feed') {
                 launchFeedAtRecordedVideo(record).then((ok) => {
-                    if (!ok) openFeedMode('explore', 0);
+                    if (!ok) {
+                        openFeedMode('explore', 0);
+                        if (feedVideos.length === 0 && !IS_ALBUM_PAGE && nextPageUrl && !isLoadingNextPage) {
+                            loadNextPage(true);
+                        }
+                    }
                 });
             } else {
                 if (feedOpen) closeFeedMode();
@@ -5905,6 +5925,11 @@
 
         // 先檢查是否有剛跨頁跳轉過來的「標註」或「直接開抖音」待執行任務
         tryConsumePendingResumeAction();
+
+        if (!config.resumePromptEnabled) {
+            document.getElementById('ef-resume-bar')?.remove();
+            return;
+        }
 
         const curPage = getCurrentPageNumber(window.location.href);
         const routeKey = getResumeRouteKey(window.location.href);
@@ -10489,6 +10514,7 @@
         setChk('ef-chk-photos', config.hidePhotos);
         setChk('ef-chk-infinite', config.autoNextPage);
         setChk('ef-chk-auto-resume', config.autoResumeOnLoad);
+        setChk('ef-chk-resume-prompt', config.resumePromptEnabled);
         setChk('ef-chk-deep', config.deepScan);
         setChk('ef-chk-hide-watched', config.hideWatched);
         setChk('ef-chk-feed-skip-watched', config.feedSkipWatched);
@@ -10584,6 +10610,7 @@
                     'hidePhotos',
                     'autoNextPage',
                     'autoResumeOnLoad',
+                    'resumePromptEnabled',
                     'deepScan',
                     'panelCollapsed',
                     'feedAutoNext',
@@ -12490,6 +12517,10 @@
                         <input type="checkbox" id="ef-chk-auto-resume" ${config.autoResumeOnLoad ? 'checked' : ''}>
                     </label>
                     <label class="ef-row">
+                        <span>顯示上方續播提示</span>
+                        <input type="checkbox" id="ef-chk-resume-prompt" ${config.resumePromptEnabled ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
                         <span>列表深度掃描</span>
                         <input type="checkbox" id="ef-chk-deep" ${config.deepScan ? 'checked' : ''}>
                     </label>` : ''}
@@ -12618,14 +12649,7 @@
         });
 
         panel.querySelector('#ef-open-feed-btn').addEventListener('click', () => openFeedMode('explore'));
-        const resumePanelBtn = document.createElement('button');
-        resumePanelBtn.id = 'ef-resume-last-btn';
-        resumePanelBtn.className = 'ef-panel-btn ef-panel-subbtn';
-        resumePanelBtn.type = 'button';
-        resumePanelBtn.textContent = '⏯️ 續看上次影片';
-        resumePanelBtn.addEventListener('click', resumeLastWatchedVideo);
-        panel.querySelector('#ef-open-feed-btn').insertAdjacentElement('afterend', resumePanelBtn);
-        updateResumeSummaryUI();
+
         panel.querySelector('#ef-open-fav-btn').addEventListener('click', openFavManager);
         panel.querySelector('#ef-open-hist-btn').addEventListener('click', openWatchHistoryModal);
         panel.querySelector('#ef-open-follow-btn').addEventListener('click', openFollowModal);
@@ -12755,6 +12779,19 @@
                 config.autoResumeOnLoad = e.target.checked;
                 saveConfig();
                 showToast(config.autoResumeOnLoad ? '已開啟：重載自動續播上次影片' : '已關閉：重載自動續播');
+            });
+        }
+        const resumePromptChk = panel.querySelector('#ef-chk-resume-prompt');
+        if (resumePromptChk) {
+            resumePromptChk.addEventListener('change', (e) => {
+                config.resumePromptEnabled = e.target.checked;
+                saveConfig();
+                if (!e.target.checked) {
+                    document.getElementById('ef-resume-bar')?.remove();
+                } else {
+                    initResumeBreakpoint();
+                }
+                showToast(config.resumePromptEnabled ? '已開啟：上方續播提示列' : '已關閉：上方續播提示列');
             });
         }
 
