@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.18
+// @version      5.2.21
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.18';
+    const SCRIPT_VERSION = '5.2.21';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🔗 觀看紀錄與斷點續刷改以「影片網址／相簿」統一合併同一部影片，不再把累積部數與續播頁內第幾部拆成兩筆分開；重載後頂部提示列精準顯示實際紀錄的頁碼與影片資訊',
+        '🛡️ loadPrevPage 補上與 loadNextPage 一致的去重、429 限速冷卻、已存在卡片防重複插入與影片來源去重檢查',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -110,6 +110,7 @@
         onlyVertical: true,
         hidePhotos: true,
         autoNextPage: true,
+        autoResumeOnLoad: false,
         deepScan: true,
         panelCollapsed: false,
         feedAutoNext: false,
@@ -136,6 +137,7 @@
         onlyVertical: GM_getValue('onlyVertical', DEFAULT_CONFIG.onlyVertical),
         hidePhotos: GM_getValue('hidePhotos', DEFAULT_CONFIG.hidePhotos),
         autoNextPage: GM_getValue('autoNextPage', DEFAULT_CONFIG.autoNextPage),
+        autoResumeOnLoad: GM_getValue('autoResumeOnLoad', DEFAULT_CONFIG.autoResumeOnLoad),
         deepScan: GM_getValue('deepScan', DEFAULT_CONFIG.deepScan),
         panelCollapsed: GM_getValue('panelCollapsed', DEFAULT_CONFIG.panelCollapsed),
         feedAutoNext: GM_getValue('feedAutoNext', DEFAULT_CONFIG.feedAutoNext),
@@ -5205,23 +5207,35 @@
     function recordWatchHistory(item, slideIdx) {
         if (!item || !item.src || feedMode !== 'explore') return;
 
-        // 找出這部影片所屬卡片的實際頁碼與頁面網址
+        // 找出這部影片所屬卡片的實際頁碼、頁面網址，並建立「相簿 -> 頁碼」對照表以計算穩定的「頁內第幾部」
         let pageUrl = lastFetchedPageUrl || INITIAL_NORMALIZED_URL;
         let realPage = getCurrentPageNumber(pageUrl);
-        if (item.albumUrl) {
-            const cards = document.querySelectorAll('.album[data-ef-album-url], div[id^="album-"][data-ef-album-url]');
-            for (const c of cards) {
-                if (c.dataset.efAlbumUrl === item.albumUrl) {
-                    if (c.dataset.efPageUrl) pageUrl = c.dataset.efPageUrl;
-                    if (c.dataset.efRealPage) realPage = Number(c.dataset.efRealPage) || realPage;
-                    break;
-                }
+        const albumToRealPage = new Map();
+        document.querySelectorAll('.album[data-ef-album-url], div[id^="album-"][data-ef-album-url]').forEach((c) => {
+            const aUrl = c.dataset.efAlbumUrl;
+            if (!aUrl) return;
+            const rp = Number(c.dataset.efRealPage) || getCurrentPageNumber(c.dataset.efPageUrl || INITIAL_NORMALIZED_URL);
+            albumToRealPage.set(aUrl, rp);
+            if (item.albumUrl && aUrl === item.albumUrl) {
+                if (c.dataset.efPageUrl) pageUrl = c.dataset.efPageUrl;
+                if (c.dataset.efRealPage) realPage = Number(c.dataset.efRealPage) || realPage;
             }
-        }
+        });
 
         const routeKey = getResumeRouteKey(window.location.href);
         const listTitle = getCurrentListLabel(window.location.href);
-        const clipNumber = slideIdx + 1;
+
+        // 改用「頁內編號」：只計算同一頁 (realPage) 中截至此部的影片順序
+        let pageClipNumber = 0;
+        for (let i = 0; i <= slideIdx && i < feedVideos.length; i++) {
+            const fv = feedVideos[i];
+            if (!fv) continue;
+            const fvPage = albumToRealPage.get(fv.albumUrl) || realPage;
+            if (fvPage === realPage) {
+                pageClipNumber++;
+            }
+        }
+        const clipNumber = pageClipNumber > 0 ? pageClipNumber : 1;
 
         const entry = {
             routeKey,
@@ -5322,7 +5336,7 @@
         }
         const tag = document.createElement('div');
         tag.className = 'ef-resume-pin-tag';
-        tag.textContent = clipIndex > 0 ? `🔖 上次看到這裡 · 第 ${clipIndex} 部` : '🔖 上次看到這裡';
+        tag.textContent = clipIndex > 0 ? `🔖 上次看到這裡 · 本頁第 ${clipIndex} 部` : '🔖 上次看到這裡';
         container.appendChild(tag);
 
         setTimeout(() => {
@@ -5343,7 +5357,7 @@
         }
         if (targetIdx !== -1) {
             openFeedMode('explore', targetIdx);
-            showToast(`🎬 已接續播放第 ${clipIndex || targetIdx + 1} 部`);
+            showToast(`🎬 已接續播放本頁第 ${clipIndex || targetIdx + 1} 部`);
             return true;
         }
 
@@ -5373,7 +5387,7 @@
                     if (targetIdx === -1) targetIdx = feedVideos.findIndex((v) => v.albumUrl === albumUrl);
                     if (targetIdx !== -1) {
                         openFeedMode('explore', targetIdx);
-                        showToast(`🎬 已接續播放第 ${clipIndex || targetIdx + 1} 部`);
+                        showToast(`🎬 已接續播放本頁第 ${clipIndex || targetIdx + 1} 部`);
                         return true;
                     }
                     break;
@@ -5518,7 +5532,7 @@
         watchHistory.forEach((rec, idx) => {
             const row = document.createElement('div');
             row.className = 'ef-fav-item';
-            const posText = `第 ${Number(rec.page) || 1} 頁 · 第 ${Number(rec.clipIndex) || 1} 部`;
+            const posText = `第 ${Number(rec.page) || 1} 頁 · 本頁第 ${Number(rec.clipIndex) || 1} 部`;
             row.innerHTML = `
                 ${rec.poster
                     ? `<img class="ef-fav-thumb" src="${escapeHtml(rec.poster)}" alt="" loading="lazy">`
@@ -5575,6 +5589,202 @@
 
     function closeWatchHistoryModal() {
         document.getElementById('ef-history-modal')?.classList.remove('open');
+    }
+
+
+    function getLatestResumeRecord() {
+        const routeKey = getResumeRouteKey(window.location.href);
+        const map = loadResumeBookmarks();
+        let saved = map[routeKey];
+        const latestHist = watchHistory.find((h) => h && h.routeKey === routeKey) || watchHistory[0];
+        if (latestHist && (latestHist.albumUrl || latestHist.videoSrc)) {
+            if (!saved || !(saved.albumUrl || saved.videoSrc)) {
+                saved = {
+                    ...latestHist,
+                    url: latestHist.pageUrl || window.location.href,
+                };
+            } else if (Number(latestHist.page) > Number(saved.page) || (Number(latestHist.updatedAt) || 0) > (Number(saved.updatedAt) || 0)) {
+                saved = {
+                    ...saved,
+                    ...latestHist,
+                    page: Math.max(Number(latestHist.page) || 1, Number(saved.page) || 1),
+                    url: latestHist.pageUrl || saved.url,
+                };
+            }
+        }
+        return saved || null;
+    }
+
+    function resumeLastWatchedVideo() {
+        const rec = getLatestResumeRecord();
+        if (!rec || !(rec.albumUrl || rec.videoSrc || Number(rec.page) > 1)) {
+            showToast('目前沒有可續看的影片紀錄');
+            return;
+        }
+        executeResumeAction(rec, 'feed');
+    }
+
+    let isLoadingPrevPage = false;
+    let prevPageCooldownUntil = 0;
+
+    function buildPrevPageUrl(baseUrl) {
+        try {
+            const u = new URL(baseUrl, window.location.origin);
+            const curPage = getCurrentPageNumber(u.href);
+            if (curPage <= 1) return null;
+            const prevPage = curPage - 1;
+            if (u.searchParams.has('page')) {
+                if (prevPage === 1) {
+                    u.searchParams.delete('page');
+                } else {
+                    u.searchParams.set('page', String(prevPage));
+                }
+            } else if (/\/page\/\d+/i.test(u.pathname)) {
+                u.pathname = prevPage === 1
+                    ? u.pathname.replace(/\/page\/\d+\/?/i, '/')
+                    : u.pathname.replace(/\/page\/\d+/i, `/page/${prevPage}`);
+            } else {
+                return null;
+            }
+            u.hash = '';
+            return u.href;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function prependFeedVideo(item) {
+        if (!item || !item.src || seenVideoSrcs.has(item.src)) return;
+        const normalizedItem = {
+            ...item,
+            author: String(item.author || '').replace(/^@+/, '').trim(),
+            authorUrl: item.authorUrl || buildAuthorProfileUrl(item.author),
+        };
+        seenVideoSrcs.add(normalizedItem.src);
+        allDiscoveredVideos.unshift(normalizedItem);
+
+        if (isBlockedContent(normalizedItem.author, normalizedItem.title)) return;
+        if (config.feedSkipWatched && isVideoWatched(normalizedItem.src, normalizedItem.albumUrl)) return;
+        if (isVideoTooShort(normalizedItem.src)) return;
+        if (config.aiOnlyMatched && aiMatchedAlbumKeys.size > 0 && !aiMatchedAlbumKeys.has(normalizeAlbumKey(normalizedItem.albumUrl))) return;
+
+        feedVideos.unshift(normalizedItem);
+        activeSlideIndex++;
+        if (feedMode === 'explore') {
+            exploreLastIndex = activeSlideIndex;
+        }
+        updateStats();
+        updateModeTabLabels();
+    }
+
+    async function loadPrevPage(manual = false) {
+        if (IS_ALBUM_PAGE || feedMode !== 'explore' || isLoadingPrevPage) return;
+        if (!manual && Date.now() < prevPageCooldownUntil) return;
+
+        const firstCard = document.querySelector('.album[data-ef-real-page], div[id^="album-"][data-ef-real-page]');
+        const basePageUrl = firstCard?.dataset?.efPageUrl || INITIAL_NORMALIZED_URL;
+        const rawPrevUrl = buildPrevPageUrl(basePageUrl);
+        const prevUrl = normalizePageUrl(rawPrevUrl, basePageUrl);
+        if (!prevUrl || loadedPageUrls.has(prevUrl)) return;
+
+        isLoadingPrevPage = true;
+        prevPageCooldownUntil = Date.now() + 3000;
+        if (feedOpen) showToast('⏳ 正在往上載入上一頁影片...');
+
+        try {
+            const res = await fetch(prevUrl, { credentials: 'same-origin' });
+            if (res.status === 429) {
+                prevPageCooldownUntil = Date.now() + 10000;
+                if (feedOpen) showToast('⚠️ 請求過快，請稍候 10 秒再試');
+                return;
+            }
+            if (!res.ok) return;
+
+            const finalUrl = normalizePageUrl(res.url || prevUrl, prevUrl) || prevUrl;
+            // 若重新導向到已載入過的頁面（例如第 1 頁別名），標記並中止防重複插入
+            if (loadedPageUrls.has(finalUrl) && finalUrl !== prevUrl) {
+                loadedPageUrls.add(prevUrl);
+                return;
+            }
+
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const uniqueCards = extractUniqueCards(doc, finalUrl);
+
+            loadedPageUrls.add(prevUrl);
+            loadedPageUrls.add(finalUrl);
+
+            if (uniqueCards.length === 0) return;
+
+            const prevPageNum = getCurrentPageNumber(finalUrl);
+            const container = getAlbumsContainer();
+            const insertedCards = [];
+            const insertedAlbumIds = new Set();
+
+            if (container) {
+                const existingAlbumIds = new Set(
+                    Array.from(container.querySelectorAll('.album[data-ef-album-url], div[id^="album-"][data-ef-album-url]'))
+                        .map((c) => normalizeAlbumKey(c.dataset.efAlbumUrl))
+                        .filter(Boolean)
+                );
+
+                const frag = document.createDocumentFragment();
+                uniqueCards.forEach((rawCard) => {
+                    const linkEl = rawCard.querySelector('a.album-link, a[href*="/a/"]');
+                    const rawHref = linkEl ? linkEl.getAttribute('href') : null;
+                    if (!rawHref) return;
+                    const albumUrl = resolveUrl(rawHref, finalUrl);
+                    const albumKey = normalizeAlbumKey(albumUrl);
+                    if (!albumKey || existingAlbumIds.has(albumKey) || insertedAlbumIds.has(albumKey)) return;
+
+                    existingAlbumIds.add(albumKey);
+                    insertedAlbumIds.add(albumKey);
+                    if (albumKey) seenAlbumIds.add(albumKey);
+
+                    const imported = document.importNode(rawCard, true);
+                    imported.dataset.efPage = String(prevPageNum);
+                    imported.dataset.efPageUrl = finalUrl;
+                    imported.dataset.efRealPage = String(prevPageNum);
+                    imported.dataset.efAlbumUrl = albumUrl;
+                    frag.appendChild(imported);
+                    insertedCards.push({ card: imported, albumUrl, albumKey });
+                });
+
+                if (insertedCards.length > 0) {
+                    container.insertBefore(frag, container.firstChild);
+                }
+            }
+
+            const prependedVideos = [];
+            const prependedSrcs = new Set();
+            for (const entry of insertedCards) {
+                const cacheId = entry.albumKey;
+                if (cacheId && albumCache[cacheId]?.vertical && Array.isArray(albumCache[cacheId].videos)) {
+                    for (const v of albumCache[cacheId].videos) {
+                        if (!v || !v.src) continue;
+                        if (seenVideoSrcs.has(v.src) || prependedSrcs.has(v.src)) continue;
+                        prependedSrcs.add(v.src);
+                        prependedVideos.push(v);
+                    }
+                }
+            }
+
+            if (prependedVideos.length > 0) {
+                let actuallyPrepended = 0;
+                for (let i = prependedVideos.length - 1; i >= 0; i--) {
+                    const beforeLen = feedVideos.length;
+                    prependFeedVideo(prependedVideos[i]);
+                    if (feedVideos.length > beforeLen) actuallyPrepended++;
+                }
+                if (actuallyPrepended > 0 && feedOpen) {
+                    rebuildFeedSlides(activeSlideIndex);
+                    showToast(`⬆️ 已插入上一頁 ${actuallyPrepended} 部影片`);
+                }
+            }
+        } catch (_) {
+        } finally {
+            isLoadingPrevPage = false;
+        }
     }
 
     function initResumeBreakpoint() {
@@ -5675,6 +5885,15 @@
             return;
         }
 
+        if (config.autoResumeOnLoad && !pendingResumeHandled) {
+            const autoRec = getLatestResumeRecord();
+            if (autoRec && (autoRec.albumUrl || autoRec.videoSrc || Number(autoRec.page) > 1)) {
+                pendingResumeHandled = true;
+                setTimeout(() => executeResumeAction(autoRec, 'feed'), 450);
+                return;
+            }
+        }
+
         const map = loadResumeBookmarks();
         let saved = map[routeKey];
         // 優先比對同路由或最近一筆觀看紀錄，取實際頁碼較高且最新的紀錄
@@ -5701,7 +5920,7 @@
         if (savedPage <= 1 && !hasVideoPos) return;
 
         const timeHint = formatRelativeTime(saved.updatedAt);
-        const clipHint = Number(saved.clipIndex) > 0 ? `第 ${Number(saved.clipIndex)} 部` : '';
+        const clipHint = Number(saved.clipIndex) > 0 ? `本頁第 ${Number(saved.clipIndex)} 部` : '';
         const cleanTitle = String(saved.videoTitle || '').replace(/\s+/g, ' ').trim();
         const shortTitle = cleanTitle.length > 20 ? `${cleanTitle.slice(0, 20)}…` : cleanTitle;
         const authorTag = saved.author ? `@${String(saved.author).replace(/^@+/, '').trim()}` : '';
@@ -8207,6 +8426,7 @@
                     <button id="ef-feed-focus" class="ef-pill-btn" type="button" title="專注模式：隱藏所有按鈕 (H)">👁️</button>
                     <button id="ef-feed-follow-list" class="ef-pill-btn" type="button" title="追蹤作者列表">⭐</button>
                     <button id="ef-feed-history" class="ef-pill-btn" type="button" title="觀看紀錄">📜</button>
+                    <button id="ef-feed-resume-btn" class="ef-pill-btn" type="button" title="續看上次影片">⏯️</button>
                     <button id="ef-feed-manage-fav" class="ef-pill-btn" type="button" title="管理收藏清單">📋</button>
                 </div>
             </div>
@@ -8289,6 +8509,7 @@
             if (currentBingeAuthor) toggleFollowAuthor(currentBingeAuthor, currentBingeAuthorUrl);
         });
         overlay.querySelector('#ef-feed-history').addEventListener('click', openWatchHistoryModal);
+        overlay.querySelector('#ef-feed-resume-btn').addEventListener('click', resumeLastWatchedVideo);
         overlay.querySelector('#ef-feed-manage-fav').addEventListener('click', openFavManager);
         overlay.querySelector('#ef-feed-tail-btn').addEventListener('click', () => {
             if (feedMode === 'explore') {
@@ -8987,6 +9208,8 @@
                     if (ratioY < 0.33) {
                         if (activeSlideIndex > 0) {
                             scrollToSlide(activeSlideIndex - 1, 'smooth');
+                        } else if (!IS_ALBUM_PAGE && feedMode === 'explore' && buildPrevPageUrl(INITIAL_NORMALIZED_URL)) {
+                            loadPrevPage(true);
                         } else {
                             showToast('已經是第一個影片了');
                         }
@@ -10204,6 +10427,7 @@
         setChk('ef-chk-vertical', config.onlyVertical);
         setChk('ef-chk-photos', config.hidePhotos);
         setChk('ef-chk-infinite', config.autoNextPage);
+        setChk('ef-chk-auto-resume', config.autoResumeOnLoad);
         setChk('ef-chk-deep', config.deepScan);
         setChk('ef-chk-hide-watched', config.hideWatched);
         setChk('ef-chk-feed-skip-watched', config.feedSkipWatched);
@@ -10298,6 +10522,7 @@
                     'onlyVertical',
                     'hidePhotos',
                     'autoNextPage',
+                    'autoResumeOnLoad',
                     'deepScan',
                     'panelCollapsed',
                     'feedAutoNext',
@@ -12200,6 +12425,10 @@
                         <input type="checkbox" id="ef-chk-infinite" ${config.autoNextPage ? 'checked' : ''}>
                     </label>
                     <label class="ef-row">
+                        <span>重載自動續播上次影片</span>
+                        <input type="checkbox" id="ef-chk-auto-resume" ${config.autoResumeOnLoad ? 'checked' : ''}>
+                    </label>
+                    <label class="ef-row">
                         <span>列表深度掃描</span>
                         <input type="checkbox" id="ef-chk-deep" ${config.deepScan ? 'checked' : ''}>
                     </label>` : ''}
@@ -12328,6 +12557,13 @@
         });
 
         panel.querySelector('#ef-open-feed-btn').addEventListener('click', () => openFeedMode('explore'));
+        const resumePanelBtn = document.createElement('button');
+        resumePanelBtn.id = 'ef-resume-last-btn';
+        resumePanelBtn.className = 'ef-panel-btn ef-panel-subbtn';
+        resumePanelBtn.type = 'button';
+        resumePanelBtn.textContent = '⏯️ 續看上次影片';
+        resumePanelBtn.addEventListener('click', resumeLastWatchedVideo);
+        panel.querySelector('#ef-open-feed-btn').insertAdjacentElement('afterend', resumePanelBtn);
         panel.querySelector('#ef-open-fav-btn').addEventListener('click', openFavManager);
         panel.querySelector('#ef-open-hist-btn').addEventListener('click', openWatchHistoryModal);
         panel.querySelector('#ef-open-follow-btn').addEventListener('click', openFollowModal);
@@ -12449,6 +12685,14 @@
             infChk.addEventListener('change', (e) => {
                 config.autoNextPage = e.target.checked;
                 saveConfig();
+            });
+        }
+        const autoResChk = panel.querySelector('#ef-chk-auto-resume');
+        if (autoResChk) {
+            autoResChk.addEventListener('change', (e) => {
+                config.autoResumeOnLoad = e.target.checked;
+                saveConfig();
+                showToast(config.autoResumeOnLoad ? '已開啟：重載自動續播上次影片' : '已關閉：重載自動續播');
             });
         }
 
