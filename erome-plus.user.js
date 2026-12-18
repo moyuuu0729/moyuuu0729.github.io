@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.21
+// @version      5.2.22
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.21';
+    const SCRIPT_VERSION = '5.2.22';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,9 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🛡️ loadPrevPage 補上與 loadNextPage 一致的去重、429 限速冷卻、已存在卡片防重複插入與影片來源去重檢查',
+        '⏯️ 浮動面板與抖音頂部列「續看上次影片」按鈕直接顯示頁碼／頁內編號／時間摘要',
+        '⚡ 智慧雙向預載：本頁剩餘 ≤2 部或最後一篇超過 2 部且滑到該篇第 1 部時，自動預載下一頁；滑到前段（≤2 部）且有上一頁時自動背景預載上一頁',
+        '📊 收藏匯出／匯入新增差異比對預覽（顯示新增／更新分類／略過重複數量，確認後再匯入）',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -5298,6 +5300,7 @@
         }
 
         updateStats();
+        updateResumeSummaryUI();
         if (document.getElementById('ef-history-modal')?.classList.contains('open')) {
             renderWatchHistoryModal();
         }
@@ -5613,6 +5616,33 @@
             }
         }
         return saved || null;
+    }
+
+    function getResumeSummaryText(rec = null) {
+        const r = rec || getLatestResumeRecord();
+        if (!r || !(r.albumUrl || r.videoSrc || Number(r.page) > 1)) {
+            return '';
+        }
+        const p = Number(r.page) || 1;
+        const c = Number(r.clipIndex) || 0;
+        const t = formatRelativeTime(r.updatedAt);
+        return c > 0 ? `第 ${p} 頁·本頁第 ${c} 部 (${t})` : `第 ${p} 頁 (${t})`;
+    }
+
+    function updateResumeSummaryUI() {
+        const rec = getLatestResumeRecord();
+        const summary = getResumeSummaryText(rec);
+        const panelBtn = document.getElementById('ef-resume-last-btn');
+        if (panelBtn) {
+            panelBtn.textContent = summary ? `⏯️ 續看：${summary}` : '⏯️ 續看上次影片';
+            panelBtn.title = rec?.videoTitle
+                ? `續看上次影片：「${rec.videoTitle}」${summary ? ' · ' + summary : ''}`
+                : (summary || '目前沒有可續看的影片紀錄');
+        }
+        const feedBtn = document.getElementById('ef-feed-resume-btn');
+        if (feedBtn) {
+            feedBtn.title = summary ? `續看上次影片（${summary}）` : '續看上次影片';
+        }
     }
 
     function resumeLastWatchedVideo() {
@@ -9684,8 +9714,39 @@
             }
         }
 
-        if (feedMode === 'explore' && !IS_ALBUM_PAGE && index >= feedVideos.length - 3 && nextPageUrl && !isLoadingNextPage) {
-            loadNextPage(false);
+        if (feedMode === 'explore' && !IS_ALBUM_PAGE) {
+            // 1) 上一頁背景預載：位於目前列表前 3 部且存在上一頁時，先在背景抓取並插入前方
+            if (index <= 2 && !isLoadingPrevPage && Date.now() >= prevPageCooldownUntil) {
+                const firstCard = document.querySelector('.album[data-ef-real-page], div[id^="album-"][data-ef-real-page]');
+                const prevUrl = buildPrevPageUrl(firstCard?.dataset?.efPageUrl || INITIAL_NORMALIZED_URL);
+                if (prevUrl && !loadedPageUrls.has(prevUrl)) {
+                    loadPrevPage(false);
+                }
+            }
+
+            // 2) 下一頁智慧預載：
+            //    (a) 目前這頁剩下 2 部影片以內 (remaining <= 2)
+            //    (b) 或者最後一篇有超過 2 部影片，且滑到了最後一篇的第 1 部
+            if (nextPageUrl && !isLoadingNextPage) {
+                const total = feedVideos.length;
+                const remaining = total - 1 - index;
+                let shouldPreloadNext = remaining <= 2;
+
+                if (!shouldPreloadNext && total > 0) {
+                    const lastAlbumUrl = feedVideos[total - 1]?.albumUrl;
+                    if (lastAlbumUrl) {
+                        const lastAlbumFirstIdx = feedVideos.findIndex((v) => v && v.albumUrl === lastAlbumUrl);
+                        const lastAlbumCount = total - lastAlbumFirstIdx;
+                        if (lastAlbumCount > 2 && index >= lastAlbumFirstIdx) {
+                            shouldPreloadNext = true;
+                        }
+                    }
+                }
+
+                if (shouldPreloadNext) {
+                    loadNextPage(false);
+                }
+            }
         } else if (feedMode === 'author' && index >= authorVideos.length - 3 && authorNextPageUrl && !authorIsLoadingPage) {
             loadAuthorProfilePage(authorNextPageUrl, authorSessionId);
         }
@@ -12564,6 +12625,7 @@
         resumePanelBtn.textContent = '⏯️ 續看上次影片';
         resumePanelBtn.addEventListener('click', resumeLastWatchedVideo);
         panel.querySelector('#ef-open-feed-btn').insertAdjacentElement('afterend', resumePanelBtn);
+        updateResumeSummaryUI();
         panel.querySelector('#ef-open-fav-btn').addEventListener('click', openFavManager);
         panel.querySelector('#ef-open-hist-btn').addEventListener('click', openWatchHistoryModal);
         panel.querySelector('#ef-open-follow-btn').addEventListener('click', openFollowModal);
