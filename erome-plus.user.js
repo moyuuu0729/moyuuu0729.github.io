@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Erome 全能增強：去廣告 / 黑名單 / 點選隱藏 / 作者追片 / 完整備份 / 雲端同步 / 抖音模式
 // @namespace    https://www.erome.com/
-// @version      5.2.17
+// @version      5.2.18
 // @description  去廣告、視覺化點選隱藏、作者與關鍵字黑名單、隱藏 Suggested users、略過 18+、豎屏過濾、列表指定開刷、網站底部無限滾動、點擊 @作者名 快速追片、收藏分類搜尋與批次整理、GitHub/Google OAuth 一鍵授權長期雲端同步與抖音滑動播放器
 // @author       MingTW0729
 // @match        https://www.erome.com/*
@@ -79,7 +79,7 @@
     const MAX_AUTO_EMPTY_PAGES = 3;
     const CLOUD_BACKUP_FILENAME = 'erome-plus-backup.json';
     const CLOUD_AUTO_SYNC_DELAY_MS = 8000;
-    const SCRIPT_VERSION = '5.2.17';
+    const SCRIPT_VERSION = '5.2.18';
     const LAST_SEEN_VERSION_KEY = 'ef_last_seen_version_v1';
     const DURATION_STEPS = [0, 5, 10, 15, 20, 30, 60];
     const DURATION_CACHE_KEY = 'ef_video_duration_cache_v1';
@@ -92,7 +92,7 @@
         { name: '烈焰紅', hex: '#ef4444' },
     ];
     const CHANGELOG_SUMMARY = [
-        '🔖 重載或重新開啟列表時，頂部續刷提示列會清楚顯示上次看到的影片名稱／作者與頁碼，一鍵即可從那部影片繼續播放',
+        '🔗 觀看紀錄與斷點續刷改以「影片網址／相簿」統一合併同一部影片，不再把累積部數與續播頁內第幾部拆成兩筆分開；重載後頂部提示列精準顯示實際紀錄的頁碼與影片資訊',
     ];
 
     // ☁️ 雲端 OAuth 授權後端網址（填入你的 Cloudflare Worker 網址，例如：'https://erome-oauth.你的帳號.workers.dev'）
@@ -1181,7 +1181,7 @@
                     } else {
                         try {
                             const p = new URL(href, window.location.href).pathname;
-                            if (/^\/(out|go|click|redirect|banner|promo|ad|ads|sponsor)/i.test(p)) {
+                            if (/^\/(out|go|click|redirect|banner|promo|ad|ads|sponsor) /i.test(p)) {
                                 externalOrAdCount++;
                             } else if (coreNavPattern.test(p)) {
                                 coreNavCount++;
@@ -5240,19 +5240,46 @@
         // 0) 標記此相簿與影片為「已看過」
         markAsWatched(item.albumUrl, item.src);
 
-        // 1) 更新「觀看紀錄」清單（同一個搜尋／列表保留最新一筆並置頂）
-        watchHistory = [entry, ...watchHistory.filter((h) => h && h.routeKey !== routeKey)].slice(0, 80);
+        // 1) 合併同一部影片（比對 videoSrc / albumUrl / routeKey），避免續播時同一部影片拆成兩筆不同計數
+        const isSameVideoEntry = (h) => {
+            if (!h) return false;
+            if (entry.videoSrc && h.videoSrc && h.videoSrc === entry.videoSrc) return true;
+            if (entry.albumUrl && h.albumUrl && normalizeAlbumKey(h.albumUrl) === normalizeAlbumKey(entry.albumUrl)) return true;
+            if (h.routeKey === routeKey) return true;
+            return false;
+        };
+        const prevMatch = watchHistory.find(isSameVideoEntry);
+        const mergedEntry = {
+            ...entry,
+            // 若本次 page 退回 1 但先前已記錄更高頁碼（且本次未翻到新頁），保留較高的實際頁碼
+            page: (realPage <= 1 && prevMatch && Number(prevMatch.page) > 1 && (!entry.albumUrl || pageUrl === INITIAL_NORMALIZED_URL))
+                ? Number(prevMatch.page)
+                : realPage,
+        };
+        watchHistory = [mergedEntry, ...watchHistory.filter((h) => !isSameVideoEntry(h))].slice(0, 80);
         saveWatchHistory();
 
-        // 2) 同步更新該列表的斷點續刷資料（讓上次刷到第幾頁能精準標註這一部）
+        // 2) 同步更新該列表的斷點續刷資料（保留既有較高頁碼，避免重載在第一頁時把第 10 頁蓋回第 1 頁）
         if (!IS_ALBUM_PAGE) {
-            saveResumeBookmark(entry.pageUrl, {
-                albumUrl: entry.albumUrl,
-                videoSrc: entry.videoSrc,
-                videoTitle: entry.videoTitle,
-                clipIndex: entry.clipIndex,
-                poster: entry.poster,
-                author: entry.author,
+            const bmKey = getResumeRouteKey(mergedEntry.pageUrl || window.location.href);
+            const curBmMap = loadResumeBookmarks();
+            const existingBm = curBmMap[bmKey] || loadResumeBookmarks()[routeKey] || {};
+            const effectivePage = (Number(mergedEntry.page) <= 1 && Number(existingBm.page) > 1)
+                ? Number(existingBm.page)
+                : Number(mergedEntry.page) || 1;
+            const effectivePageUrl = (effectivePage > 1 && mergedEntry.pageUrl)
+                ? mergedEntry.pageUrl
+                : (existingBm.url || mergedEntry.pageUrl);
+            saveResumeBookmark(effectivePageUrl, {
+                page: effectivePage,
+                url: effectivePageUrl,
+                listTitle: mergedEntry.listTitle,
+                albumUrl: mergedEntry.albumUrl,
+                videoSrc: mergedEntry.videoSrc,
+                videoTitle: mergedEntry.videoTitle,
+                clipIndex: mergedEntry.clipIndex,
+                poster: mergedEntry.poster,
+                author: mergedEntry.author,
             });
         }
 
@@ -5650,13 +5677,20 @@
 
         const map = loadResumeBookmarks();
         let saved = map[routeKey];
-        // 若目前路由尚無斷點，退而尋找最近一筆觀看紀錄（優先同路由，其次最近觀看）
-        if (!saved || !(saved.albumUrl || saved.videoSrc || Number(saved.page) > 1)) {
-            const latestHist = watchHistory.find((h) => h && h.routeKey === routeKey) || watchHistory[0];
-            if (latestHist && (latestHist.albumUrl || latestHist.videoSrc)) {
+        // 優先比對同路由或最近一筆觀看紀錄，取實際頁碼較高且最新的紀錄
+        const latestHist = watchHistory.find((h) => h && h.routeKey === routeKey) || watchHistory[0];
+        if (latestHist && (latestHist.albumUrl || latestHist.videoSrc)) {
+            if (!saved || !(saved.albumUrl || saved.videoSrc)) {
                 saved = {
                     ...latestHist,
                     url: latestHist.pageUrl || window.location.href,
+                };
+            } else if (Number(latestHist.page) > Number(saved.page) || (Number(latestHist.updatedAt) || 0) > (Number(saved.updatedAt) || 0)) {
+                saved = {
+                    ...saved,
+                    ...latestHist,
+                    page: Math.max(Number(latestHist.page) || 1, Number(saved.page) || 1),
+                    url: latestHist.pageUrl || saved.url,
                 };
             }
         }
@@ -5669,7 +5703,7 @@
         const timeHint = formatRelativeTime(saved.updatedAt);
         const clipHint = Number(saved.clipIndex) > 0 ? `第 ${Number(saved.clipIndex)} 部` : '';
         const cleanTitle = String(saved.videoTitle || '').replace(/\s+/g, ' ').trim();
-        const shortTitle = cleanTitle.length > 22 ? `${cleanTitle.slice(0, 22)}…` : cleanTitle;
+        const shortTitle = cleanTitle.length > 20 ? `${cleanTitle.slice(0, 20)}…` : cleanTitle;
         const authorTag = saved.author ? `@${String(saved.author).replace(/^@+/, '').trim()}` : '';
         const posParts = [`第 ${savedPage} 頁`];
         if (clipHint) posParts.push(clipHint);
@@ -9015,6 +9049,14 @@
             <div class="ef-pause-indicator">▶</div>
             <div class="ef-side-actions">
                 <div class="ef-action-wrap">
+                    <button class="ef-action-btn ef-btn-prev-video" type="button" title="上一個影片 (W / ↑)">▲</button>
+                    <span class="ef-action-label">上一部</span>
+                </div>
+                <div class="ef-action-wrap">
+                    <button class="ef-action-btn ef-btn-next-video" type="button" title="下一個影片 (S / ↓)">▼</button>
+                    <span class="ef-action-label">下一部</span>
+                </div>
+                <div class="ef-action-wrap">
                     <button class="ef-action-btn ef-btn-fav ${liked ? 'is-fav' : ''}" type="button" title="收藏並選擇類別 (L)">${liked ? '❤️' : '🤍'}</button>
                     <span class="ef-action-label ef-lbl-fav">${escapeHtml(formatFavShortLabel(favItem))}</span>
                 </div>
@@ -9055,14 +9097,6 @@
                             <span class="ef-action-label">原相簿</span>
                         </div>
                     </div>
-                </div>
-                <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-prev-video" type="button" title="上一個影片 (W / ↑)">▲</button>
-                    <span class="ef-action-label">上一部</span>
-                </div>
-                <div class="ef-action-wrap">
-                    <button class="ef-action-btn ef-btn-next-video" type="button" title="下一個影片 (S / ↓)">▼</button>
-                    <span class="ef-action-label">下一部</span>
                 </div>
             </div>
             <div class="ef-slide-bottom">
